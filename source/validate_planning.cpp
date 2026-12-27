@@ -85,6 +85,7 @@
 #include <gtopt/std_compat.hpp>
 #include <gtopt/storage_integration.hpp>
 #include <gtopt/storage_state_defaults.hpp>
+#include <gtopt/time_windows.hpp>
 #include <gtopt/transition_integrality.hpp>
 #include <gtopt/units.hpp>
 #include <gtopt/user_constraint_enums.hpp>
@@ -1056,13 +1057,20 @@ void check_referential_integrity(ValidationResult& result,
         : std::optional {DischargeLimitScope::turbine};
     if (!scope) {
       result.errors.push_back(std::format(
-          "ReservoirDischargeLimit '{}': applies_to '{}' must be 'turbine' "
-          "or 'net_drawdown'",
+          "ReservoirDischargeLimit '{}': applies_to '{}' must be 'turbine', "
+          "'net_drawdown' or 'net_rise'",
           rdl.name,
           *rdl.applies_to));
     }
-    const bool net_drawdown = scope == DischargeLimitScope::net_drawdown;
-    if (!net_drawdown && !rdl.waterway.has_value() && !rdl.turbine.has_value())
+    if (rdl.period && !enum_from_name<DischargeLimitPeriod>(*rdl.period)) {
+      result.errors.push_back(std::format(
+          "ReservoirDischargeLimit '{}': period '{}' must be 'stage', 'day' "
+          "or 'block'",
+          rdl.name,
+          *rdl.period));
+    }
+    if (scope == DischargeLimitScope::turbine && !rdl.waterway.has_value()
+        && !rdl.turbine.has_value())
     {
       result.errors.push_back(std::format(
           "ReservoirDischargeLimit '{}' has neither a waterway nor a turbine "
@@ -2357,6 +2365,7 @@ void check_reserve_provision_factors(ValidationResult& result,
           || cm.cold_start_cost.has_value(),
       "hot/warm/cold_start_cost");
   add(cm.min_up_time.has_value(), "min_up_time");
+  add(cm.has_min_up_by_type(), "hot/warm/cold_min_up_time");
   add(cm.min_down_time.has_value(), "min_down_time");
   add(cm.max_starts.has_value() || cm.min_starts.has_value(),
       "max_starts/min_starts");
@@ -2866,6 +2875,36 @@ void check_user_constraint_reserve_terms(ValidationResult& result,
           .rule = "user_constraint_reserve_terms",
           .element_class = "UserConstraint",
       });
+}
+
+/// Daily cap of a `Fuel` or a `FuelGroup`: `offtake_day_start_hour` is a
+/// clock hour and the cap is not negative (inline values; a file is not
+/// read).
+template<typename Element>
+void check_day_cap(ValidationResult& result,
+                   std::string_view class_name,
+                   const std::vector<Element>& elements)
+{
+  for (const auto& e : elements) {
+    if (const auto& start = e.offtake_day_start_hour;
+        start && (!std::isfinite(*start) || *start < 0.0 || *start >= 24.0))
+    {
+      result.errors.push_back(
+          std::format("{} '{}': offtake_day_start_hour = {} must be in "
+                      "[0, 24)",
+                      class_name,
+                      e.name,
+                      *start));
+    }
+    if (std::ranges::any_of(inline_values(e.max_offtake_day),
+                            [](double v) { return !(v >= 0.0); }))
+    {
+      result.errors.push_back(
+          std::format("{} '{}': max_offtake_day must be >= 0 [fuel unit/day]",
+                      class_name,
+                      e.name));
+    }
+  }
 }
 
 void check_heat_rate(ValidationResult& result, const System& sys)
@@ -4060,8 +4099,17 @@ template<typename Segment>
       continue;  // segment outside this stage's [emin, emax] envelope
     }
     const auto fr = evaluate_linear(slope, constant, range);
+    // `constant + slope * V` cancels at a break-point: a difference of the
+    // size of the rounding of its terms is no violation.
+    const auto dust = [constant](Real f, Real bound)
+    {
+      constexpr Real ulps = 16.0;
+      const Real tol = ulps * std::numeric_limits<Real>::epsilon()
+          * (std::abs(constant) + std::abs(f - constant) + std::abs(bound));
+      return std::isfinite(tol) ? tol : 0.0;
+    };
 
-    if (fr.fmin() < lower_bounds[s]) {
+    if (fr.fmin() < lower_bounds[s] - dust(fr.fmin(), lower_bounds[s])) {
       ++below.count;
       const Real diff = lower_bounds[s] - fr.fmin();
       if (diff > below.worst_diff) {
@@ -4072,7 +4120,7 @@ template<typename Segment>
         below.worst_bound = lower_bounds[s];
       }
     }
-    if (fr.fmax() > upper_bounds[s]) {
+    if (fr.fmax() > upper_bounds[s] + dust(fr.fmax(), upper_bounds[s])) {
       ++above.count;
       const Real diff = fr.fmax() - upper_bounds[s];
       if (diff > above.worst_diff) {
@@ -5114,70 +5162,8 @@ void check_ranges(ValidationResult& result, const Planning& planning)
     }
   }
 
-  // Daily-cycle batteries: every stage closes with efin == eini and the
-  // stages of a phase are chained, so the level at each stage boundary of
-  // the first phase equals the battery's `eini`.  A stage whose emax at
-  // its first / last block is below eini (retired or mothballed unit with
-  // emax = 0) makes the LP infeasible at its `storage_close` row — report
-  // it here, naming the battery and the stage, instead of a bare
-  // presolve infeasibility.  Skipped with cycle groups (weighted closure).
-  {
-    const bool any_group = std::ranges::any_of(
-        sim.stage_array,
-        [](const auto& st) { return st.cycle_group.has_value(); });
-    std::size_t chain_end = sim.stage_array.size();
-    if (!sim.phase_array.empty()) {
-      const auto& ph = sim.phase_array.front();
-      if (ph.count_stage != std::dynamic_extent) {
-        chain_end = std::min(chain_end, ph.first_stage + ph.count_stage);
-      }
-    }
-    constexpr double tol = 1e-9;
-    // `periodic_storage`: the start level of a periodic stage is free
-    // (no chain), so those stages are not checked.
-    const bool periodic_storage =
-        planning.options.model_options.periodic_storage.value_or(
-            PlanningOptionsLP::default_periodic_storage);
-    for (const auto& bat : planning.system.battery_array) {
-      if (any_group || !bat.daily_cycle.value_or(true) || !bat.eini
-          || !bat.emax)
-      {
-        continue;
-      }
-      const auto eini = bat.eini.value_or(0.0);
-      const auto emax = bat.emax.value_or(
-          std::remove_cvref_t<decltype(bat.emax)>::value_type {});
-      const auto* rows = std::get_if<std::vector<std::vector<double>>>(&emax);
-      const auto* scalar = std::get_if<double>(&emax);
-      for (std::size_t i = 0; i < chain_end; ++i) {
-        if (periodic_storage && sim.stage_array[i].is_periodic()) {
-          continue;
-        }
-        double cap = 0.0;
-        if (scalar != nullptr) {
-          cap = *scalar;
-        } else if (rows != nullptr && i < rows->size() && !(*rows)[i].empty()) {
-          cap = std::min((*rows)[i].front(), (*rows)[i].back());
-        } else {
-          break;  // file schedule / short table: not checked here
-        }
-        if (eini > cap + tol) {
-          result.errors.push_back(std::format(
-              "Battery '{}': daily_cycle chains eini={} to every stage "
-              "boundary, but stage uid={} has emax={} at its first/last "
-              "block (retired or zero-capacity stage): the LP is "
-              "infeasible at its storage_close row.  Lower eini to {} or "
-              "set daily_cycle=false",
-              bat.name,
-              eini,
-              sim.stage_array[i].uid,
-              cap,
-              cap));
-          break;
-        }
-      }
-    }
-  }
+  // Daily-cycle batteries with eini above emax: see the bound check
+  // (`check_battery_close`), which also reads the input tables.
 
   // Storage cycle groups: positive weight; a group is a run of
   // consecutive stages that does not cross a phase boundary.
@@ -7899,6 +7885,13 @@ void check_slack_modes(ValidationResult& result, const System& sys)
           uc.penalty_mode,
           cost);
   }
+  for (const auto& fg : sys.flowgate_array) {
+    check("Flowgate",
+          fg,
+          {.mode = "penalty_mode", .cost = "penalty"},
+          fg.penalty_mode,
+          fg.penalty);
+  }
 }
 
 }  // namespace
@@ -9131,6 +9124,156 @@ void check_configuration_members(ValidationResult& result,
   }
 }
 
+/// `Commitment.status_sum`: every term names another commitment (or a
+/// member of a configuration) once, with a coefficient > 0, and the terms
+/// are no sums themselves.  A machine commitment (no target) has no
+/// output, so the fields that need one are rejected.
+template<typename Matches>
+void check_commitment_status_sum(ValidationResult& result,
+                                 const Planning& planning,
+                                 const Commitment& cm,
+                                 const Matches& matches)
+{
+  const auto& all = planning.system.commitment_array;
+  const auto error = [&](std::string_view what)
+  {
+    result.errors.push_back(
+        std::format("Commitment uid={} '{}': {}", cm.uid, cm.name, what));
+  };
+  if (cm.demand || cm.battery) {
+    error("status_sum is not valid with demand or battery");
+  }
+
+  // The commitment behind a term; a member name gives its configuration.
+  const auto find = [&](const SingleId& sid) -> const Commitment*
+  {
+    for (const auto& c : all) {
+      if (matches(sid, c.uid, c.name)) {
+        return &c;
+      }
+      for (const auto& m : c.members) {
+        if (matches(sid, unknown_uid, commitment_member_name(c, m))) {
+          return &c;
+        }
+      }
+    }
+    return nullptr;
+  };
+  const auto& dflt = planning.options.model_options.long_transition;
+  const auto no_uc = [&](const Commitment& c)
+  {
+    return c.is_cyclic()
+        && (c.long_transition_at(c.long_transition_schedule.size(), dflt)
+                == "no_uc"
+            || std::ranges::contains(c.long_transition_schedule,
+                                     std::string_view {"no_uc"}));
+  };
+  std::set<std::string> seen;
+  double initial = 0.0;
+  bool initial_known = cm.initial_status.has_value() && !cm.is_cyclic();
+  for (const auto& term : cm.status_sum) {
+    const auto label = format_single_id(term.commitment);
+    const auto* other = find(term.commitment);
+    if (other == nullptr) {
+      error(std::format("status_sum: commitment '{}' not found", label));
+      continue;
+    }
+    if (!seen.insert(label).second) {
+      error(std::format("status_sum: '{}' is listed twice", label));
+    }
+    const double coefficient = term.coefficient.value_or(1.0);
+    if (!std::isfinite(coefficient) || coefficient <= 0.0) {
+      error(
+          std::format("status_sum: the coefficient of '{}' is {}; it must "
+                      "be a number > 0",
+                      label,
+                      coefficient));
+    }
+    if (!other->status_sum.empty()) {
+      error(
+          std::format("status_sum: '{}' has a status_sum itself; list the "
+                      "commitments of that sum",
+                      label));
+    }
+    if (no_uc(*other)) {
+      error(
+          std::format("status_sum: '{}' can lose its status "
+                      "(long_transition = no_uc)",
+                      label));
+    }
+    // (a member has no initial status of its own)
+    initial_known = initial_known && other->initial_status.has_value()
+        && matches(term.commitment, other->uid, other->name);
+    initial += coefficient * other->initial_status.value_or(0.0);
+  }
+  const double own = cm.initial_status.value_or(0.0);
+  if (initial_known && std::abs(initial - own) > 0.5) {
+    result.warnings.push_back(std::format(
+        "Commitment uid={} '{}': initial_status is {} but the initial "
+        "statuses of its status_sum add up to {}; the first block may count "
+        "a start or a stop that does not happen",
+        cm.uid,
+        cm.name,
+        own,
+        initial));
+  }
+
+  if (cm.is_machine()
+      && (cm.pmin || cm.ramp_up || cm.ramp_down || cm.startup_ramp
+          || cm.shutdown_ramp || cm.initial_power || cm.wear_hour_cost
+          || cm.wear_load_cost || cm.noload_fuel || cm.reserve_ramp_minutes
+          || cm.uc_formulation.value_or("") == "power_based"
+          || !cm.startup_trajectory.empty() || !cm.shutdown_trajectory.empty()))
+  {
+    error(
+        "a machine commitment (status_sum without generator or members) has "
+        "no output: pmin, ramp_up, ramp_down, startup_ramp, shutdown_ramp, "
+        "initial_power, wear_hour_cost, wear_load_cost, noload_fuel, "
+        "reserve_ramp_minutes, uc_formulation = power_based and trajectories "
+        "are not valid; give them to the commitments of the sum");
+  }
+}
+
+/// Output range of a provision (`output_min` / `output_max`): it is the
+/// output of one generator in service, so another provider or a cold
+/// (`offline`) reserve is an error, and so is a value below 0 or not
+/// finite.  `output_min > output_max` and a range above the unit's pmax
+/// are found by the bound check (validate_planning_bounds.cpp).
+void check_reserve_output_ranges(ValidationResult& result, const System& sys)
+{
+  for (const auto& rp : sys.reserve_provision_array) {
+    if (!rp.output_min.has_value() && !rp.output_max.has_value()) {
+      continue;
+    }
+    if (rp.demand || rp.capacitor || rp.battery || !rp.generator) {
+      result.errors.push_back(std::format(
+          "ReserveProvision '{}': output_min / output_max are the output of a "
+          "generator [MW]; they do not apply to a demand, capacitor or "
+          "battery provider",
+          rp.name));
+    }
+    if (rp.offline.value_or(false)) {
+      result.errors.push_back(std::format(
+          "ReserveProvision '{}': offline (cold) reserve is given while the "
+          "unit is off, so output_min / output_max cannot hold",
+          rp.name));
+    }
+    const std::array<std::pair<const OptTBRealFieldSched*, std::string_view>, 2>
+        fields {{
+            {&rp.output_min, "output_min"},
+            {&rp.output_max, "output_max"},
+        }};
+    for (const auto& [field, fname] : fields) {
+      check_opt_field_positive(result,
+                               *field,
+                               Positivity::non_negative,
+                               "ReserveProvision",
+                               rp.name,
+                               fname);
+    }
+  }
+}
+
 /// `Commitment.prohibited_zones`: each zone 0 ≤ lower < upper, at most
 /// `max_prohibited_zones`, on a generator target only (a demand, battery
 /// or configuration commitment has no single generation column).
@@ -9175,9 +9318,9 @@ void check_commitment_prohibited_zones(ValidationResult& result,
 }
 
 /// Commitment targets: exactly one of `generator`, `members`,
-/// `demand`, `battery`; `mode` only with `battery`; one commitment per
-/// battery mode; generator-only fields rejected on a demand / charge
-/// target; `model_options.battery_commitment_model` name.
+/// `demand`, `battery` (none: a machine, `status_sum`); `mode` only with
+/// `battery`; one commitment per battery mode; generator-only fields rejected
+/// on a demand / charge target; `model_options.battery_commitment_model` name.
 void check_commitment_targets(ValidationResult& result,
                               const Planning& planning)
 {
@@ -9200,16 +9343,18 @@ void check_commitment_targets(ValidationResult& result,
   };
   std::set<std::pair<Uid, bool>> battery_modes;
   for (const auto& cm : sys.commitment_array) {
-    const bool has_gen = !std::holds_alternative<Uid>(cm.generator)
-        || std::get<Uid>(cm.generator) != unknown_uid;
-    const int ntargets = static_cast<int>(has_gen)
+    const int ntargets = static_cast<int>(cm.has_generator())
         + static_cast<int>(cm.demand.has_value())
         + static_cast<int>(cm.battery.has_value())
         + static_cast<int>(cm.is_configuration());
-    if (ntargets != 1) {
+    if (!cm.status_sum.empty()) {
+      check_commitment_status_sum(result, planning, cm, matches);
+    }
+    if (ntargets != 1 && !cm.is_machine()) {
       result.errors.push_back(std::format(
           "Commitment uid={} '{}': set exactly one of generator, members, "
-          "demand or battery (got {})",
+          "demand or battery (got {}); only a commitment with status_sum "
+          "can have none",
           cm.uid,
           cm.name,
           ntargets));
@@ -9399,7 +9544,7 @@ void check_commitment_upper_bounds(ValidationResult& result,
             gen->uid));
       }
     }
-    if (cm.battery || cm.is_configuration()
+    if (cm.battery || cm.is_configuration() || cm.is_machine()
         || !commitment_uses_pmax(cm, global_pb))
     {
       continue;  // battery modes: checked with the battery below
@@ -9644,6 +9789,37 @@ template<typename Element>
   }
   return nullptr;
 }
+
+/// `find_by_sid` with a table by uid and by name, for a check that looks
+/// up many elements of one class.  Two equal ids give the first element.
+template<typename Element>
+class SidIndex
+{
+public:
+  explicit SidIndex(const std::vector<Element>& elements)
+  {
+    m_by_uid_.reserve(elements.size());
+    m_by_name_.reserve(elements.size());
+    for (const auto& e : elements) {
+      m_by_uid_.emplace(e.uid, &e);
+      m_by_name_.emplace(std::string_view {e.name}, &e);
+    }
+  }
+
+  [[nodiscard]] const Element* find(const SingleId& sid) const
+  {
+    if (const auto* u = std::get_if<Uid>(&sid)) {
+      const auto it = m_by_uid_.find(*u);
+      return it == m_by_uid_.end() ? nullptr : it->second;
+    }
+    const auto it = m_by_name_.find(std::string_view {std::get<Name>(sid)});
+    return it == m_by_name_.end() ? nullptr : it->second;
+  }
+
+private:
+  std::unordered_map<Uid, const Element*> m_by_uid_ {};
+  std::unordered_map<std::string_view, const Element*> m_by_name_ {};
+};
 
 /// Carrier generator links (diesel, fuel oil, coal, firewood;
 /// an internal design note §3): per-link and per-unit rules that
@@ -9969,6 +10145,91 @@ void check_contingencies(ValidationResult& result, const Planning& planning)
   }
 }
 
+/// Fuel groups: at least one fuel, known fuels without repetition, one
+/// finite positive coefficient per fuel (or none).
+void check_fuel_groups(ValidationResult& result, const System& sys)
+{
+  for (const auto& group : sys.fuel_group_array) {
+    const auto fail = [&](std::string_view msg)
+    {
+      result.errors.push_back(std::format(
+          "FuelGroup '{}' (uid {}): {}", group.name, group.uid, msg));
+    };
+    if (group.fuels.empty()) {
+      fail("'fuels' is empty (give the fuels that share the cap)");
+    }
+    if (!group.coefficients.empty()
+        && group.coefficients.size() != group.fuels.size())
+    {
+      fail(
+          std::format("{} coefficients for {} fuels (give one per fuel, or "
+                      "none for 1 each)",
+                      group.coefficients.size(),
+                      group.fuels.size()));
+    }
+    for (const double c : group.coefficients) {
+      if (!std::isfinite(c) || c <= 0.0) {
+        fail(
+            std::format("coefficient {:g} [group unit per fuel unit] must be "
+                        "finite and > 0",
+                        c));
+      }
+    }
+    std::set<Uid> seen;
+    for (const auto& sid : group.fuels) {
+      const auto* fuel = find_by_sid(sys.fuel_array, sid);
+      if (fuel == nullptr) {
+        fail(std::format("unknown fuel {}",
+                         std::holds_alternative<Uid>(sid)
+                             ? std::format("uid {}", std::get<Uid>(sid))
+                             : std::format("'{}'", std::get<Name>(sid))));
+      } else if (!seen.insert(fuel->uid).second) {
+        fail(std::format("fuel '{}' is given twice", fuel->name));
+      }
+    }
+  }
+}
+
+/// Flowgates: at least one line, known lines without repetition, one
+/// finite nonzero coefficient per line (or none), finite limits.
+void check_flowgates(ValidationResult& result, const System& sys)
+{
+  for (const auto& fg : sys.flowgate_array) {
+    const auto fail = [&](std::string_view msg)
+    {
+      result.errors.push_back(
+          std::format("Flowgate '{}' (uid {}): {}", fg.name, fg.uid, msg));
+    };
+    if (fg.lines.empty()) {
+      fail("'lines' is empty (give the lines whose flows are added)");
+    }
+    if (!fg.coefficients.empty() && fg.coefficients.size() != fg.lines.size()) {
+      fail(
+          std::format("{} coefficients for {} lines (give one per line, or "
+                      "none for 1 each)",
+                      fg.coefficients.size(),
+                      fg.lines.size()));
+    }
+    for (const double c : fg.coefficients) {
+      if (!std::isfinite(c) || c == 0.0) {
+        fail(std::format("coefficient {:g} must be finite and not 0", c));
+      }
+    }
+    std::set<Uid> seen;
+    for (const auto& sid : fg.lines) {
+      const auto* line = find_by_sid(sys.line_array, sid);
+      if (line == nullptr) {
+        fail(std::format("unknown line {}",
+                         std::holds_alternative<Uid>(sid)
+                             ? std::format("uid {}", std::get<Uid>(sid))
+                             : std::format("'{}'", std::get<Name>(sid))));
+      } else if (!seen.insert(line->uid).second) {
+        fail(std::format("line '{}' is given twice", line->name));
+      }
+    }
+  }
+}
+
 /// Water rights must not draw on a water source that is not in the
 /// system: a VolumeRight whose `reservoir` is inactive, or a FlowRight
 /// whose `junction_a` (source) is inactive, in a stage where the right is
@@ -10176,12 +10437,15 @@ void check_coupler_activation(ValidationResult& result,
         coupler_on ? "active" : "inactive"));
   };
 
+  // Generator of every coupler: one table for the whole check.
+  const SidIndex<Generator> generators {sys.generator_array};
+
   // generator → turbines feeding it (two turbines on one generator).
   // Keyed by array index so the report order is deterministic.
   std::map<std::size_t, std::vector<const Turbine*>> gen_turb;
   for (const auto& t : sys.turbine_array) {
     const auto cls = Turbine::class_name.full_name();
-    const auto* gen = find_by_sid(sys.generator_array, t.generator);
+    const auto* gen = generators.find(t.generator);
     if (gen != nullptr) {
       const auto gidx = static_cast<std::size_t>(
           std::distance(sys.generator_array.data(), gen));
@@ -10256,7 +10520,7 @@ void check_coupler_activation(ValidationResult& result,
                gt.active,
                "generator",
                "Generator",
-               find_by_sid(sys.generator_array, gt.generator),
+               generators.find(gt.generator),
                true);
     check_pair(cls,
                gt.uid,
@@ -10284,7 +10548,7 @@ void check_coupler_activation(ValidationResult& result,
                cv.active,
                "generator",
                "Generator",
-               find_by_sid(sys.generator_array, cv.generator),
+               generators.find(cv.generator),
                true);
   }
 
@@ -10331,7 +10595,7 @@ void check_coupler_activation(ValidationResult& result,
     if (!cm.must_run.value_or(false)) {
       continue;
     }
-    const auto* gen = find_by_sid(sys.generator_array, cm.generator);
+    const auto* gen = generators.find(cm.generator);
     if (gen == nullptr) {
       continue;
     }
@@ -10362,17 +10626,17 @@ void check_coupler_activation(ValidationResult& result,
       }
     };
     for (const auto& t : sys.turbine_array) {
-      if (find_by_sid(sys.generator_array, t.generator) == gen) {
+      if (generators.find(t.generator) == gen) {
         report(Turbine::class_name.full_name(), t.uid, t.name, t.active);
       }
     }
     for (const auto& gt : sys.gas_turbine_array) {
-      if (find_by_sid(sys.generator_array, gt.generator) == gen) {
+      if (generators.find(gt.generator) == gen) {
         report(GasTurbine::class_name.full_name(), gt.uid, gt.name, gt.active);
       }
     }
     for (const auto& cv : sys.converter_array) {
-      if (find_by_sid(sys.generator_array, cv.generator) == gen) {
+      if (generators.find(cv.generator) == gen) {
         report(Converter::class_name.full_name(), cv.uid, cv.name, cv.active);
       }
     }
@@ -11825,6 +12089,109 @@ void check_simulation_limits_family(ValidationResult& result,
   }
 }
 
+/// Minimum up times by start type (`hot_ / warm_ / cold_min_up_time`) of
+/// one commitment: valid hours, ordered type thresholds, a known
+/// `initial_start_type`; @p transitions = the planning's
+/// `transition_integrality`.
+void check_min_up_by_type(ValidationResult& result,
+                          const Commitment& cm,
+                          const OptName& transitions)
+{
+  const auto error = [&](std::string_view field, std::string_view what)
+  {
+    result.add_error(
+        std::format(
+            "Commitment uid={} '{}': {} {}", cm.uid, cm.name, field, what),
+        DiagnosticMeta {
+            .rule = "min_up_time_by_start_type",
+            .element_class = "Commitment",
+            .uid = std::format("{}", cm.uid),
+            .name = cm.name,
+            .field = std::string {field},
+        });
+  };
+  const auto warn = [&](std::string_view field, std::string_view what)
+  {
+    result.add_warning(
+        std::format(
+            "Commitment uid={} '{}': {} {}", cm.uid, cm.name, field, what),
+        DiagnosticMeta {
+            .rule = "min_up_time_by_start_type",
+            .element_class = "Commitment",
+            .uid = std::format("{}", cm.uid),
+            .name = cm.name,
+            .field = std::string {field},
+        });
+  };
+  if (const auto& type = cm.initial_start_type;
+      type && *type != "hot" && *type != "warm" && *type != "cold")
+  {
+    error("initial_start_type",
+          std::format("'{}' must be 'hot', 'warm' or 'cold'", *type));
+  }
+  if (!cm.has_min_up_by_type()) {
+    if (cm.initial_start_type) {
+      warn("initial_start_type",
+           "is used only with hot_ / warm_ / cold_min_up_time; ignored");
+    }
+    return;
+  }
+  const auto bad_hours = [](const OptReal& h)
+  { return h.has_value() && (!std::isfinite(*h) || *h < 0.0); };
+  for (const auto& [field, hours] :
+       {std::pair {"hot_min_up_time", cm.hot_min_up_time},
+        std::pair {"warm_min_up_time", cm.warm_min_up_time},
+        std::pair {"cold_min_up_time", cm.cold_min_up_time},
+        std::pair {"hot_start_time", cm.hot_start_time},
+        std::pair {"cold_start_time", cm.cold_start_time}})
+  {
+    if (bad_hours(hours)) {
+      error(field,
+            std::format("= {} must be a finite number of hours >= 0",
+                        hours.value_or(0.0)));
+    }
+  }
+  if (!cm.hot_start_time || !cm.cold_start_time) {
+    error("hot_min_up_time / warm_min_up_time / cold_min_up_time",
+          "need hot_start_time and cold_start_time: these hours offline "
+          "define the type of a start (hot < hot_start_time <= warm < "
+          "cold_start_time <= cold)");
+  } else if (*cm.cold_start_time < *cm.hot_start_time) {
+    error("cold_start_time",
+          std::format("= {} h must be >= hot_start_time = {} h",
+                      *cm.cold_start_time,
+                      *cm.hot_start_time));
+  }
+  if ((cm.transition_integrality ? cm.transition_integrality : transitions)
+          .value_or("auto")
+      == "continuous")
+  {
+    warn("transition_integrality",
+         "'continuous' does not apply with hot_ / warm_ / cold_min_up_time: "
+         "startup / shutdown stay binary, or the start type would not be "
+         "exact");
+  }
+  // Unknown type of the start before the horizon: the longest time.
+  if (!cm.initial_start_type && !cm.is_cyclic() && cm.initial_hours
+      && cm.initial_status.value_or(0.0) >= 0.5)
+  {
+    const double served = std::abs(*cm.initial_hours);
+    const double longest = cm.longest_min_up_time().value_or(0.0);
+    double shortest = longest;
+    for (const auto& t : cm.min_up_times()) {
+      shortest = std::min(shortest, t.value_or(0.0));
+    }
+    if (served < longest && shortest < longest) {
+      warn("initial_start_type",
+           std::format("is not given for a unit online for {} h at the "
+                       "start: the longest minimum up time ({} h) is kept; "
+                       "set 'hot', 'warm' or 'cold'",
+                       served,
+                       longest));
+    }
+  }
+}
+
 /// Daily commitment grid, commitment grid / cycle / transition options.
 void check_commitment_options(ValidationResult& result,
                               const Planning& planning)
@@ -11873,6 +12240,13 @@ void check_commitment_options(ValidationResult& result,
                       "hours after midnight)",
                       stg.uid,
                       *stg.start_hour));
+    }
+    if (stg.start_date && !parse_iso_date(*stg.start_date)) {
+      result.errors.push_back(
+          std::format("Stage uid={}: start_date '{}' is not a date "
+                      "\"YYYY-MM-DD\"",
+                      stg.uid,
+                      *stg.start_date));
     }
     if (!stg.commitment_breaks.empty()) {
       check_breaks(std::format("Stage uid={}", stg.uid), stg.commitment_breaks);
@@ -11941,6 +12315,8 @@ void check_commitment_options(ValidationResult& result,
                       *cm.ramp_allowance));
     }
     check_reserve_ramp_minutes(result, planning, cm);
+    check_min_up_by_type(
+        result, cm, planning.options.model_options.transition_integrality);
     if (cm.cycle && *cm.cycle != "none" && *cm.cycle != "stage") {
       result.errors.push_back(
           std::format("Commitment '{}': cycle '{}' must be 'none' or 'stage'",
@@ -11967,7 +12343,7 @@ void check_commitment_options(ValidationResult& result,
     }
     if (cm.is_cyclic()
         && (cm.initial_status || cm.initial_hours || cm.initial_power
-            || cm.ini_hours_up || cm.ini_hours_down))
+            || cm.ini_hours_up || cm.ini_hours_down || cm.initial_start_type))
     {
       result.warnings.push_back(
           std::format("Commitment '{}': cycle 'stage' ignores "
@@ -12554,6 +12930,12 @@ const PlanningCheckRegistry& planning_check_registry()
     reg.add("heat_rate",
             [](ValidationResult& r, const Planning& p)
             { check_heat_rate(r, p.system); });
+    reg.add("fuel_day_cap",
+            [](ValidationResult& r, const Planning& p)
+            {
+              check_day_cap(r, "Fuel", p.system.fuel_array);
+              check_day_cap(r, "FuelGroup", p.system.fuel_group_array);
+            });
     reg.add("reserve_planes",
             [](ValidationResult& r, const Planning& p)
             { check_reserve_planes(r, p); });
@@ -12572,6 +12954,9 @@ const PlanningCheckRegistry& planning_check_registry()
     reg.add("offline_provisions",
             [](ValidationResult& r, const Planning& p)
             { check_offline_provisions(r, p); });
+    reg.add("reserve_output_ranges",
+            [](ValidationResult& r, const Planning& p)
+            { check_reserve_output_ranges(r, p.system); });
     reg.add("reserve_provision_factors",
             [](ValidationResult& r, const Planning& p)
             { check_reserve_provision_factors(r, p.system); });
@@ -12679,6 +13064,12 @@ const PlanningCheckRegistry& planning_check_registry()
     reg.add("contingencies",
             [](ValidationResult& r, const Planning& p)
             { check_contingencies(r, p); });
+    reg.add("fuel_groups",
+            [](ValidationResult& r, const Planning& p)
+            { check_fuel_groups(r, p.system); });
+    reg.add("flowgates",
+            [](ValidationResult& r, const Planning& p)
+            { check_flowgates(r, p.system); });
     reg.add("simulation_limits",
             [](ValidationResult& r, const Planning& p)
             { check_simulation_limits_family(r, p); });

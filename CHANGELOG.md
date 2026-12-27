@@ -6,6 +6,437 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-27
+
+### Known limits
+
+- **SDDP with `cut_sharing_mode = none` and terminal cuts** can lose the
+  optimality cuts of a scene in the first iterations, when an infeasible
+  aperture is wetter than every feasible one of its phase or an aperture
+  solve fails.  The results stay valid but need more iterations, more so
+  with many hydrologies;
+  `multicut` and `one_phi` avoid it (`docs/scripts/plp2gtopt.md`).
+- **`--solver cuopt` with `--algorithm barrier`**: cuOpt's barrier can end
+  with a numerical error on some LPs.  `gtopt` then solves the LP again
+  with the dual simplex: the result was correct in the cases we measured,
+  but the solve takes longer.  Measured on LPs only, not with SDDP or in a
+  MIP.  The default algorithm (dual simplex) is not affected.
+
+### Added
+
+- **`lp_reduction` is on by default**, with every method and solver: CPLEX
+  needs less memory and HiGHS is faster.  `--no-lp-reduction` (or
+  `model_options.lp_reduction = false`) builds the full LP.
+  `--lp-reduction=false` is no longer ignored.  An active element whose
+  column it leaves out (a unit with `pmax = 0` in a block, solar at night)
+  still has its rows with 0 in the outputs; an element out of service has
+  none.
+  Inflows and profiles become constants only when `options.method` says
+  `monolithic` (`gtopt` always states it): C++ code that builds a
+  `PlanningLP` without a method can still solve it with `SDDPMethod`, which
+  now refuses an LP with constant inflows.  Units with `qmin` / `qmax` /
+  `vset` keep their column under `lindistflow`, `ac_check` and
+  `ac_opf_mode`, also with `pmax = 0` (a synchronous condenser).
+- **Sums of user constraints with values that `lp_reduction` made constant**
+  (`sum(lng_terminal(all).delivery)`, `allowance_pool.free_allocation`)
+  lost the constant when no member had a column.
+- **`gtopt-net reduce` writes `<out>.line_conversion.csv`**: every original
+  line as a function of the reduced line that carries it,
+  `flow_original = factor * flow_reduced`, with the sign of the original
+  line, and its share of the losses.
+- **`lp_reduction` builds a much smaller LP** (monolithic method): the rows of generator profiles and of turbines fed by a fixed
+  flow become column bounds, and there is no column where a profile is 0
+  (solar at night).  Same optimum; the outputs keep the duals and reduced
+  costs of the LP with rows, and `Flow/flow_sol` now has the fixed flows.
+- **`gtopt_check_output`: cause of the negative prices.**  Each negative
+  bus price is split by binding row (line limits, user constraints on
+  flows, flowgates, overload penalties, marginal losses, energy surplus).
+  One line per cause gives bus-hours, MWh, USD, the lowest price with its cell and
+  the action; the residual is always printed, and a cell it dominates is
+  `unexplained`.  JSON: `negative_duals.price_split`.
+- **`gtopt_check_output` knows the flowgates**: cause of a negative price
+  (with hard limits or a penalty), classes A and B, and the congestion
+  ranking in both directions.  A unit held up by the `output_min` of its
+  reserve is named so, and a spill made by a limit on the rise of the
+  volume is not called fictitious.
+- **`gtopt_check_output`: one finding for the fictitious losses**
+  (`fictitious_losses`) in place of three, with one amount in MWh and USD
+  and the cause, read in the last lossless level of a cascade.
+- **`gtopt_check_output`: noise and small prices apart.**  Prices within
+  the dual tolerance of the solver, or above -0.01 USD/MWh, are counted in
+  one INFO line and do not warn.  `--neg-dual-tol` sets a fixed limit.
+- **Ranges of the LP in the log**: one line after the build with the
+  smallest and largest matrix coefficient, cost, right-hand side and bound
+  that the solver receives, each with the element, variable and constraint
+  that has it.  The cost range (also in the `--lp-scales` file) leaves fixed
+  columns out.
+- **Irrigation deliveries limited by the available water** (irrigation item
+  `offtake_requirement`, default `available` with the `agreement` model;
+  needs the operation tables and `--irrigation-sign-form balance_cost`, the
+  default of the cascade methods): the Res. 105 and Laja deliveries become
+  hard rows, `delivery >= min(right, water available)`, without a price.
+  `priced`, `--irrigation-model plp` and `--legacy-profile cen` keep the
+  PLP prices.  `maule_shortage_spread = season` (default `none`, as the
+  CEN data) spreads a shortage of the Laguna del Maule over the season.
+  `maule_lake_supply = res105` (default) lets the lake complete the
+  Res. 105 curve in the irrigation season, as PLP does;
+  `convenio_1947` stops at the monthly table of the 1947 agreement.
+  `maule_undelivered` says how water is kept for the dry months: `none`
+  (default), `price` (140 000 USD/hm³ not delivered, or
+  `maule_undelivered_price_usd_hm3`), `reserve` (hard, no price: La
+  Invernada keeps the irrigation that Laguna del Maule cannot give until
+  the end of the season in the driest hydrology;
+  `maule_reserve_coverage` lowers it) or `data` (the PLP
+  price).  `none` and `reserve` charge 1 USD/hm³ not delivered, only to
+  break ties; `maule_undelivered_price_usd_hm3=0` removes it.
+- **`plp2gtopt`**: the mean inflows given to the irrigation agreements
+  used the hydrology before the one of the scenario and did not follow
+  `plpidsim.dat` over the years.
+- **`gtopt_results_summary`**: the penalties of the water rights
+  (`water_right_penalties`, `total_water_right_penalty`) apart from the
+  generation cost, and the undelivered water
+  (`water_right_undelivered_hm3`).
+
+- **Daily fuel cap** (`Fuel.max_offtake_day` [fuel unit/day], with
+  `max_offtake_day_cost` and `offtake_day_start_hour`): one row per day of
+  a chronological stage or of a typical period, and the mean day on a
+  stage of load blocks.  A day cut by the stage gets its share of hours.
+  Outputs `Fuel/max_offtake_day_dual` and `max_offtake_day_slack_sol`.
+- **Fuel groups** (`fuel_group_array`): the same daily cap on the weighted
+  burn of several fuels that share a supply; `coefficients` change the
+  unit of each fuel to the unit of the group.  Outputs
+  `FuelGroup/max_offtake_day_dual` and `max_offtake_day_slack_sol`; PAMPL
+  `fuel_group('X').offtake`.
+- **Daily discharge limit** (`ReservoirDischargeLimit.period = "day"`):
+  the cap holds for the mean flow, or the mean net drawdown, of each day.
+- **Rate of change of the reservoir volume**
+  (`ReservoirDischargeLimit.period = "block"` and
+  `applies_to = "net_rise"`): how fast a lake may fall or rise in each
+  block (hm³/h, as a net flow in m³/s), and the rise per day or stage.
+- **Flowgates** (`flowgate_array`): limits `min_flow` / `max_flow` [MW] on
+  the signed sum of several line flows (the "interface" of PLEXOS and
+  PSS/E), hard or with a `penalty` [$/MWh].  Outputs `Flowgate/flow_sol`
+  and `flow_dual`; PAMPL `flowgate('X').flow`.
+- **plexos2gtopt `--line-group-limits {flowgate,uc}`** (default
+  `flowgate`): hard PLEXOS user constraints on the flows of two or more
+  lines become native flowgates, the two directions of one group in one
+  element; `uc` keeps them as user constraints.  The converted case needs a
+  gtopt with `flowgate_array`.
+- **Output range of a reserve** (`ReserveProvision.output_min` /
+  `output_max` [MW]): the unit gives the reserve only while its output is
+  in the range (AGC band, no primary reserve at the technical minimum);
+  one binary per unit, block and range, continuous on load blocks and
+  under SDDP.  PAMPL `let` can set both fields.  Outputs
+  `ReserveProvision/in_range_sol`, `range_upper_dual`, `range_lower_dual`.
+- **PAMPL variables**: `var x binary;`, `var n >= 0, <= 3, integer;`
+  declare an LP column that the constraints of the file use by name
+  (either-or rules).  `var slack_NAME;` still only names a slack.
+- **`stage in chronological`, `typical_period` or `load_blocks`** in `for(...)`
+  and `if`: a constraint names the stages by their kind (real hours, a typical
+  day or week that repeats, plain load blocks) and not by their uid.
+- **Minimum up time by start type** (`Commitment.hot_min_up_time`,
+  `warm_min_up_time`, `cold_min_up_time`, `initial_start_type`): the hours
+  in service depend on the hours offline before the start
+  (`hot_start_time`, `cold_start_time`), with or without start costs by
+  type.  The type is exact: the solver cannot declare another one.  Unset,
+  the LP does not change.
+- **Machine shared by several configurations** (`Commitment.status_sum`):
+  the status of a gas or steam turbine is the sum of the statuses of the
+  combined-cycle configurations that use it.  Start and shutdown costs,
+  minimum times, start counts and the initial state act on the machine: a
+  change of configuration is no start, a real start is counted once, and at
+  most one configuration runs.  Output `Commitment/status_sum_dual`.
+- **Time windows `rolling(H)`, `week` and `month`** in user constraints:
+  `sum{b in rolling(12)} commitment('U1').startup <= 3` limits the starts in
+  any 12 hours; `week` and `month` write one row per calendar window, also
+  over several stages of one phase.  A window that needs another phase, or a
+  date that the stage does not have, is an error.
+- **`mean{b in W} expr`**: the mean over the hours of a time window, e.g.
+  `mean{b in month} turbine('T1').flow >= 140` [m3/s].
+- **`Stage.start_date`** (`YYYY-MM-DD`): date of the stage start, for the
+  `week` and `month` windows.
+- **PAMPL `let`**: `let commitment('U1').pmin := 20;` changes a limit of
+  an element from a `.pampl` file, also to loosen it.  It also accepts a
+  member of a configuration commitment (`pmin`, `startup_cost`).
+- **`plexos2gtopt`: machines and one-line limits leave the user
+  constraints.**  With `--plexos-native-ucs all` the PLEXOS rows
+  `-status(TG) + Σ status(configurations) = 0` become `Commitment.status_sum`
+  and the fictitious generators of those machines (at most 0.01 MW each) go.
+  A limit on one line that N-1 also checks becomes a flowgate with one line.
+- **gtopt-daily: more operating orders of other countries**: Guatemala, Peru,
+  Argentina and Brazil have new types (one plant or the other, order of the
+  units, power band of the units with reserve, hours of the day at each power,
+  ramp of a large load, limits of an interconnection, fuel of an hour or a day,
+  outflow by band of volume), and Colombia has its first file (`cno`).  New
+  template functions: `horas_uc`, `unidades`, `unidades_con_reserva`,
+  `potencia_minima`, `consumo`, `consumo_previo`, `intercambio`,
+  `combustible`, `combustible_diario` and `tabla`.
+
+- **`plexos2gtopt --plexos-hydro-ucs`: river rules on the water.**  The PLEXOS
+  rows that limit the power of Pangue, Angostura, Machicura and Ralco to keep a
+  river flow or a lake level leave the PLEXOS constraints: they are now a
+  smallest flow, or a largest daily drawdown, in m3/s, and spilled water counts.
+  `plexos` (and `--legacy-profile cen`) keeps the rows in MW.
+
+- **`gtopt_daily --instructions`: rules that PLEXOS had as user constraints.**
+  Allowed start hours of Nueva Ventanas, Campiche and Nueva Renca, starts and
+  stops of Guacolda in a day, weighted synchronous units in service, and the
+  1800 MW of Charrúa and Entre Ríos to Ancoa are now instructions, with their
+  source and dates.  `fila_pcp('ROW')` takes the units and weights from the PCP
+  row; when the instruction is in force all the week the row becomes inactive.
+  `--instructions none` keeps the PLEXOS rows.
+
+- **`gtopt_daily --instructions`: either-or orders and lower minimums.**  The
+  shipped file now has the orders of 2025 and 2026 that need a variable
+  (one unit of Colbún takes load at a time, AGC or primary reserve only in a
+  range of power, two services that exclude each other) or another technical
+  minimum (Pangue, Antuco, Rapel, Pehuenche, Angostura and several thermal
+  units), and Sauzal at 45 m³/s while Sauzalito is out.  New names:
+  `horas_uc()`, `minimo_tecnico()`, `potencia_baja()`, `potencia_alta()`,
+  `potencia_max()`, `reserva_max()`, `estado_previo()`, `detencion()`,
+  `horas(fuera=..., por_hora=True)` and machines with a pattern
+  (`'QUINTERO_1A_G*'`).  A case without commitments gets none of them.
+- **Lower bound and gap of a monolithic run.**  `solution.csv` has the new
+  columns `best_bound`, `bound_gap_abs` (cost units), `bound_gap`
+  (relative), `bound_kind` (`exact` / `approximate`) and
+  `relaxed_tolerance`; `solver_status.json` has `solve_bounds`, one entry
+  per scene and phase.  The bound is the one the solver gives (an
+  `approximate` one is not a proof); without one the cells are empty.  cuOpt
+  reports no MIP bound when `mip_knapsack_cuts` is turned on in `cuopt.cfg` /
+  `cuopt.prm`: it can be invalid (seen on 26.10.1).
+- **cuOpt says when an LP missed the requested tolerances**: its barrier also
+  reports "Optimal" at its relaxed tolerances.  `relaxed_tolerance` is now
+  filled for LPs, the bound is `approximate`, and gtopt warns once per
+  process.  Needs the gtopt fork of cuOpt from 26.10.1-plx.2 on.
+- **Value checks of the input, tables included**: battery efficiency
+  outside [0, 1] or a loss factor outside [0, 1) is an error (exit 2), and
+  a negative `Generator.pmax` is a bound inversion.  Warnings, one line per
+  rule: negative costs, resistance or demand, a line with both ends at the
+  same bus, table profiles outside [0, 1], a negative `Generator.pmin` in a
+  table, and the input tables that could not be checked.  A negative
+  `Generator.gcost` that only lowers a dearer fuel cost gives no warning.
+- **Warning when an input price below zero can pay for fictitious losses**:
+  it names the lowest source, the lines and batteries exposed, and the
+  `loss_thermal_cost` and `battery_cost_eps` [$/MWh] that prevent it.
+
+### Changed
+
+- **`gtopt-net project-results` takes `--line-conversion`** in place of
+  `--linemap`.
+
+- **plp2gtopt: in SDDP cases every hydrology keeps its own cuts**
+  (`cut_sharing_mode = none`; with backward apertures each cut averages the
+  hydrologies).  Before, `multicut`: one future cost per hydrology in every
+  LP, as in PLP, whose lower bound stalled in our tests.  `--legacy-profile
+  cen` keeps `multicut` for the comparison with PLP;
+  `--cut-sharing-mode one_phi` shares every cut.
+- **PANGUE and PEHUENCHE start and end every stage with the initial volume
+  of PLP** (`plp2gtopt`, `gtopt_daily`; `--daily-cycle-reservoirs`).  They
+  stay cyclic: not a state; the cuts do not carry a coefficient on it.
+  Until now the converters dropped `eini` and the level was free, so the LP
+  chose it.  An initial volume outside `[emin, emax]` is clipped, with a
+  warning.  The week of `gtopt_daily` also starts and ends there;
+  `plexos2gtopt` does not change.  Convert the base cases again.
+- **PANGUE and PEHUENCHE are cyclic only when the blocks follow a day**
+  (typical-day or chronological stages, the default).  With
+  `plp2gtopt --typical-day-volume off`, or stages of one block, they are
+  reservoirs with a volume state as in PLP, with `efin` and their cut
+  coefficients, and a large warning gives the reason and the option.
+  `gtopt_daily` has the same rule for the PLP load blocks of its base.
+- **`gtopt_check_output` reads each output stream once** for all the
+  checks: 7 to 11 times faster on a run with many scenarios.
+- **Tiny matrix entries are reported.**  Entries with
+  `|a| < lp_matrix_options.validation.coeff_warn_min` (1e-10, after scaling)
+  now count in the smallest coefficient of the log, and one warning gives
+  their number and the first names.  The LP does not change.
+- **`gtopt_daily` writes `Stage.start_date`**, so a user constraint can use
+  the `week` and `month` windows.  The case needs a gtopt with that field.
+- **Guacolda starts (`IL 2026000235`): at most three in any 12 hours**, as the
+  order says, and no longer three per day.
+- **One price for one Maule shortage** (`maule_shortage_price`, default
+  `once` with the `agreement` model): the 1947 account no longer charges
+  the water that the Res. 105 shortage already charges.  The Canelón
+  intake loses its price (`maule_canelon_cost = none`).
+- **`plexos2gtopt --fuel-day-limits native`** (default): the daily gas and
+  fuel caps of the PCP (`Gas_MaxOpDay*`, `FueMaxOffDay_*`) are written in
+  `Fuel.max_offtake_day` and no longer as `daily_sum` user constraints.
+  `--fuel-day-limits constraints` goes back, and `--legacy-profile cen`
+  sets it.
+- **`plexos2gtopt`: `Diesel_OffTakeDay` is a daily cap.**  The fuel rows
+  with a PLEXOS `RHS Day` were one row per hour with 1/24 of the cap; they
+  become `Fuel.max_offtake_day` or a `FuelGroup`, one row per calendar day
+  as in the PLEXOS solution.  A converted case can cost less.
+- **Solver plugin ABI 32**: `SolverBackend::best_bound` and
+  `accepted_relaxed_tolerance`.  Rebuild external solver plugins.
+- **`gtopt --check-options` runs every input check**, the ones that read the
+  tables included, without building the LP: exit 0 when the input is valid,
+  2 when it is not.  Before, it passed cases that the run refused.
+- **Input checks look elements up in tables of ids** and no longer scan the
+  generators once per commitment and turbine.
+- **The run manifest hashes the gtopt binary after the input checks**, so a
+  wrong case stops without that wait.  The run policy still checks the
+  binary before anything is written or solved.
+
+### Fixed
+
+- **cuOpt MIP with one thread**: cuOpt refuses a MIP with fewer than 2 CPU
+  threads and returned no solution; the plugin now passes at least 2.
+- **Offline (cold) reserve is at most the `pmax` of the block.**  Before,
+  only `urmax` limited it: a unit out of service still gave reserve in the
+  full LP (up to 101 MW in a 24 h case of the CEN PCP), and a unit in
+  service gave more than its `pmax` in both modes.  Results with offline
+  reserve change where `urmax` is above `pmax` (+0.07 % of the cost there).
+
+- **`gtopt-net project-results` and `cascade-run` write the flows of the
+  original lines** from the line conversion.  Before, a corridor was split
+  in equal parts, without reactance or direction, and lines merged by the
+  local simplification kept their synthetic uid.  Duals and reduced costs
+  are no longer split: only a line kept unchanged has them.
+
+- **Scenes without backward apertures no longer count as exchangeable**: a
+  case with no `aperture_array` and no list in `sddp_options.apertures` has no
+  apertures, but the input check and the converters assumed one per scenario,
+  so `cut_sharing_mode = exchangeable` could share cuts that are not valid.
+- **A cyclic pond starts and ends every stage at its initial volume**: a
+  `daily_cycle` reservoir with `eini` kept it only in the first stage; in
+  later phases and typical-day stages the level was free.  It is not a state:
+  boundary cuts do not carry its coefficient, and this is no longer a warning.
+- **plexos2gtopt: a battery no longer offers the same MW to several reserve
+  products.**  The provisions of a battery without
+  `reserve_sustain_hours` (no sustain time in the PLEXOS case, or
+  `--bess-reserve uc`) now carry `shared_headroom`; before, each one had its
+  own headroom row and none held the sum.
+- **plexos2gtopt `--bess-reserve uc`** (set by `--legacy-profile cen`): the
+  rows that tie the reserve of a battery to its stored energy
+  (`UPStorageBound_*`, `DOWNStorageBound_*`) are kept.  `--plexos-reserve-ucs
+  auto` removed the first and took the reserve out of the second, so a
+  battery could offer reserve without energy to sustain it.  Convert the
+  cases made with this profile again.
+- **plexos2gtopt: inertia of units below 1 MW.**  A unit without minimum
+  level whose `Pmax` is below the 1 MW reference now counts all its inertia
+  (a 0.8 MW unit counted 80 %).
+- **User constraints on `reserve_provision` and `inertia_provision`**: with
+  several stages in one LP (monolithic method, or phases of several stages)
+  the build stopped with `has no LP column` where the provision has nothing
+  to give for a whole stage (unit out of service, maximum or factor 0).
+  The term is now 0 and the row is built, as with one stage per phase.  A
+  provision whose zones are all inactive at the stage is still an error.
+  The same for `fuel` / `fuel_group` offtake, `converter` flows and
+  `emission_source` emissions of units out of service for the whole stage.
+- **Loading many cuts into a large LP was slow** (CPLEX, Gurobi, MindOpt):
+  each cut row made gtopt read the bounds of all the columns again.  They
+  are now read once.
+- **No FREE-column warning for columns that need no bound**: the system load
+  of a reserve zone with `load_term = endogenous_generation` (its own row
+  fixes it), and a free column that is in no row and has no cost.  A free
+  column in no row with a cost is still reported (the LP is unbounded).
+- **Irrigation agreements of the Laja**: a right of 0 m3/s gives a required
+  flow of exactly 0.  The operation tables left a rounding difference (about
+  1e-15 m3/s) in the months without the right, and it reached the LP as the
+  bound of a fixed column.  Convert the case again to get the new tables.
+- **Boundary cuts with several scenarios in one scene gave wrong results.**
+  The future cost was applied to the end state (reservoir volumes, battery
+  charge) of the first scenario only; the other scenarios ended empty at no
+  cost, without a message, and the total cost was too low.  Wrong before
+  this release: every run with boundary cuts (`FutureCost.cuts_file` or its
+  older option names) and more than one scenario in a scene, including cases
+  with several scenarios and no `scene_array`, with the monolithic, SDDP and
+  cascade methods, in every `mode` and `sharing`, and also the feasibility
+  rows of the cut file.  Cases with one scenario per scene, and cases
+  without boundary cuts, were right and do not change.  Each scenario now
+  has its own future cost, weighted by its probability; run the affected
+  cases again.
+- **SDDP with several scenarios in one scene**: apertures redraw only the
+  first scenario of a scene.  This is now an error with boundary cuts and a
+  warning without them.  SDDP cut files (hot start, cuts inherited between
+  cascade levels) do not name the scenario of a state and were applied to
+  the first scenario.  Such a cut file is now an error that names the
+  scene, instead of a run without the cuts: a `cuts_input_file` (base or
+  cascade level), a `--hot-start` / `cut_recovery_mode` whose directory
+  holds cut files, and a cascade level that inherits cuts
+  (`transition.inherit_optimality_cuts` / `inherit_feasibility_cuts`, checked
+  for every level before the first one is solved).  Only a checkpoint that a
+  `--recover` cascade finds by itself gives a warning and a cold start.
+  Such a run no longer writes cut files either (a warning says so): they
+  mixed the coefficients of the scenarios.  Discard cut files written by
+  such runs.  Use one scene per scenario.
+- **Boundary cuts with `sharing = "multicut"`, several scenes and
+  `mean_shift` (on by default): reported costs were off by a constant.**
+  The constant that the shift removes was added back with weight 1 in each
+  scene, not with the scene's probability times the number of source scenes
+  that have cuts.  The cost of each scene was wrong unless its probability
+  is 1/N; the total cost and both SDDP bounds were wrong when a source scene
+  had no cuts in the file, or when the shift differs between scenes.  The
+  dispatch, volumes and prices were right.  `per_scene`, `shared` and
+  `phi_expectation` are not affected.
+- **plexos2gtopt**: a horizon shorter than the PLEXOS week no longer stops
+  the conversion with a `KeyError` in the daily fuel limits; the limits of
+  the days outside the case are left out.
+- **plp2gtopt / plexos2gtopt**: a reservoir whose outlet has no capacity in
+  the data no longer gets a release limit of twice its peak inflow (a full
+  lake could not deliver its water, and the case could be infeasible).
+- **Load curtailed for free is reported.**  With `fcost: 0` or
+  `demand_fail_cost: 0`, `Demand/fail_sol` and the `unserved_demand`
+  indicator hid the load that was not served.  They now show it.  The idle
+  capacity of a battery charger, and of the unpriced input of a Converter or
+  a Pump, stays out.  Optional consumption must use `sink_price: 0` (same
+  dispatch, no unserved load).  The converters now write it for managed EV
+  charging and the head adjustment of the decomposition (`opendss2gtopt`),
+  the electric compressor drives of `gasnet2gtopt`, the surplus absorber of
+  `pf2gtopt --dispatch fixed`, and the AEMO electrolysers with a zero bid
+  (`plexos2gtopt`).  Convert the cases again, or their idle capacity shows up
+  as unserved load.  `run_gtopt` leaves free curtailment out of the unserved
+  cost.
+- **`gtopt_check_output`: false or missing warnings.**
+  - Losses are compared with the loss model of the line (mode, pieces,
+    centered or not, `lossless`, `line_losses_override`), and arbitrage
+    needs a negative sum of the two prices.
+  - Schedules and input tables are read per block: line limits of each
+    direction, `emin` / `emax`, `gcost`, `pmin`.  An unset `tmax_ba` means
+    no limit.
+  - Battery energy is tested against `emin` / `emax`; a reservoir volume
+    is negative only beyond 1e-3 hm3.
+  - Sparse outputs: a battery that only charges, and a spill that is only
+    in a waterway or a junction, are checked.  Hydro spill is counted once
+    per junction.
+  - A generator is `must-run` only at its minimum output, and a user
+    constraint on a loop is angular coupling.
+  - Energy and cost over several scenarios are the expected value.  The
+    cost line names what it adds and shows the objective of the run.
+  - Load shedding is "not available" without a `Demand` output.
+  - A cascade level checked alone gets the options of its level.
+  - The JSON summary has the losses, the arbitrage and the spill.
+- **`mip_start.skip_proven` compared the start with the primal objective of
+  the LP relaxation**, which is not a bound: a relaxation solved at a loose
+  tolerance can lie above its optimum, and a MIP was skipped on a gap that
+  nobody had proven.  It now uses the dual objective proven by the solver.
+  Without one, or when the relaxation was accepted at a relaxed tolerance,
+  the MIP is solved.  The logged gap is to that bound too.  A bound that is
+  only approximate (a barrier without crossover) skips the MIP only if the gap
+  still holds with its estimated error added; `solver_status.json` gives that
+  error (`bound_error`) and whether the MIP was skipped (`mip_skipped`).
+- **A solution with a NaN, an infinite or a 1e20 value is no longer
+  accepted as optimal**, whatever status the solver reports (cuOpt did so for
+  a MIP column in no row): one error line, then the usual fallback solves.
+- **cuOpt: a MIP solution that breaks a row, a bound or integrality is
+  refused** and treated as a numerical error.  Without presolve cuOpt can
+  drop a row whose columns are all fixed and end optimal at a point that
+  violates it.
+- **The message of a repeated uid or name says which of the two is repeated**
+  and the element that repeats it.
+- **No seepage or discharge-limit warning for a rounding difference**: a
+  segment that is zero at its break-point was reported at -9e-16 m³/s.
+- **Daily close of a battery with `eini` above `emax`**: the check follows
+  `Battery.active`, `cycle_close` and the phases, and gives the same
+  verdict for inline values and for tables.  Before, a retired battery
+  given inline was refused and the same data in a table passed.  It is now
+  part of `sanity_options.bound_check`.
+- **The bound check reads tables with a `scenario` column**, as the LP does;
+  before, it skipped them without a word.
+- **`gtopt_check_json`: the engine step runs `gtopt --check-options`**, with no
+  LP build and no time limit.  Input errors (exit 2) are read as such, and
+  an engine that could not run is critical, not a note.
+
 ## [1.5.1] - 2026-12-26
 
 ### Added
@@ -39,6 +470,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   when a similar one comes out, and an index (CSV) of every order of the daily
   reports since 2020.  New name for own files: `potencia_disponible` (full
   load).  The current file also keeps one unit of Abanico on (5 MW).
+- **`gtopt_daily --instructions amm|coes|cammesa|ons`: orders of other
+  operators.**  Guatemala, Peru, Argentina and Brazil, 2022 to 2026, each with
+  its `_historial`.  New names for own files: `estado`, `partida`,
+  `energia_diaria`, `reserva_sistema`, `demanda`, `volumen_util`,
+  `caudal_previo`, `volumen_previo`, `horas(dia=, primera=)` and
+  `reserva(sentido=)`.
 - **`reservoir_periodic_bounds = "none"`** and
   `plp2gtopt --typical-day-volume none`: on a periodic stage only the
   start and end volumes of a reservoir keep their limits, as when the
@@ -92,6 +529,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `none` in the reservoirs whose plant moves less than 1 % of the useful
   volume in a day (El Toro and Laguna del Maule).  `gtopt_daily` applies the
   rule to its own stages.  gtopt keeps `reservoir_periodic_bounds = last`.
+- **`plexos2gtopt --plexos-native-ucs all|ramps|none`**: hard PLEXOS user
+  constraints that one gtopt field states exactly leave the user
+  constraints: units off in every hour, plants with a maximum total output,
+  bans on starts and flow limits of one line.  The optimum does not change.
+  Default `all`; `ramps` (set by `--legacy-profile cen`) is the previous
+  output and `none` keeps every row.
 - **`plexos2gtopt --min-stable-level csv|carry`**: a unit whose minimum
   output is zero (<= 0.01 MW) during a whole day keeps the hourly
   minimums of its last day with one (`carry`).  Default of
@@ -103,8 +546,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   continuous columns and every `_cost` table have one row per (scenario,
   stage, block) cell where the variable exists, 0 values included, like
   the dual tables and the integer `_sol` tables.  A missing row now means
-  that there is no such variable in that cell (inactive element, column
-  elided by `lp_reduction`), no longer "zero".  Values that only round to
+  that there is no such variable in that cell (inactive element), no
+  longer "zero".  Values that only round to
   0 are written as 0: `output_drop_rounded_zeros` acts on sparse streams
   only.  A stream whose values are all 0 has rows, and so a file with
   `output_write_empty = false` too.  `FlowRight/fail_sol` / `excess_sol`
@@ -11813,7 +12256,8 @@ The detailed list of changes follows.
   tests for `sddp_cut_io`, `sddp_monitor`, battery expansion, reservoir
   efficiency, variable scaling, and enum options.
 
-[Unreleased]: https://github.com/gtopt-community/gtopt/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/gtopt-community/gtopt/compare/v1.5.2...HEAD
+[1.5.2]: https://github.com/gtopt-community/gtopt/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/gtopt-community/gtopt/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/gtopt-community/gtopt/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/gtopt-community/gtopt/compare/v1.3.0...v1.4.0

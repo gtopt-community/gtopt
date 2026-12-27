@@ -2,15 +2,29 @@
 
 A pond that turbines its usable volume in less than one day has no use for
 a volume carried from month to month or from week to week: its level closes
-inside every stage (end = start) and the start level is free.  One rule and
-one default for ``plp2gtopt``, ``plexos2gtopt`` and ``gtopt_daily``.
+inside every stage (end = start).  One default for ``plp2gtopt``,
+``plexos2gtopt`` and ``gtopt_daily``.
+
+With load blocks (``plp2gtopt``, ``gtopt_daily``) the pond starts every
+stage with the initial volume of PLP and ends it with the same one (owner
+decision 2026-12-26), so its level is a known one and not a free choice of
+the LP.  It is not a state; the cuts do not carry a coefficient on it.  The
+PCP week of ``plexos2gtopt`` keeps a free start (:func:`drop_volume_state`).
+
+A daily cycle needs blocks that follow a day: a chronological stage or a
+typical day.  With any other load blocks (:func:`plain_block_stages`) the
+ponds stay reservoirs with a volume state, as in PLP, and the converter says
+so with a large warning (:func:`state_reservoirs_warning`).
 """
 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterable, Mapping, MutableMapping
+import logging
+from collections.abc import Collection, Iterable, Mapping, MutableMapping, Sequence
 from typing import Any
+
+_LOG = logging.getLogger(__name__)
 
 #: Default ``--daily-cycle-reservoirs`` (owner decision 2026-12-24):
 #: PANGUE holds 14.4 hm3 of usable volume, about 0.3 days at full turbine
@@ -27,7 +41,7 @@ DEFAULT_DAILY_CYCLE_RESERVOIRS = "PANGUE,PEHUENCHE"
 SPILL_RIVER_JUNCTIONS = {"PEHUENCHE": "COLBUN"}
 
 #: Fields that only have a meaning with a volume state.
-STATE_FIELDS = ("eini", "efin", "efin_cost")
+STATE_FIELDS = ("efin", "efin_cost")
 
 
 def reservoir_key(name: str) -> str:
@@ -46,19 +60,67 @@ def daily_cycle_names(text: str | None) -> frozenset[str]:
     )
 
 
+def _number(value: Any) -> float | None:
+    """*value* as a float; ``None`` for a schedule or an unset field."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def clip_initial_volume(
+    reservoir: MutableMapping[str, Any], emin: Any = None, emax: Any = None
+) -> None:
+    """Bring ``eini`` into ``[emin, emax]`` [hm3], in place, with a warning.
+
+    The limits are those of *reservoir* unless given (a converter whose
+    ``emin`` / ``emax`` fields name a schedule).  A limit that is not a
+    number does not clip: gtopt applies the band of each stage.
+    """
+    eini = _number(reservoir.get("eini"))
+    if eini is None:
+        return
+    low = _number(reservoir.get("emin") if emin is None else emin)
+    high = _number(reservoir.get("emax") if emax is None else emax)
+    volume = eini if high is None else min(eini, high)
+    volume = volume if low is None else max(volume, low)
+    if volume != eini:
+        _LOG.warning(
+            "cyclic reservoir %s: initial volume %g hm3 outside [%s, %s] hm3, "
+            "%g hm3 used",
+            reservoir.get("name"),
+            eini,
+            low,
+            high,
+            volume,
+        )
+        reservoir["eini"] = volume
+
+
 def drop_volume_state(
-    reservoir: MutableMapping[str, Any], *, daily_cycle: bool = True
+    reservoir: MutableMapping[str, Any],
+    *,
+    daily_cycle: bool = True,
+    emin: Any = None,
+    emax: Any = None,
 ) -> None:
     """Close the level of *reservoir* inside every stage, in place.
 
     ``daily_cycle = True`` is for load-block stages: gtopt then scales the
-    balance to one day.  A chronological stage (the PCP week) needs
-    ``False``: the cycle is the whole stage, with real time steps.
+    balance to one day.  ``eini`` stays, inside ``[emin, emax]``
+    (:func:`clip_initial_volume`): every stage starts and ends there.
+
+    A chronological stage (the PCP week) needs ``False``: the cycle is the
+    whole stage, with real time steps, and ``eini`` goes, so the start
+    level is free.
     """
     reservoir["daily_cycle"] = daily_cycle
     reservoir["use_state_variable"] = False
     for key in STATE_FIELDS:
         reservoir.pop(key, None)
+    if daily_cycle:
+        clip_initial_volume(reservoir, emin, emax)
+    else:
+        reservoir.pop("eini", None)
 
 
 def add_daily_cycle_argument(
@@ -88,6 +150,7 @@ SHORT_STAGE_DAYS = 10.0
 SMALL_DAY_FRACTION = 0.01
 
 _HM3_PER_M3S_DAY = 0.0864
+_DAY_HOURS = 24.0
 
 
 def parse_reservoir_bounds(items: Iterable[str] | None) -> dict[str, str]:
@@ -117,6 +180,71 @@ def day_volume_is_small(central: Mapping[str, Any]) -> bool:
     return 0.0 < flow * _HM3_PER_M3S_DAY < SMALL_DAY_FRACTION * useful
 
 
+def _stage_hours(
+    stage: Mapping[str, Any], blocks: Sequence[Mapping[str, Any]]
+) -> float:
+    """Length [h] of *stage*: the sum of its block durations."""
+    first = int(stage.get("first_block", 0))
+    count = int(stage.get("count_block", -1))
+    last = len(blocks) if count < 0 else first + count
+    return sum(float(b["duration"]) for b in blocks[first:last])
+
+
+def _is_typical_day(stage: Mapping[str, Any]) -> bool:
+    """True when the blocks of *stage* are one period that repeats."""
+    return bool(stage.get("period_hours")) and stage.get("periodic") is not False
+
+
+def plain_block_stages(
+    simulation: Mapping[str, Any], day_order: Collection[int] = ()
+) -> list[int]:
+    """Uids of the active stages whose blocks do not follow a day.
+
+    A stage follows a day when it is chronological, a typical day
+    (``period_hours``) or in *day_order*: the uids that the caller knows to
+    have their blocks in clock order without the mark.  A stage of up to one
+    day repeats nothing and does not count, unless no stage follows a day.
+    """
+    blocks = simulation["block_array"]
+    plain: list[int] = []
+    short: list[int] = []
+    found = False
+    for stage in simulation["stage_array"]:
+        if not stage.get("active", 1):
+            continue
+        uid = int(stage["uid"])
+        if stage.get("chronological") or _is_typical_day(stage) or uid in day_order:
+            found = True
+        elif _stage_hours(stage, blocks) <= _DAY_HOURS + 1e-9:
+            short.append(uid)
+        else:
+            plain.append(uid)
+    return plain if found else sorted(plain + short)
+
+
+def state_reservoirs_warning(
+    names: Iterable[str], stages: Sequence[int], remedy: str
+) -> str:
+    """The large warning of ponds that keep a volume state (PLP mode)."""
+    shown = ", ".join(map(str, stages[:5])) + (", ..." if len(stages) > 5 else "")
+    line = "*" * 72
+    return "\n".join(
+        (
+            "",
+            line,
+            f"*** WARNING: {', '.join(names)}: NOT CYCLIC, volume state as in PLP",
+            "***",
+            f"*** Reason: {len(stages)} stage(s) (uid {shown}) have load blocks that",
+            "*** are neither chronological nor a typical day, so no block follows",
+            "*** the one before it and a daily cycle has no meaning.",
+            "*** --daily-cycle-reservoirs is not applied: initial and final volume,",
+            "*** spill and cut coefficients are those of any other reservoir.",
+            f"*** {remedy}",
+            line,
+        )
+    )
+
+
 def stage_bounds(simulation: Mapping[str, Any]) -> list[str]:
     """``auto`` as one ``Reservoir.periodic_bounds`` name per active stage.
 
@@ -129,15 +257,11 @@ def stage_bounds(simulation: Mapping[str, Any]) -> list[str]:
     for stage in simulation["stage_array"]:
         if not stage.get("active", 1):
             continue
-        period = stage.get("period_hours")
-        if not period or stage.get("periodic") is False:
+        if not _is_typical_day(stage):
             out.append("")
             continue
-        first = int(stage.get("first_block", 0))
-        count = int(stage.get("count_block", -1))
-        last = len(blocks) if count < 0 else first + count
-        hours = sum(float(b["duration"]) for b in blocks[first:last])
-        short = hours / float(period) <= SHORT_STAGE_DAYS + 1e-9
+        days = _stage_hours(stage, blocks) / float(stage["period_hours"])
+        short = days <= SHORT_STAGE_DAYS + 1e-9
         out.append("first_last" if short else "last")
     return out
 

@@ -12,7 +12,8 @@ battery is paid to consume energy, i.e. at a NEGATIVE price at its bus
 (Prat, Lusby & Pinson 2025, arXiv:2508.12999), so each flagged cell is
 joined with ``Bus/balance_dual`` at the battery bus:
 
-* **negative-price** cell: ``λ < −dual_tol`` -- the battery is burning
+* **negative-price** cell: a price that counts as negative
+  (:mod:`._price_tol`) -- the battery is burning
   energy for money (fix: ``Battery.commitment`` or
   ``model_options.battery_energy_envelope``);
 * otherwise: a degenerate LP tie (no cost to remove, harmless).
@@ -30,18 +31,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from ._loss_exposure import (
     _STB,
-    _bus_uid_map,
     _group_fragments,
-    _num,
     _read_long,
-    _resolve_bus,
 )
+from ._loss_model import bus_uid_map, resolve_bus
 from ._partition_pool import map_chunks, uses_threads
-from ._reader import get_block_durations, open_dataset
+from ._price_tol import PriceTol
+from ._reader import BlockWeights, open_dataset, row_weights
+from ._resolve import number
+from ._store import time_key
 
 CHECK_ID = "battery_simultaneity"
 STATUS_PREFIX = "battery simultaneity: "
@@ -49,8 +52,6 @@ STATUS_PREFIX = "battery simultaneity: "
 #: ``min(p_c, p_d) > tol`` threshold [MW] (gtopt's
 #: ``model_options.battery_simultaneity_tol`` default).
 DEFAULT_TOL = 1e-4
-#: ``λ < −tol`` threshold for a negative price [$/MWh].
-DEFAULT_DUAL_TOL = 1e-6
 #: Batteries listed in the report.
 DEFAULT_TOP_N = 10
 
@@ -104,7 +105,8 @@ class _State:
 
 def _efficiency(value: object) -> float:
     """Scalar efficiency; schedules / file references fall back to 1."""
-    eta = _num(value, 1.0)
+    eta = number(value)
+    eta = 1.0 if eta is None else eta
     return eta if eta > 0.0 else 1.0
 
 
@@ -113,7 +115,7 @@ def _converter_buses(system: dict, names: dict[str, int]) -> dict[str, int]:
     batteries without an own ``bus`` (the explicit converter form)."""
     gen_bus: dict[str, int] = {}
     for gen in system.get("generator_array", []) or []:
-        bus = _resolve_bus(gen.get("bus"), names)
+        bus = resolve_bus(gen.get("bus"), names)
         if bus is None:
             continue
         gen_bus[str(gen.get("uid", ""))] = bus
@@ -131,13 +133,13 @@ def resolve_battery_specs(planning: dict) -> dict[int, BatterySpec]:
     """Per battery: bus uid (own ``bus``, else its converter's generator
     bus) and scalar efficiencies (gtopt default 1)."""
     system = planning.get("system", {}) or {}
-    names = _bus_uid_map(planning)
+    names = bus_uid_map(planning)
     via_conv = _converter_buses(system, names)
     out: dict[int, BatterySpec] = {}
     for bat in system.get("battery_array", []) or []:
         uid = int(bat.get("uid", 0))
         name = str(bat.get("name", f"uid:{uid}"))
-        bus = _resolve_bus(bat.get("bus"), names)
+        bus = resolve_bus(bat.get("bus"), names)
         if bus is None:
             bus = via_conv.get(name, via_conv.get(str(uid)))
         out[uid] = BatterySpec(
@@ -158,7 +160,7 @@ def _process_chunk(
     specs: dict[int, BatterySpec],
     durations: dict[int, float],
     state: _State,
-    tols: tuple[float, float],
+    tols: tuple[float, PriceTol],
 ) -> None:
     _fold_agg(state, _partition_agg(frames, specs, durations, tols))
 
@@ -167,24 +169,31 @@ def _partition_agg(
     frames: dict[str, pd.DataFrame | None],
     specs: dict[int, BatterySpec],
     durations: dict[int, float],
-    tols: tuple[float, float],
+    tols: tuple[float, PriceTol],
 ) -> pd.DataFrame | None:
     """Per-battery tallies of one partition (``None`` without data)."""
-    tol, dual_tol = tols
+    tol, price_tol = tols
     charge = frames["charge"]
     discharge = frames["discharge"]
-    if charge is None or discharge is None:
+    found = [f for f in frames.values() if f is not None]
+    if not found:
         return None
+    times = np.unique(np.concatenate([time_key(f) for f in found]))
+    if times.size == 0:
+        return None
+    if charge is None or discharge is None:
+        # A sparse output drops the zeros: nothing (dis)charges here.
+        empty = found[0].iloc[:0]
+        charge = empty if charge is None else charge
+        discharge = empty if discharge is None else discharge
     grid = charge.rename(columns={"value": "pc"}).merge(
         discharge.rename(columns={"value": "pd"}), on=_STB + ["uid"], how="inner"
     )
-    if grid.empty:
-        return None
     grid["bus"] = grid["uid"].map({u: s.bus for u, s in specs.items()})
     grid["burn"] = grid["uid"].map({u: s.burn_factor for u, s in specs.items()})
     duals = frames.get("dual")
     if duals is not None:
-        dual = duals.rename(columns={"uid": "bus", "value": "lam"})
+        dual = price_tol.clean(duals).rename(columns={"uid": "bus", "value": "lam"})
         grid["bus"] = grid["bus"].astype("float64")
         dual["bus"] = dual["bus"].astype("float64")
         grid = grid.merge(dual, on=_STB + ["bus"], how="left")
@@ -194,8 +203,9 @@ def _partition_agg(
     weight = grid["block"].map(durations).fillna(1.0)
     simul = grid[["pc", "pd"]].min(axis=1)
     flagged = simul > tol
-    negative = flagged & (grid["lam"] < -dual_tol)
-    cycled = (simul * weight).where(flagged, 0.0)
+    negative = flagged & (grid["lam"] < 0.0)
+    energy = pd.Series(row_weights(grid, durations), index=grid.index)
+    cycled = (simul * energy).where(flagged, 0.0)
     burned = cycled * grid["burn"].fillna(0.0)
     work = pd.DataFrame(
         {
@@ -221,6 +231,10 @@ def _partition_agg(
         lam=("lam", "min"),
         mw=("mw", "max"),
     )
+    # Every battery counts in every block, also where the output has no row.
+    agg = agg.reindex(sorted(specs), fill_value=0)
+    agg["lam"] = agg["lam"].where(agg["flagged"] > 0, math.inf)
+    agg["cells"] = times.size
     return agg
 
 
@@ -228,7 +242,7 @@ def _fold_agg(state: _State, agg: pd.DataFrame | None) -> None:
     """Fold one partition's tallies into *state* (partition order)."""
     if agg is None:
         return
-    for uid, row in agg.iterrows():
+    for uid, row in zip(agg.index, agg.to_dict("records")):
         acc = state.batteries.setdefault(int(str(uid)), _Acc())
         acc.cells += int(row["cells"])
         acc.flagged += int(row["flagged"])
@@ -250,7 +264,7 @@ def compute_battery_simultaneity(
     planning: dict,
     *,
     tol: float = DEFAULT_TOL,
-    dual_tol: float = DEFAULT_DUAL_TOL,
+    dual_tol: float | None = None,
     top_n: int = DEFAULT_TOP_N,
     workers: int = 1,
 ) -> dict:
@@ -281,42 +295,53 @@ def compute_battery_simultaneity(
         return _not_available(f"{', '.join(missing)} not written; {ENABLE_HINT}")
     dual_ds = open_dataset(results_dir, "Bus/balance_dual")
     state = _State(has_dual=dual_ds is not None)
-    durations = get_block_durations(planning)
+    durations = BlockWeights(planning)
+    tols = (tol, PriceTol(planning, dual_tol))
     uids = set(specs)
     buses = {s.bus for s in specs.values() if s.bus is not None}
     charge_groups = _group_fragments(charge_ds)
-    if workers > 1 and len(charge_groups) > 1:
+    keys = list(
+        dict.fromkeys(
+            [
+                *charge_groups,
+                *_group_fragments(discharge_ds),
+                *(_group_fragments(dual_ds) if dual_ds is not None else {}),
+            ]
+        )
+    )
+    if workers > 1 and len(keys) > 1:
         shared = (charge_ds, discharge_ds, dual_ds) if uses_threads() else None
         for aggs in map_chunks(
             "battery simultaneity",
             _simultaneity_aggs,
-            list(charge_groups),
+            keys,
             workers,
             results_dir,
             shared,
             specs,
             durations,
-            (tol, dual_tol),
+            tols,
         ):
             for agg in aggs:
                 _fold_agg(state, agg)
     else:
         discharge_groups = _group_fragments(discharge_ds)
         dual_groups = _group_fragments(dual_ds) if dual_ds is not None else {}
-        for key, frags in charge_groups.items():
+        for key in keys:
+            frags = charge_groups.get(key)
             dis_frags = discharge_groups.get(key)
-            if not dis_frags:
-                continue
             frames: dict[str, pd.DataFrame | None] = {
-                "charge": _read_long(charge_ds, frags, uids),
-                "discharge": _read_long(discharge_ds, dis_frags, uids),
+                "charge": _read_long(charge_ds, frags, uids) if frags else None,
+                "discharge": (
+                    _read_long(discharge_ds, dis_frags, uids) if dis_frags else None
+                ),
                 "dual": (
                     _read_long(dual_ds, dual_groups[key], buses)
                     if dual_ds is not None and key in dual_groups
                     else None
                 ),
             }
-            _process_chunk(frames, specs, durations, state, (tol, dual_tol))
+            _process_chunk(frames, specs, durations, state, tols)
     if not state.batteries:
         return _not_available("no (battery, block) cell to check")
     return _summarise(state, specs, tol, top_n)
@@ -328,7 +353,7 @@ def _simultaneity_aggs(  # pylint: disable=too-many-arguments,too-many-positiona
     shared: tuple | None,
     specs: dict[int, BatterySpec],
     durations: dict[int, float],
-    tols: tuple[float, float],
+    tols: tuple[float, PriceTol],
 ) -> list[pd.DataFrame | None]:
     """Worker (:func:`._partition_pool.map_chunks`): the per-battery
     tallies of the partitions *keys*, in order.  *shared* are the
@@ -351,12 +376,11 @@ def _simultaneity_aggs(  # pylint: disable=too-many-arguments,too-many-positiona
     for key in keys:
         frags = charge_groups.get(key)
         dis_frags = discharge_groups.get(key)
-        if not frags or not dis_frags:
-            out.append(None)
-            continue
         frames: dict[str, pd.DataFrame | None] = {
-            "charge": _read_long(charge_ds, frags, uids),
-            "discharge": _read_long(discharge_ds, dis_frags, uids),
+            "charge": _read_long(charge_ds, frags, uids) if frags else None,
+            "discharge": (
+                _read_long(discharge_ds, dis_frags, uids) if dis_frags else None
+            ),
             "dual": (
                 _read_long(dual_ds, dual_groups[key], buses)
                 if key in dual_groups

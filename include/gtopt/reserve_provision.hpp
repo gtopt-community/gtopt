@@ -89,6 +89,26 @@ struct ReserveProvision
                                  ///< semantics as ``urmin`` for the
                                  ///< down-reserve column.
 
+  /// @name Output range where the unit gives the reserve
+  ///
+  /// The unit gives this reserve only while its output `p` [MW] is inside
+  /// [`output_min`, `output_max`] (the AGC band of an operator order; PLEXOS
+  /// `Regulation Point` / `Regulation Range`; the regulation limits of the
+  /// MISO and CAISO markets).  In the range: `p - down >= output_min` and
+  /// `p + up <= output_max`.  Outside it (or off) the provision is 0 and `p`
+  /// is free.  Unset or not tighter than the unit's own limits: no limit on
+  /// that side; when neither side is tighter no column or row is added.
+  /// One binary per unit, block and distinct range (`in_range`), shared by
+  /// the provisions with that range; continuous in [0, 1] on load blocks,
+  /// relaxed phases / commitments, SDDP and cascade.  A `urmin` / `drmin`
+  /// floor holds only in the range.  Generator providers only.
+  /// @{
+  OptTBRealFieldSched output_min {};  ///< Lowest unit output with this
+                                      ///< reserve [MW]
+  OptTBRealFieldSched output_max {};  ///< Highest unit output with this
+                                      ///< reserve [MW]
+  /// @}
+
   OptTBRealFieldSched
       ur_capacity_factor {};  ///< Up-reserve capacity factor [p.u.] —
                               ///< per-(stage, block); accepts a scalar

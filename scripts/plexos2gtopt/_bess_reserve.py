@@ -159,6 +159,27 @@ def _is_replaced_constraint(name: str, natives: set[str]) -> bool:
     return False
 
 
+def battery_energy_rows(case: PlexosCase) -> frozenset[str]:
+    """The active PLEXOS rows that tie a battery's reserve to its energy.
+
+    ``UPStorageBound_<bat>`` and ``DOWNStorageBound_<bat>`` of each battery
+    without ``reserve_sustain_hours`` (``--bess-reserve uc``, or no sustain
+    time found): nothing replaces them.  Each row keeps its own coefficient
+    per product, so products with different sustain times are right.
+    """
+    names = {
+        prefix + b.name
+        for b in case.batteries
+        if b.reserve_sustain_hours is None
+        for prefix in (_UP_PREFIX, _DN_PREFIX)
+    }
+    return frozenset(
+        uc.name
+        for uc in case.user_constraints
+        if uc.name in names and uc.active is not False
+    )
+
+
 class _PairIndex:
     """``(parent name, child name, property) -> data rows`` of a PLEXOS DB."""
 

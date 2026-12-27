@@ -399,6 +399,7 @@ input reference: [input data §3.23](../input-data.md#323-commitment).
 | `battery` | integer or string (uid or name) | — | — | Battery uid or name: commits one operating mode (see ``mode``). |
 | `mode` | string | — | — | Battery mode with ``battery``: ``discharge`` (default) or ``charge``. |
 | `members` | JSON array | — | — | Configuration commitment: generators (fuel / contract variants of one unit) sharing ONE status y; entries {generator, name, pmin, noload_cost, startup_cost}; Σ u_k = y, pmin_k·u_k ≤ p_k ≤ pmax_k·u_k. |
+| `status_sum` | JSON array | — | — | The status is a sum of other statuses, u = Σ coefficient·u_c; entries {commitment, coefficient}. Without a target: a machine commitment (gas / steam turbine shared by several configurations), no output of its own. |
 | `startup_cost` | number \| array \| filename | \$/start | — | Startup cost [\$/start], stage-schedulable. |
 | `shutdown_cost` | number \| array \| filename | \$/stop | — | Shutdown cost [\$/stop], stage-schedulable. |
 | `noload_cost` | number | \$/h | — | No-load cost when committed [\$/h]. |
@@ -435,6 +436,10 @@ input reference: [input data §3.23](../input-data.md#323-commitment).
 | `cold_start_cost` | number | \$/start | — | Startup cost when long offline [\$/start]. |
 | `hot_start_time` | number | h | — | Max offline hours for hot start [h]. |
 | `cold_start_time` | number | h | — | Min offline hours for cold start [h]. |
+| `hot_min_up_time` | number | h | — | Minimum up time after a hot start [h]; unset = min_up_time. Needs hot_start_time and cold_start_time (not the tier costs). |
+| `warm_min_up_time` | number | h | — | Minimum up time after a warm start [h]; unset = min_up_time. |
+| `cold_min_up_time` | number | h | — | Minimum up time after a cold start [h]; unset = min_up_time. |
+| `initial_start_type` | string | — | — | Type of the start of a unit online at t=0: ``hot``, ``warm`` or ``cold``; selects the minimum up time still to serve. Unset = unknown: the longest of the three. |
 | `max_starts` | integer | starts | — | @name Startup-count bounds (PLEXOS ``Max Starts {Hour\|Day\|Week\|...}`` + symmetric ``Min Starts`` floor for forced-commitment). |
 | `min_starts` | number | count | — | Min starts [count] |
 | `starts_scope` | integer or string | — | — | Window-scope for ``max_starts``. |
@@ -507,7 +512,7 @@ dual, `_cost` reduced cost of the column; selected with
 |------|-------|---------|---------|
 | `status_sol`, `startup_sol`, `shutdown_sol` | 0/1 | Status, start-up and shut-down (rounded unless `relax`) | default |
 | `power_sol` | MW | Output above the committed minimum | default; `power_based` formulation |
-| `hot_start_sol`, `warm_start_sol`, `cold_start_sol` | 0/1 | Start tier chosen | default; start tiers only |
+| `hot_start_sol`, `warm_start_sol`, `cold_start_sol` | 0/1 | Start tier chosen | default; start tiers or minimum up times by start type |
 | `gen_upper_dual`, `gen_lower_dual` | \$/MWh | Duals of the status-gated output range | default |
 | `ramp_up_dual`, `ramp_down_dual` | \$/MWh | Duals of the ramp rows | default; ramp limits set |
 | `reserve_ramp_up_dual`, `reserve_ramp_down_dual` | \$/MW | Duals of the shared ramp + reserve rows | `reserve_ramp_minutes` set |
@@ -742,6 +747,9 @@ input reference: [input data §3.29](../input-data.md#329-fuel).
 | `min_offtake` | number \| array \| filename | <fuel_unit>/stage | — | Minimum fuel consumption per stage [<fuel_unit>/stage] |
 | `min_offtake_cost` | number \| array \| filename | \$/<fuel_unit> | — | Per-unit penalty for SHORTFALL below `min_offtake` [\$/<fuel_unit>] |
 | `min_offtake_per_block` | boolean (true/false) | — | — | When `true`, enforce the floor **per block** instead of summed over the stage. |
+| `max_offtake_day` | number \| array \| filename | <fuel_unit>/day | — | Maximum fuel consumption per day [<fuel_unit>/day], per (stage, block): one row per day of a chronological stage or of a typical period, the mean day on a stage of load blocks. A day cut by the stage gets its share of hours. |
+| `max_offtake_day_cost` | number \| array \| filename | \$/<fuel_unit> | — | Per-unit penalty for exceeding `max_offtake_day` [\$/<fuel_unit>]; unset = hard |
+| `offtake_day_start_hour` | number | h | 0 | Clock hour at which the day of `max_offtake_day` starts [h], in [0, 24); 6 for a gas day (default: 0) |
 
 <!-- END generated-fields fuel_array -->
 
@@ -765,6 +773,19 @@ The slacks exist only with `max_offtake_cost` / `min_offtake_cost`
 per fuel unit); otherwise the rows are hard.  The `*_per_block` flags
 write the rows per block, pro-rated by block duration.
 
+`max_offtake_day` $`\overline{O}^{\text{day}}_{f,t,b}`$ caps the burn of
+each day $w$ of the stage:
+
+```math
+\sum_{b \in w} \sum_{g \in \mathcal{G}_f} h_g \Delta_b\, p_{g,s,t,b}
+- s^{\text{day}}_{f,s,t,w}
+\le \sum_{b \in w} \overline{O}^{\text{day}}_{f,t,b}\, \frac{\Delta_b}{24}
+```
+
+The days are those of the
+[input reference](../input-data.md#329-fuel); the slack exists only with
+`max_offtake_day_cost`.
+
 See also:
 [formulation, Fuel Offtake Limits](../formulation/mathematical-formulation.md#fuel-offtake-limits-take-or-pay),
 the [emissions guide](../emissions.md) and the
@@ -781,6 +802,9 @@ dual, `_cost` reduced cost of the column; selected with
 | `max_offtake_dual`, `min_offtake_dual` | \$/fuel unit | Duals of the offtake cap and floor | default; limit set |
 | `max_offtake_slack_sol`, `min_offtake_slack_sol` | fuel unit | Burn above the cap / below the floor | default; `*_offtake_cost` set |
 | `max_offtake_slack_cost`, `min_offtake_slack_cost` | \$/fuel unit | Reduced costs of the slacks | reduced costs |
+| `max_offtake_day_dual` | \$/fuel unit | Dual of the daily cap, on the last block of each day | default; `max_offtake_day` set |
+| `max_offtake_day_slack_sol` | fuel unit | Burn above the daily cap | default; `max_offtake_day_cost` set |
+| `max_offtake_day_slack_cost` | \$/fuel unit | Reduced cost of that slack | reduced costs |
 
 Stage and per-block (`*_per_block`) rows write to the same files.
 
@@ -789,7 +813,8 @@ Stage and per-block (`*_per_block`) rows write to the same files.
 Variable `offtake` (no LP column: the weighted burn of the linked
 generators); parameters `price`, `heat_content`,
 `combustion_emission_factor`, `upstream_emission_factor`,
-`max_offtake`, `max_offtake_cost`, `min_offtake`, `min_offtake_cost`
+`max_offtake`, `max_offtake_cost`, `min_offtake`, `min_offtake_cost`,
+`max_offtake_day`, `max_offtake_day_cost`
 ([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
 Example term: `fuel("gas").offtake`.
 
@@ -797,3 +822,90 @@ Example term: `fuel("gas").offtake`.
 
 [uc_pricing_lit_pjm1_fixed](../../cases/uc_pricing_lit_pjm1_fixed/),
 [matpower_case30_reserves](../../cases/matpower_case30_reserves/).
+
+## Fuel group (`fuel_group_array`)
+
+One daily cap on the burn of several fuels that share a supply.  The
+plants keep their own fuels, with their own prices; the group only adds
+their burn, each fuel times a coefficient that changes its unit.  For a
+cap on one fuel use `Fuel.max_offtake_day`.
+
+**JSON example**
+
+```json
+{
+  "fuel_group_array": [
+    {
+      "uid": 1, "name": "diesel",
+      "fuels": ["Diesel_A", "Diesel_B"],
+      "max_offtake_day": 9277
+    }
+  ]
+}
+```
+
+**Fields**
+
+<!-- BEGIN generated-fields fuel_group_array -->
+<!-- generated by python -m gtopt_shared.element_catalog --update -->
+
+Contract type `FuelGroup`;
+input reference: [input data §3.48](../input-data.md#348-fuel-group).
+
+| Field | Type | Units | Default | Meaning |
+|-------|------|-------|---------|---------|
+| `uid` | integer | — | required | Unique identifier |
+| `name` | string | — | required | Human-readable element name |
+| `active` | integer \| array \| filename | — | 1 | 1 = active, 0 = inactive (default: 1) |
+| `description` | string | — | — | Optional free-text description |
+| `fuels` | JSON array | — | required | Fuels (uid or name) that share the cap; a fuel that nobody burns counts as 0 |
+| `coefficients` | JSON array | <group_unit>/<fuel_unit> | 1 each | Units of the group per unit of each fuel [<group_unit>/<fuel_unit>], in the order of `fuels`; > 0 (default: 1 each) |
+| `max_offtake_day` | number \| array \| filename | <group_unit>/day | — | Maximum burn of the group per day [<group_unit>/day], per (stage, block): one row per day of a chronological stage or of a typical period, the mean day on a stage of load blocks. A day cut by the stage gets its share of hours (unset: no cap) |
+| `max_offtake_day_cost` | number \| array \| filename | \$/<group_unit> | — | Cost of the burn above `max_offtake_day` [\$/<group_unit>]; unset = hard |
+| `offtake_day_start_hour` | number | h | 0 | Clock hour at which the day of `max_offtake_day` starts [h], in [0, 24) (default: 0) |
+
+<!-- END generated-fields fuel_group_array -->
+
+**Formulation**
+
+With $`\mathcal{F}_k`$ the fuels of group $k$ and $`a_{k,f}`$ their
+coefficients, one row per day $w$ of the stage, on the generator columns
+(no new column when the cap is hard):
+
+```math
+\sum_{b \in w} \sum_{f \in \mathcal{F}_k} a_{k,f}
+\sum_{g \in \mathcal{G}_f} h_g \Delta_b\, p_{g,s,t,b}
+- s^{\text{day}}_{k,s,t,w}
+\le \sum_{b \in w} \overline{O}^{\text{day}}_{k,t,b}\, \frac{\Delta_b}{24}
+```
+
+- The burn of a fuel is `fuel('X').offtake`: heat-rate segments and the
+  no-load fuel of a committed unit are included.
+- Days: each day of a chronological stage from `offtake_day_start_hour`,
+  each day of a typical period, and the mean day on a stage of load
+  blocks.  A day cut by the stage gets its share of hours, and a day with
+  an unset block has no row.
+- A fuel that is inactive, or that no active generator burns, counts
+  as 0.
+- With `max_offtake_day_cost` the excess $`s^{\text{day}} \ge 0`$ pays
+  that cost.
+- The row is inside one stage: it adds no state to SDDP.
+
+See also [input data §3.48](../input-data.md#348-fuel-group) and
+[formulation, Fuel Offtake Limits](../formulation/mathematical-formulation.md#fuel-offtake-limits-take-or-pay).
+
+**Output**
+
+Files in `<output_directory>/FuelGroup/`, on the last block of each day:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `max_offtake_day_dual` | \$/group unit | Dual of the cap (negative when it binds) | default; `max_offtake_day` set |
+| `max_offtake_day_slack_sol` | group unit | Burn above the cap | default; `max_offtake_day_cost` set |
+| `max_offtake_day_slack_cost` | \$/group unit | Reduced cost of that slack | reduced costs |
+
+**PAMPL attributes**
+
+Variable `offtake` (the weighted burn of the block, no LP column);
+parameters `max_offtake_day`, `max_offtake_day_cost`.  Example term:
+`fuel_group("diesel").offtake`.

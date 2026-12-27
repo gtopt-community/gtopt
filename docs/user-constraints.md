@@ -278,6 +278,7 @@ Supported atoms:
 | `stage != 2` | Inequality |
 | `stage in {1, 2, 3}` | Set membership (integers and `a..b` ranges) |
 | `block > 12` | `<`, `<=`, `>`, `>=` on integer UIDs |
+| `stage in chronological` | Kind of stage; also `typical_period` and `load_blocks` (section 6) |
 
 Multiple atoms can be joined with `and` / `&&`:
 
@@ -551,10 +552,9 @@ What changes with the merge:
   the merge is a hard error before anything is solved (see the table).
 - *Errors* (hard, naming the variable): the flag on a non-`global` scope;
   on the FutureCost user α (α is a per-scene cost-to-go); a run with
-  FutureCost **boundary cuts** (the cut α of a scene LP is tied to its first
-  scenario's state, so the other scenarios' future cost would be lost); and
-  active scenes whose scenarios are not one contiguous range of
-  `scenario_array`.
+  FutureCost **boundary cuts** (they are assigned by scene, and the merged
+  run has a single scene); and active scenes whose scenarios are not one
+  contiguous range of `scenario_array`.
 - `"state": false` keeps its meaning: one independent copy per phase, each
   shared by all the merged scenes.
 
@@ -608,12 +608,12 @@ column at a row's block, gtopt classifies why:
 | Reason | Example | Handling |
 |--------|---------|----------|
 | inactive element | `active: [1, 0]`, referenced in stage 2 | implicit 0 |
-| zero capacity | generator `pmax = 0` (or demand `lmax = 0`, line `tmax_ab = tmax_ba = 0`) on that block | implicit 0 |
+| zero capacity | generator `pmax = 0` (or demand `lmax = 0`, line `tmax_ab = tmax_ba = 0`) on that block; a `reserve_provision` / `inertia_provision` whose unit (or demand) has no capacity there, or with a maximum or factor of 0; the `offtake` of a fuel, the flows of a `converter` and the `emissions` of a source whose units have no capacity | implicit 0 |
 | no column at this block | per-block omission inside a stage that has the column on other blocks | implicit 0 |
 | `prev` at first block | `prev(x)` / `x_prev` on a stage's first block with no incoming value | implicit 0 (but see `x_prev` below) |
 | attribute not built | e.g. `line.loss` on a lossless line, a generator with `pmax = 0` on every block | implicit 0 |
 | suppressed by mode | `line(...)` under `use_single_bus`, `bus.theta` without Kirchhoff, `bus.vsq` / `generator.qgen` outside LinDistFlow | implicit 0 |
-| **scope mismatch** | the element is **active** with capacity here and its column was registered at an **earlier stage of the same LP**, but not at this one (e.g. a `reserve_provision.up` whose zone is inactive in this stage) | `strict`/`debug`: error; `normal`: warning once per term, term dropped |
+| **scope mismatch** | the element is **active** with capacity here and its column was registered at an **earlier stage of the same LP**, but not at this one (e.g. a `reserve_provision.up` whose zone is inactive in this stage while its unit has capacity) | `strict`/`debug`: error; `normal`: warning once per term, term dropped |
 
 **Inactive element ⇒ implicit 0, for every element class.** A term on an
 element whose `active` schedule is off at the row's stage contributes 0 at
@@ -782,6 +782,9 @@ Resolution rules, identical for every class:
 | `demand` | `expmod` | | stage | Expansion modules built |
 | `line` | `flow` | | block | Signed active power flow A→B (MW), `flowp − flown` |
 | `line` | `loss` | | block | Total line losses, both directions (MW); the same value as `Line/loss_sol` for the active loss mode |
+| `flowgate` | `flow` | | block | Weighted sum of the flows of its lines (MW); not available under `use_single_bus` |
+| `flowgate` | `slack_pos` | | block | Flow above `max_flow` (MW); soft flowgates only |
+| `flowgate` | `slack_neg` | | block | Flow below `min_flow` (MW); soft flowgates only |
 | `line` | `capainst` | | stage | Installed transfer capacity of an expandable line (MW) |
 | `line` | `capacost` | | stage | Annualized expansion cost ($/h: annual cost / 8760) |
 | `line` | `expmod` | | stage | Expansion modules built |
@@ -846,6 +849,7 @@ Resolution rules, identical for every class:
 | `volume_right` | `saving` | | block | Water saved into the right (m³/s) |
 | `volume_right` | `forfeit` | | block | Saving forfeited (m³/s) |
 | `fuel` | `offtake` | | block | Fuel burnt by the linked generators, `Σ heat_rate · duration · generation` (fuel units per block); no LP column |
+| `fuel_group` | `offtake` | | block | Weighted fuel burn of the member fuels in the block (group unit) |
 | `emission_source` | `emissions` | | block | Emissions of the source (t per block) |
 | `allowance_pool` | `energy` | | block | Allowances held at the end of the block (tCO₂) |
 | `allowance_pool` | `eini` | | stage | Allowances at the start of the stage (tCO₂) |
@@ -953,13 +957,15 @@ also accept the input-key aliases of the naming dialects
 | `generator` | `pmax`, `pmin`, `gcost`, `lossfactor`, `heat_rate`, `emission_rate`, `initial_generation` |
 | `demand` | `lmax`, `fcost`, `lossfactor`, `qload` |
 | `line` | `tmax_ab`, `tmax_ba`, `max_flow` (= `tmax_ab`), `min_flow`, `max_rating`, `min_rating`, `overload_max_rating`, `overload_min_rating`, `outage_max_rating`, `outage_min_rating`, `units_out`, `conductor_rating_ab`, `conductor_rating_ba`, `equipment_rating_ab`, `equipment_rating_ba`, `security_limit_ab`, `security_limit_ba`, `ste_rating_ab`, `ste_rating_ba`, `lte_rating_ab`, `lte_rating_ba`, `loss_envelope`, `tcost`, `reactance`, `voltage`, `tap_ratio`, `phase_shift_deg`, `lossfactor`, `resistance` |
+| `flowgate` | `min_flow`, `max_flow` (MW) |
 | `battery` | `emin`, `emax`, `ecost`, `input_efficiency`, `output_efficiency` |
 | `reservoir` | `emin`, `emax`, `ecost`, `capacity` |
 | `turbine` | `production_factor`, `efficiency`, `capacity` |
 | `waterway` | `fmin`, `fmax`, `capacity`, `lossfactor`, `fcost` |
 | `flow_right` | `fmin`, `fmax`, `target`, `fcost`, `uvalue` |
 | `volume_right` | `fmax`, `emin`, `emax`, `demand`, `saving_rate`, `fail_cost` |
-| `fuel` | `price`, `heat_content`, `combustion_emission_factor`, `upstream_emission_factor`, `max_offtake`, `max_offtake_cost`, `min_offtake`, `min_offtake_cost` |
+| `fuel` | `price`, `heat_content`, `combustion_emission_factor`, `upstream_emission_factor`, `max_offtake`, `max_offtake_cost`, `min_offtake`, `min_offtake_cost`, `max_offtake_day`, `max_offtake_day_cost` |
+| `fuel_group` | `max_offtake_day` (group unit/day), `max_offtake_day_cost` ($/group unit) |
 | `emission_zone` | `cap`, `cap_cost`, `price` |
 | `emission_source` | `rate`, `upstream_rate`, `fuel_rate`, `upstream_fuel_rate` |
 | `allowance_pool` | `emin`, `emax`, `ecost`, `delivery`, `auction_price`, `auction_cap` |
@@ -1192,6 +1198,121 @@ parses and lowers to a single-predicate filter.
 | `sum(generator(all).generation)` | `sum{g in GENERATORS} generation[g]` |
 | `sum(generator(all : type = 'thermal').generation)` | `sum{g in GENERATORS : type[g] = 'thermal'} generation[g]` |
 | `0.5 * sum(demand(all).load)` | `0.5 * sum{d in DEMANDS} load[d]` |
+| `sum{b in rolling(12)} dur[b] * generator('G1').generation` | `sum{b in BLOCKS: t[b] > t0 - 12 and t[b] <= t0} dur[b] * generation[b]` |
+
+### Time windows
+
+`sum{b in W} expr` and `mean{b in W} expr`, with braces, add an expression
+over TIME.  `W` is a window of blocks:
+
+| Window `W` | Blocks | Rows |
+|------------|--------|------|
+| `stage` | The blocks of the stage | one per block, or one with `scope stage` |
+| `day` | The blocks of the 24 h, counted from the start of the stage, that hold the block of the row | one per block |
+| `rolling(H)` | The last `H` hours, up to the block of the row (`0 < H <= 8784`) | one per block |
+| `week` | The calendar week, from Monday 00:00 | one per week, at its last block |
+| `month` | The calendar month | one per month, at its last block |
+
+```pampl
+# at most 3 starts of the plant in any 12 hours
+constraint starts_12h:
+  sum{b in rolling(12)} (commitment('U1').startup + commitment('U2').startup
+    + commitment('U3').startup + commitment('U4').startup) <= 3,
+  for(stage in chronological);
+
+# mean flow of every calendar month of at least 140 m3/s
+constraint month_flow:
+  mean{b in month} turbine('T1').flow >= 140;
+
+# at most 20000 MWh per calendar week
+constraint week_energy:
+  sum{b in week} dur[b] * generator('G1').generation <= 20000;
+```
+
+Three forms of the total:
+
+| Form | Value | Use |
+|------|-------|-----|
+| `sum{b in W} x` | sum of `x`, not weighted | events: starts, stops |
+| `sum{b in W} dur[b] * x` | integral over the hours of the window | energy (MWh); a flow in m³/s gives (m³/s)·h, 1 = 3600 m³ |
+| `mean{b in W} x` | the integral divided by the hours of the window | mean power or flow, in the unit of `x` |
+
+Write a mean limit with `mean{...}`: `sum{b in month} dur[b] * q >= 140 *
+720` is wrong in a month of 31 days and in a month cut by the horizon.
+
+**`rolling(H)`, which blocks count.**
+
+- `sum{b in rolling(H)} x`: the block of the row and the blocks that START
+  less than `H` hours before it.  A start happens at the beginning of its
+  block, so two starts exactly `H` hours apart are not in the same window.
+  With blocks of 5 h, `rolling(12)` has the blocks that start 0, 5 and 10
+  hours before.
+- `dur[b] * x` and `mean`: the `H` hours that end with the END of the block of
+  the row.  A block cut by the start of the window counts with its hours
+  inside: with blocks of 5 h, `rolling(12)` has 5 + 5 + 2 hours.
+
+With blocks of one hour and a whole `H` both are the last `H` blocks.
+
+**Kinds of stage** (section 6):
+
+| Window | `chronological` | `typical_period` | `load_blocks` |
+|--------|-----------------|------------------|---------------|
+| `rolling(H)` | Goes back into the chronological stages before it in the same phase | Wraps to the end of the period; a window longer than the period counts a block more than once | Error: no order |
+| `week` | Needs `Stage.start_date`.  A block joins the week that holds its midpoint | The typical week: the period repeated up to 168 h, one row per stage.  A stage that lasts less than a week, or in a `cycle_group`, needs a `start_date` inside one week | Error, except a stage with `start_date` that is inside one week |
+| `month` | `Stage.start_date` (a stage may hold parts of two months), else `Stage.month` for the whole stage | `Stage.month`, with all the repetitions of the period; else a `start_date` inside one month | As `typical_period`; `sum` needs `dur[b]` |
+
+A stage with `sampling: "point"` has no time windows of these three kinds.
+Stages without dates are taken one after another, as `<attr>_prev` does; two
+stages whose `start_date` do not follow each other cut a `rolling` window.
+
+**Windows over several stages.**  A window joins the stages of one phase
+(one LP).  When it needs a stage of ANOTHER phase, the build stops with an
+error: that LP does not have those columns.  Then:
+
+- put the stages in one phase, or
+- restrict the constraint with `for(...)` to the windows that stay inside a
+  phase, or
+- carry the total in a state, which SDDP passes from phase to phase.  Here
+  stages 1 and 2 are April, in two phases:
+
+```pampl
+# decision_variable 'used': block_state, link, lower_bound 0, initial_value 0
+constraint used_balance:
+  decision_variable('used').value - prev(decision_variable('used').value)
+    - generator('G1').generation * block.duration = 0,
+  for(stage in 1..2);
+constraint april: decision_variable('used').value <= 36000, for(stage in 1..2);
+```
+
+  `prev(...)` needs ordered blocks: the stages are chronological, typical
+  periods, or have one block.  A `VolumeRight` with `reset_month` is the native element for a volume of
+  water per season.
+
+**Windows cut by the horizon.**  The first and the last window of the horizon
+may have hours that gtopt does not know:
+
+- `sum` in the three windows, and `mean` in `rolling`: the unknown hours count
+  as 0.  The row is written only where that cannot remove a solution: a limit
+  from above of variables that cannot be negative.  A minimum, an equality, a
+  range or a signed variable (`line.flow`) gets no row in a cut window, with
+  one warning per constraint.  gtopt does not know the starts before the
+  horizon;
+- `mean` in `week` and `month`: the mean of the known hours.  The row is always
+  written.
+
+**Limits of `rolling`, `week` and `month`** (each one is an error):
+
+- they are terms of the constraint: not inside `abs`, `min`, `max`, `if` or
+  another time window;
+- the scope is `block` (the default), without `daily_sum`;
+- a constraint with `week` or `month` has only that window.  A term outside it
+  must have one value in the whole window (`capainst` in one stage, a param);
+- `for(...)` selects whole weeks and months.  The window is never cut by the
+  clause: a clause without the last block of a window it touches is an error.
+
+A soft `week` or `month` row (`penalty`) has one slack.  It costs `penalty` per
+unit of the `sum`; the slack of a `mean` costs `penalty` per unit and hour, so
+`penalty 5` is 5 USD/MWh in both forms of an energy limit.
 
 ---
 
@@ -1217,6 +1338,30 @@ Use a `for(...)` clause to restrict the domain:
 | `N..M` | Range (inclusive) | `block in 1..24` |
 | `{N, M, ...}` | Explicit set | `stage in {1, 3, 5}` |
 | `{N, M..P, Q}` | Mixed values and ranges | `block in {1, 5..10, 20}` |
+
+### Kinds of stage
+
+Three names take the stages by their kind, not by their uid:
+
+| Name | Stage | Fields |
+|------|-------|--------|
+| `chronological` | The real hours one after another, each once (a PCP week) | `chronological: true`, not periodic |
+| `typical_period` | A typical day or week that repeats: its blocks are in order and its end is linked to its start | `periodic: true`, or `period_hours`, or `sampling: "point"` |
+| `load_blocks` | Plain load blocks: each block joins hours of the stage, in no order | neither |
+
+One file then serves a case with an hourly week and later stages of other
+kinds, whatever the method that solves them:
+
+```pampl
+# the mean of every day; the mean of the stage with plain load blocks
+constraint lake_day:
+  sum{b in day} dur[b] * turbine('T1').flow <= 24 * 30, for(stage in chronological);
+constraint lake_mean scope stage:
+  sum{b in stage} dur[b] * (turbine('T1').flow - 30) <= 0, for(stage in load_blocks);
+```
+
+The names are valid for `stage` only.  They can be combined with a
+`block` set, not with a list of stages.
 
 ### Syntax variants
 
@@ -1717,6 +1862,76 @@ indexed_param:= 'param' IDENT '{' SET_IDENT '}' ['default' VALUE_EXPR]
   `{"name": "cap", "value": 100, "stage_uids": [5], "stage_values": [80]}`.
   Here `value` is the default.
 
+#### Variables: `var`
+
+A `var` with attributes declares an LP column.  The constraints of the
+file use its bare name:
+
+```pampl
+# The unit runs below 10 MW or above 30 MW, never in between.
+var high binary "unit runs above the band";
+constraint low: generator('U1').generation - 90 * high <= 10;
+constraint top: generator('U1').generation - 30 * high >= 0;
+
+var n >= 0, <= 3, integer;        # 0, 1, 2 or 3
+var y <= 50 scope stage;          # one value per stage
+```
+
+- Attributes, in any order, commas optional: `>= a`, `<= b`, `binary`,
+  `integer`, `scope block|stage|phase|global` (default `block`) and a doc
+  string.
+- Without `>=` the lower bound is **0**.  AMPL would leave the variable
+  free; write `>= -100` when it can be negative.
+- The column is a [decision variable](#decision-variables-scope-and-where-a-column-is-visible)
+  without cost.  It is named after the variable (`module.name` in a file
+  with a `module` line).  Other files and the JSON refer to it as
+  `decision_variable('module.name').value`.
+- Integer variables need a MIP solver.  A continuous phase (`--no-mip`,
+  the SDDP levels) relaxes them.
+- A `var` **without** attributes (`var slack_cap;`) creates no column: it
+  only names the slack of constraint `cap`.
+
+#### Changing the data of an element: `let`
+
+A constraint can only tighten a limit.  `let` changes the data itself, so
+it can also loosen one:
+
+```pampl
+# The unit may run down to 20 MW (its technical minimum is 80 MW).
+let commitment('uc_PANGUE_U1').pmin := 20;
+let commitment('uc_GUACOLDA_U3').min_up_time := 11;
+# The unit gives this reserve only from 35 MW up.
+let reserve_provision('U3_agc').output_min := 35;
+```
+
+- The value is a number or an expression of params.  It holds in **every
+  stage and block**.
+- The element is given by name or by uid (`generator(7)`).
+- Fields that can be changed:
+
+| Class | Fields |
+|-------|--------|
+| `generator` | `pmin`, `pmax`, `capacity` (MW) |
+| `commitment` | `pmin` (MW), `ramp_up`, `ramp_down`, `startup_ramp`, `shutdown_ramp` (as in the JSON), `min_up_time`, `min_down_time`, `hot_min_up_time`, `warm_min_up_time`, `cold_min_up_time` (h), `startup_cost`, `shutdown_cost`, `must_run` (0 or 1) |
+| `reserve_provision` | `urmin`, `urmax`, `drmin`, `drmax`, `output_min`, `output_max` (MW) |
+| `reservoir` | `emin`, `emax`, `efin` (hm³), `fmin`, `fmax` (m³/s) |
+| `waterway` | `fmin`, `fmax` (m³/s) |
+| `turbine` | `capacity` (m³/s) |
+| `battery` | `emin`, `emax` (MWh), `pmax_charge`, `pmax_discharge` (MW) |
+| `line` | `tmax_ab`, `tmax_ba` (MW) |
+
+- A member of a configuration commitment (`Commitment.members`) is named
+  as in the constraints: `let commitment('uc_CC_diesel').pmin := 20;`.  A
+  member has `pmin` and `startup_cost`; the other fields are those of its
+  configuration.
+- `commitment.pmin` is the technical minimum of a unit that runs;
+  `generator.pmin` forces the unit to run.
+- The changes are made after all the files are read.  An unknown element,
+  or two statements that give one field different values, stops the run.
+  The log has one line per change with the old and the new value.
+- `exclude_files` / `only_files` of a cascade level remove the variables
+  and the constraints of a file, not the changes of its `let` statements.
+
 Optional header clauses go between the name (or description) and the
 colon, in any order:
 
@@ -1998,8 +2213,11 @@ state_expr     := 'state' '(' element_ref ')'
 
 sum_expr       := 'sum' '(' element_type '(' id_list [':' predicates] ')'
                   '.' IDENT ')'
-               |  'sum' '{' IDENT 'in' ('stage' | 'day') '}'
-                  [ 'dur' '[' IDENT ']' '*' ] add_expr   -- time aggregation
+               |  'sum' '{' IDENT 'in' time_window '}'
+                  [ 'dur' '[' IDENT ']' '*' ] mul_expr   -- time aggregation
+               |  'mean' '{' IDENT 'in' time_window '}' mul_expr
+time_window    := 'stage' | 'day' | 'week' | 'month'
+               |  'rolling' '(' NUMBER ')'               -- hours
 
 predicates     := predicate (('and' | '&&') predicate)*
 
@@ -2414,6 +2632,35 @@ add directives incrementally: any constraint without one keeps
 behaving identically.
 
 ---
+
+### Operating orders of other countries
+
+`gtopt-daily build --instructions NAME` reads a template with the orders of a
+system operator: `amm` (Guatemala), `coes` (Peru), `cammesa` (Argentina),
+`ons` (Brazil), `cno` (Colombia), and `NAME_historial` for the expired ones.
+These functions write the parts that depend on the case:
+
+| Function | Text it writes |
+|----------|----------------|
+| `horas_uc(desde, hasta)` | Hours of the hourly week with unit commitments; every row with a `var x binary;` must use it |
+| `unidades('PLANT')` | List of the units, for one row per unit |
+| `unidades_con_reserva('AGC')` | List of the units that offer a reserve service |
+| `potencia_minima('UNIT')` | `Commitment.pmin` of the case, a number [MW] |
+| `consumo('D')`, `consumo_previo('D')` | Load of a demand, now and one hour before [MW] |
+| `intercambio('NAME')` | Flow of a flowgate or of a line [MW] |
+| `combustible('FUEL')`, `combustible_diario('FUEL')` | Fuel burnt in one hour, or in a day [fuel unit] |
+| `tabla('name', 'LAKE', 'formula')` | Number by the useful volume `util` [%] at the start of the stage and the `month` (an operation table) |
+
+A row is left out, with the reason as a comment, when the case lacks the
+plant, the line or the fuel. Rules that the language refuses have a form
+that works:
+
+| Rule | Form that works |
+|------|-----------------|
+| Mean that skips some hours | A variable `w` with `w >= flow` only in the hours that count, and the limit on the sum of `w` |
+| Sum of the changes of a day | `w >= x - x_prev` and `w >= x_prev - x`, and the limit on the sum of `w` (`abs` inside a sum is refused) |
+| Operation table times a binary | Two rows: `x <= table` and `x - M * z <= 0` |
+| Delay of more than one hour | `Waterway.travel_time`; `prev` looks one block back |
 
 ## 13. Comparison with AMPL
 

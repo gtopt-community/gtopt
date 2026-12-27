@@ -292,6 +292,8 @@ _GTOPT_CLASS_NAMES: tuple[str, ...] = (
     "EmissionZone",
     "Flow",
     "FlowRight",
+    "Flowgate",
+    "FuelGroup",
     "Fuel",
     "FutureCost",
     "GasCompressor",

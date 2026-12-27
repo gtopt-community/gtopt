@@ -31,6 +31,7 @@
  * items 19-23) were removed alongside the CSV writer.
  */
 
+#include <algorithm>
 #include <bit>
 #include <charconv>
 #include <cstdint>
@@ -39,6 +40,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -46,6 +48,7 @@
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sddp_method.hpp>
 
+#include "log_capture.hpp"
 #include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
@@ -746,6 +749,84 @@ TEST_CASE(
   // Default mode is skip_coeff: cut is loaded with the missing
   // coefficient dropped (only the alpha term remains).
   CHECK(result->count == 1);
+
+  std::filesystem::remove(tmp_file);
+}
+
+TEST_CASE("load_boundary_cuts_csv and a cyclic pond")  // NOLINT
+{
+  // A daily-cyclic pond is not a state: the cuts do not carry its
+  // coefficient, whatever `missing_cut_var_mode` says, and it is no warning.
+  auto planning = make_3phase_hydro_planning();
+  REQUIRE(planning.system.reservoir_array.size() == 1);
+  auto& pond = planning.system.reservoir_array.front();
+  pond.daily_cycle = true;
+  pond.use_state_variable = false;
+
+  const auto tmp_file = gtopt::test::unique_test_path("bdr_cyclic_pond.csv");
+  {
+    std::ofstream ofs(tmp_file);
+    ofs << "iteration,scene,rhs,Reservoir:rsv1\n";
+    ofs << "1,1,5000000.0,-4000.0\n";
+    ofs << "2,1,4000000.0,-2000.0\n";
+    ofs << "3,1,1000000.0,0.0\n";
+  }
+
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
+  opts.boundary_cuts_mode = BoundaryCutsMode::combined;
+  opts.boundary_cuts_mean_shift = false;  // rows with the rhs of the file
+  const LabelMaker label_maker {LpNamesLevel::none};
+
+  const auto load = [&](Planning plan)
+  {
+    PlanningLP planning_lp(std::move(plan));
+    register_alpha_variables(
+        planning_lp, first_scene_index(), opts.scale_alpha);
+    auto states = make_scene_phase_states(planning_lp);
+    const auto result = load_boundary_cuts_csv(
+        planning_lp, tmp_file.string(), opts, label_maker, states);
+    REQUIRE(result.has_value());
+    const auto& li = planning_lp.system(first_scene_index(), PhaseIndex {2})
+                         .linear_interface();
+    std::vector<double> rhs;
+    for (const auto& cut : li.active_cuts()) {
+      rhs.push_back(cut.lowb);
+      CHECK(cut.cmap.size() == 1);  // the future cost only
+    }
+    std::ranges::sort(rhs);
+    return std::pair {result->count, rhs};
+  };
+
+  const auto check_ignored = [&]
+  {
+    const gtopt::test::LogCapture logs;
+    const auto [count, rhs] = load(planning);
+    CHECK(count == 3);
+    REQUIRE(rhs.size() == 3);
+    // The right-hand sides of the file: 1e6, 4e6 and 5e6.
+    CHECK(rhs[1] / rhs[0] == doctest::Approx(4.0));
+    CHECK(rhs[2] / rhs[0] == doctest::Approx(5.0));
+    CHECK(logs.contains("'Reservoir:rsv1' is cyclic"));
+    CHECK(logs.contains("ignored in 2 cut(s)"));
+    CHECK_FALSE(logs.contains("not found in the current model"));
+  };
+
+  SUBCASE("default mode")
+  {
+    check_ignored();
+  }
+
+  SUBCASE("skip_cut keeps the cuts")
+  {
+    opts.missing_cut_var_mode = MissingCutVarMode::skip_cut;
+    check_ignored();
+  }
+
+  SUBCASE("no initial volume")
+  {
+    planning.system.reservoir_array.front().eini.reset();
+    check_ignored();
+  }
 
   std::filesystem::remove(tmp_file);
 }

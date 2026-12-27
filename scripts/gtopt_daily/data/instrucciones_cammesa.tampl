@@ -1,0 +1,104 @@
+# instrucciones_cammesa.tampl -- operating orders of CAMMESA (Argentina)
+#
+# Source: comments of the weekly programme of CAMMESA (PROGRAMACION_SEMANAL),
+# https://api.cammesa.com/pub-svc/public/findDocumentosByNemoRango; `fecha` is
+# the date of the programme.  Sample: two programmes per month, December 2021 to
+# December 2026.  AIC = basin authority of the Limay, Neuquen and Negro rivers.
+# R5M, R10 and R20 = reserve of 5, 10 and 20 minutes.
+#
+# Input of `gtopt-daily build --instructions cammesa`.  The functions,
+# the kinds of stage and the fields of an instruction are described in
+# `instrucciones_cen.tampl`.  `desde` and `hasta` are the first and the last
+# document of the sample that shows the order; it can be older or end later.
+module instrucciones_cammesa;
+
+{% call instruccion(
+     id='arroyito_450',
+     descripcion='Arroyito entrega 450 m3/s.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2026-11-26',
+     desde='2026-11-26',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param arroyito_450 >= 0, default 450;
+
+constraint cammesa_arroyito_450 "Arroyito: fixed release [m3/s]":
+  {{ caudal('ARROYITO') }} = arroyito_450, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='chanar_450',
+     descripcion='El Chañar entrega 450 m3/s.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2026-11-26',
+     desde='2026-11-26',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param chanar_450 >= 0, default 450;
+
+constraint cammesa_chanar_450 "El Chanar: fixed release [m3/s]":
+  {{ caudal('EL_CHANAR') }} = chanar_450, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='valle_grande_65',
+     descripcion='Valle Grande entrega 65 m3/s.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2026-12-10',
+     desde='2026-12-10',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param valle_grande_65 >= 0, default 65;
+
+constraint cammesa_valle_grande_65 "Valle Grande: fixed release [m3/s]":
+  {{ caudal('VALLE_GRANDE') }} = valle_grande_65, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='tigre_75',
+     descripcion='El Tigre entrega 75 m3/s.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2026-12-10',
+     desde='2026-12-10',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param tigre_75 >= 0, default 75;
+
+constraint cammesa_tigre_75 "El Tigre: fixed release [m3/s]":
+  {{ caudal('EL_TIGRE') }} = tigre_75, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='reserva_5_min',
+     descripcion='La reserva de 5 minutos es al menos el 2,1 % de la demanda abastecida.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2026-12-10',
+     desde='2021-12-22',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param reserva_5_min >= 0, default 0.021;
+
+constraint cammesa_reserva_5_min "Reserve of 5 minutes, share of the demand [MW]":
+  {{ reserva_sistema('R5M', sentido='subida') }} - reserva_5_min * {{ demanda() }} >= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='reserva_10_min',
+     descripcion='La reserva de 10 minutos es al menos el 2,1 % de la demanda abastecida.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2026-12-10',
+     desde='2021-12-22',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param reserva_10_min >= 0, default 0.021;
+
+constraint cammesa_reserva_10_min "Reserve of 10 minutes, share of the demand [MW]":
+  {{ reserva_sistema('R10', sentido='subida') }} - reserva_10_min * {{ demanda() }} >= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='reserva_20_min',
+     descripcion='La reserva de 20 minutos es al menos el 3 % de la demanda abastecida. La orden pide que esté en máquinas paradas: eso se define en el caso, con las unidades que dan R20.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2026-12-10',
+     desde='2021-12-22',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param reserva_20_min >= 0, default 0.03;
+
+constraint cammesa_reserva_20_min "Reserve of 20 minutes, share of the demand [MW]":
+  {{ reserva_sistema('R20', sentido='subida') }} - reserva_20_min * {{ demanda() }} >= 0, {{ horas() }};
+{% endcall %}

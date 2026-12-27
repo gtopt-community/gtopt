@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from plp2gtopt.main import build_options, make_parser
 from plp2gtopt.plp2gtopt import convert_plp_case
 
 _PLP_MIN_1BUS = Path(__file__).parent.parent.parent / "cases" / "plp_min_1bus"
+_PLP_MIN_RESERVOIR = Path(__file__).parent.parent.parent / "cases" / "plp_min_reservoir"
 
 
 def _model_options(tmp_path: Path, *flags: str) -> dict:
@@ -256,3 +258,44 @@ def test_fcut_inward_margin_of_agreement_cases(
     options = json.loads((tmp_path / "out" / "c.json").read_text())["options"]
     base = options["cascade_options"] if method == "cascade" else options
     assert base["sddp_options"].get("fcut_inward_margin") == expected
+
+
+@pytest.mark.parametrize("typical", ["auto", "off"])
+def test_cyclic_reservoir_only_with_typical_days(
+    tmp_path: Path, typical: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Cyclic at the PLP initial volume on typical-day stages; on plain load
+    blocks a reservoir as in PLP, also for an explicit list, with one large
+    warning."""
+    src = tmp_path / "src"
+    shutil.copytree(_PLP_MIN_RESERVOIR, src)
+    for name, old, new in (
+        ("plpblo.dat", "001      001    001    001", "001      360    001    001"),
+        ("plpeta.dat", "F        2 ", "F      720 "),
+    ):
+        text = (src / name).read_text(encoding="utf-8")
+        assert old in text
+        (src / name).write_text(text.replace(old, new), encoding="utf-8")
+    argv = ["x", "--typical-day-volume", typical]
+    argv += ["--daily-cycle-reservoirs", "Reservoir1"]
+    out = tmp_path / "o"
+    out.mkdir()
+    opts = build_options(make_parser().parse_args(argv)) | {
+        "input_dir": src,
+        "output_dir": out,
+        "output_file": out / "c.json",
+        "hydrologies": "1",
+    }
+    with caplog.at_level("WARNING"):
+        convert_plp_case(opts)
+    case = json.loads((out / "c.json").read_text())
+    (rsv,) = case["system"]["reservoir_array"]
+    assert rsv["eini"] == pytest.approx(500.0)
+    if typical == "auto":
+        assert rsv["daily_cycle"] is True and rsv["use_state_variable"] is False
+        assert not {"efin", "efin_cost"} & set(rsv)
+        assert "NOT CYCLIC" not in caplog.text
+    else:
+        assert not {"daily_cycle", "use_state_variable", "spill_mode"} & set(rsv)
+        assert rsv["efin"] == pytest.approx(400.0)
+        assert caplog.text.count("Reservoir1: NOT CYCLIC") == 1

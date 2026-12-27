@@ -119,6 +119,8 @@ bool JunctionLP::add_to_lp(const SystemContext& sc,
       });
       dcols[buid] = dcol;
       brow[dcol] = -1.0;  // Drain coefficient
+    } else if (drain()) {
+      add_zero_cell(zero_cells_, scenario, stage, buid);
     }
 
     brows[buid] = lp.add_row(std::move(brow));
@@ -161,6 +163,7 @@ bool JunctionLP::add_to_output(OutputContext& out) const
   // guiservice/ / integration_test/, 2026-05-14).  Mirrors the
   // line.flow:cost / bus.theta:cost drops.
   out.add_col_sol(cname, DrainName, pid, drain_cols);
+  out.add_col_sol_zeros(cname, DrainName, pid, zero_cells_);
   out.add_row_dual(cname, BalanceName, pid, balance_rows);
 
   return true;

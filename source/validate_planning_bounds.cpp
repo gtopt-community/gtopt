@@ -11,7 +11,8 @@
  * file-backed schedules alike — looking for bound pairs that make the LP
  * infeasible by construction:
  *
- *   - Generator      pmin > min(capacity, pmax)   (hard pmin only)
+ *   - Generator      pmin > min(capacity, pmax)   (hard pmin only),
+ *                    pmax < 0
  *   - Commitment     committed floor > generator pmax on a must-run /
  *                    fixed-on block; initial_power < 0; initial_power
  *                    above the first-block pmax beyond the ramp-down;
@@ -24,9 +25,11 @@
  *                    pmin_discharge > pmax_discharge; an `efin == eini`
  *                    close on a first-phase stage that cannot charge
  *                    (pmax_charge = 0 on every block) with eini > 0 and
- *                    a standing loss > 0
+ *                    a standing loss > 0; the same close on a stage
+ *                    whose last-block emax is below eini
  *   - Waterway       fmin > min(capacity, fmax)   (hard fmin only)
- *   - ReserveProv.   urmin > urmax, drmin > drmax
+ *   - ReserveProv.   urmin > urmax, drmin > drmax,
+ *                    output_min > output_max, output_min above the unit
  *
  * Feasible-but-suspicious data are reported as warnings whatever the
  * mode: pmax above capacity, a commitment floor above pmax on a block
@@ -41,10 +44,10 @@
  *
  * File-backed schedules are read here once per table (long layout
  * `[stage,] [block,] uid, value`; an absent cell of a listed uid is 0,
- * the long-format zero-drop convention the LP reader applies).  A table
- * that cannot be read, a uid missing from its table or a table with a
- * `scenario` column leaves that bound unknown: it is skipped here and the
- * LP build reports it as before.
+ * the long-format zero-drop convention the LP reader applies).  A
+ * `scenario` column is ignored, as the LP reader does.  A uid missing from
+ * its table leaves that bound unknown.  A table that cannot be used (not
+ * readable, or two rows for one cell) is skipped and named in one warning.
  */
 
 #include <algorithm>
@@ -56,24 +59,16 @@
 #include <format>
 #include <limits>
 #include <map>
-#include <memory>
-#include <mutex>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
 
-#if GTOPT_USE_ARROW
-#  include <arrow/api.h>
-#endif
-#include <gtopt/array_index_traits.hpp>
-#include <gtopt/arrow_types.hpp>
 #include <gtopt/battery_charge_source.hpp>
 #include <gtopt/cycle_close.hpp>
 #include <gtopt/field_sched.hpp>
@@ -86,7 +81,8 @@
 #include <gtopt/utils.hpp>
 #include <gtopt/validate_planning.hpp>
 #include <gtopt/validation/check_runner.hpp>
-#include <gtopt/validation/input_table.hpp>
+#include <gtopt/validation/input_schedules.hpp>
+#include <gtopt/validation/input_values.hpp>
 
 namespace gtopt
 {
@@ -100,338 +96,9 @@ namespace
   return lo > hi + (1e-6 * std::max(1.0, std::abs(hi)));
 }
 
-/// One active stage of the simulation, in LP order.
-struct StageInfo
-{
-  Uid uid {unknown_uid};
-  bool chronological {false};
-  std::vector<Uid> block_uids {};
-  std::vector<double> durations {};
-  bool first_phase {true};  ///< in the first (active) phase
-  bool cycle_grouped {false};  ///< `Stage.cycle_group` set
-  bool periodic {false};  ///< `Stage::is_periodic()`
-  std::optional<double> period_hours {};  ///< `Stage.period_hours`
-  bool point_sampling {false};  ///< point-sampled stage (banded balance)
-};
-
-/// One long-layout input table: uid → (stage, block) key → value.
-struct BoundTable
-{
-  bool has_stage {false};
-  bool has_block {false};
-  std::unordered_map<Uid, std::unordered_map<std::uint64_t, double>> cells {};
-};
-
-[[nodiscard]] constexpr std::uint64_t cell_key(Uid stage, Uid block) noexcept
-{
-  return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(stage)) << 32U)
-      | static_cast<std::uint32_t>(block);
-}
-
-/// Index a long-layout table; `nullopt` when it is not usable here.
-[[nodiscard]] std::optional<BoundTable> index_table(const ArrowTable& table)
-{
-  if (!table || !is_long_layout(table)
-      || table->GetColumnByName("scenario") != nullptr)
-  {
-    return std::nullopt;
-  }
-  const auto uids = numeric_column_values(table->GetColumnByName("uid"));
-  const auto values = numeric_column_values(table->GetColumnByName("value"));
-  if (!uids || !values) {
-    return std::nullopt;
-  }
-  std::optional<std::vector<double>> stages;
-  std::optional<std::vector<double>> blocks;
-  BoundTable out;
-  if (const auto col = table->GetColumnByName("stage")) {
-    stages = numeric_column_values(col);
-    if (!stages) {
-      return std::nullopt;
-    }
-    out.has_stage = true;
-  }
-  if (const auto col = table->GetColumnByName("block")) {
-    blocks = numeric_column_values(col);
-    if (!blocks) {
-      return std::nullopt;
-    }
-    out.has_block = true;
-  }
-  const std::span<const double> uid_col {uids->data(), uids->size()};
-  const std::span<const double> value_col {values->data(), values->size()};
-  const std::span<const double> stage_col = stages
-      ? std::span<const double> {stages->data(), stages->size()}
-      : std::span<const double> {};
-  const std::span<const double> block_col = blocks
-      ? std::span<const double> {blocks->data(), blocks->size()}
-      : std::span<const double> {};
-  for (std::size_t i = 0; i < uid_col.size(); ++i) {
-    // A null / NaN / fractional / out-of-int32 uid, stage or block cell is
-    // skipped (the bound stays unknown) -- the schedule reader rejects
-    // such a file when the LP is built.
-    const auto uid = checked_integral<Uid>(uid_col[i]);
-    const auto stage = stage_col.empty() ? std::optional<Uid> {0}
-                                         : checked_integral<Uid>(stage_col[i]);
-    const auto block = block_col.empty() ? std::optional<Uid> {0}
-                                         : checked_integral<Uid>(block_col[i]);
-    if (!uid || !stage || !block) {
-      continue;
-    }
-    out.cells[*uid][cell_key(*stage, *block)] = value_col[i];
-  }
-  return out;
-}
-
-/// A field schedule resolved for one element.
-class Sched
-{
-public:
-  enum class Kind : std::uint8_t
-  {
-    unset,  ///< field not given
-    unknown,  ///< file not readable / uid missing: skipped
-    scalar,
-    grid,  ///< inline vector: [stage][block] or [stage]
-    file,
-  };
-
-  Kind kind {Kind::unset};
-  double scalar {0.0};
-  std::vector<std::vector<double>> grid {};
-  bool per_stage {false};
-  const std::unordered_map<std::uint64_t, double>* cells {nullptr};
-  bool file_has_stage {false};
-  bool file_has_block {false};
-  std::string source {};
-
-  [[nodiscard]] bool given() const noexcept
-  {
-    return kind == Kind::scalar || kind == Kind::grid || kind == Kind::file;
-  }
-
-  /// Value at active stage @p t (position) / block @p b (position within
-  /// the stage); `nullopt` when unset, unknown, out of range or NaN.
-  [[nodiscard]] std::optional<double> at(const StageInfo& st,
-                                         std::size_t t,
-                                         std::size_t b) const
-  {
-    std::optional<double> v;
-    switch (kind) {
-      case Kind::scalar:
-        v = scalar;
-        break;
-      case Kind::grid:
-        if (t < grid.size()) {
-          const auto& row = grid[t];
-          const auto idx = per_stage ? std::size_t {0} : b;
-          if (idx < row.size()) {
-            v = row[idx];
-          }
-        }
-        break;
-      case Kind::file: {
-        const auto stage = file_has_stage ? st.uid : Uid {0};
-        const auto block = (file_has_block && b < st.block_uids.size())
-            ? st.block_uids[b]
-            : Uid {0};
-        const auto it = cells->find(cell_key(stage, block));
-        v = (it != cells->end()) ? it->second : 0.0;  // sparse zero
-        break;
-      }
-      case Kind::unset:
-      case Kind::unknown:
-        break;
-    }
-    if (v && std::isnan(*v)) {
-      return std::nullopt;
-    }
-    return v;
-  }
-};
-
-/// Resolves the field schedules of the elements against the simulation
-/// and the input directory.
-class Resolver
-{
-public:
-  explicit Resolver(const Planning& planning)
-  {
-    const PlanningOptionsLP opts(planning.options);
-    m_input_dir_ = std::string(opts.input_directory());
-    m_parquet_first_ = opts.input_format() == "parquet";
-    m_input_options_ = opts.input_options();
-    m_max_bytes_ = opts.resource_limits().input_file_cap();
-    const auto& sim = planning.simulation;
-    const auto nblocks = sim.block_array.size();
-    std::size_t first_phase_end = sim.stage_array.size();
-    if (const auto it = std::ranges::find_if(
-            sim.phase_array, [](const Phase& ph) { return ph.is_active(); });
-        it != sim.phase_array.end() && it->count_stage != std::dynamic_extent)
-    {
-      first_phase_end = it->first_stage + it->count_stage;
-    }
-    for (std::size_t si = 0; si < sim.stage_array.size(); ++si) {
-      const auto& stage = sim.stage_array[si];
-      if (!stage.is_active()) {
-        continue;
-      }
-      StageInfo info {
-          .uid = stage.uid,
-          .chronological = stage.chronological.value_or(false),
-          .first_phase = si < first_phase_end,
-          .cycle_grouped = stage.cycle_group.has_value(),
-          .periodic = stage.is_periodic(),
-          .period_hours = stage.period_hours,
-          .point_sampling = stage.sampling.value_or("block") == "point",
-      };
-      const auto first = std::min<std::size_t>(stage.first_block, nblocks);
-      const auto count = stage.count_block == std::dynamic_extent
-          ? nblocks - first
-          : std::min<std::size_t>(stage.count_block, nblocks - first);
-      for (std::size_t i = first; i < first + count; ++i) {
-        info.block_uids.push_back(sim.block_array[i].uid);
-        info.durations.push_back(sim.block_array[i].duration);
-      }
-      m_stages_.push_back(std::move(info));
-    }
-  }
-
-  [[nodiscard]] const std::vector<StageInfo>& stages() const noexcept
-  {
-    return m_stages_;
-  }
-
-  [[nodiscard]] std::size_t tables_read() const
-  {
-    const std::scoped_lock lock(m_tables_mutex_);
-    return m_tables_.size();
-  }
-
-  /// Resolve an optional schedule of element @p uid of @p owner_class.
-  template<typename T, typename Vec>
-  [[nodiscard]] Sched resolve(std::string_view owner_class,
-                              Uid uid,
-                              const std::optional<FieldSched<T, Vec>>& fs)
-  {
-    Sched out;
-    if (!fs) {
-      return out;
-    }
-    std::visit(
-        [&](const auto& val)
-        {
-          using V = std::remove_cvref_t<decltype(val)>;
-          if constexpr (std::is_same_v<V, FileSched>) {
-            resolve_file(out, owner_class, uid, val);
-          } else if constexpr (std::is_arithmetic_v<V>) {
-            out.kind = Sched::Kind::scalar;
-            out.scalar = static_cast<double>(val);
-            out.source = "scalar";
-          } else {
-            out.kind = Sched::Kind::grid;
-            out.source = "inline";
-            for (const auto& row : val) {
-              using R = std::remove_cvref_t<decltype(row)>;
-              if constexpr (std::is_arithmetic_v<R>) {
-                out.per_stage = true;
-                out.grid.push_back({static_cast<double>(row)});
-              } else {
-                std::vector<double> r;
-                r.reserve(row.size());
-                for (const auto& x : row) {
-                  r.push_back(static_cast<double>(x));
-                }
-                out.grid.push_back(std::move(r));
-              }
-            }
-          }
-        },
-        *fs);
-    return out;
-  }
-
-private:
-  void resolve_file(Sched& out,
-                    std::string_view owner_class,
-                    Uid uid,
-                    const FileSched& fsched)
-  {
-    const auto ref = parse_file_sched_ref(owner_class, fsched);
-    out.kind = Sched::Kind::unknown;
-    if (unsafe_table_ref(ref.class_name, ref.field_name)) {
-      // Never read outside the input directory; the table reader reports
-      // the reference as an error when the LP is built.
-      out.source = std::format("file {} (refused)", fsched);
-      return;
-    }
-    const auto path =
-        build_table_path(m_input_dir_, ref.class_name, ref.field_name).string();
-    out.source = std::format("file {}/{}", ref.class_name, ref.field_name);
-    out.kind = Sched::Kind::unknown;
-
-    // Each table is read once, by the first worker that needs it; the
-    // others wait on its once_flag.  Entries are never erased, so the
-    // `cells` pointers handed out stay valid for the checker's life.
-    TableEntry* entry = nullptr;
-    {
-      const std::scoped_lock lock(m_tables_mutex_);
-      auto& slot = m_tables_[path];
-      if (!slot) {
-        slot = std::make_unique<TableEntry>();
-      }
-      entry = slot.get();
-    }
-    std::call_once(entry->once, [&] { entry->table = load(path); });
-    if (!entry->table) {
-      return;
-    }
-    const auto& table = *entry->table;
-    const auto cit = table.cells.find(ref.uid.value_or(uid));
-    if (cit == table.cells.end()) {
-      return;
-    }
-    out.kind = Sched::Kind::file;
-    out.cells = &cit->second;
-    out.file_has_stage = table.has_stage;
-    out.file_has_block = table.has_block;
-  }
-
-  [[nodiscard]] std::optional<BoundTable> load(const std::string& path) const
-  {
-    // Every integer column of any width becomes int32 (range-checked),
-    // as for the schedule reader; an out-of-range index skips the check.
-    const auto table = read_validation_table(
-        path, m_parquet_first_, m_max_bytes_, m_input_options_);
-    if (!table) {
-      SPDLOG_DEBUG(
-          "Bound check: cannot read '{}': {} (skipped)", path, table.error());
-      return std::nullopt;
-    }
-    auto indexed = index_table(*table);
-    if (!indexed) {
-      SPDLOG_DEBUG(
-          "Bound check: '{}' is not a (stage, block) long table (skipped)",
-          path);
-    }
-    return indexed;
-  }
-
-  std::string m_input_dir_ {};
-  bool m_parquet_first_ {true};
-  InputOptions m_input_options_ {};
-  std::optional<std::uint64_t> m_max_bytes_ {};
-  /// One input table, loaded once (thread-safe, see `resolve_file`).
-  struct TableEntry
-  {
-    std::once_flag once;
-    std::optional<BoundTable> table {};
-  };
-
-  std::vector<StageInfo> m_stages_ {};
-  mutable std::mutex m_tables_mutex_ {};
-  std::map<std::string, std::unique_ptr<TableEntry>> m_tables_ {};
-};
+using input_sched::Resolver;
+using input_sched::Sched;
+using input_sched::StageInfo;
 
 /// One (element, check) finding, aggregated over its offending blocks.
 struct BoundFinding
@@ -569,6 +236,47 @@ struct GenScheds
   Sched pmin_fcost;
 };
 
+/// Position of each generator by uid and by name, and which of them have
+/// a turbine: built once, read by every scan.
+class GeneratorIndex
+{
+public:
+  explicit GeneratorIndex(const System& sys)
+      : m_hydro_(sys.generator_array.size(), 0)
+  {
+    const auto& gens = sys.generator_array;
+    m_by_uid_.reserve(gens.size());
+    m_by_name_.reserve(gens.size());
+    for (std::size_t i = 0; i < gens.size(); ++i) {
+      // emplace keeps the first of two equal ids
+      m_by_uid_.emplace(gens[i].uid, i);
+      m_by_name_.emplace(std::string_view {gens[i].name}, i);
+    }
+    for (const auto& tb : sys.turbine_array) {
+      if (const auto gi = find(tb.generator)) {
+        m_hydro_[*gi] = 1;
+      }
+    }
+  }
+
+  [[nodiscard]] std::optional<std::size_t> find(const SingleId& id) const
+  {
+    if (const auto* u = std::get_if<Uid>(&id)) {
+      const auto it = m_by_uid_.find(*u);
+      return it == m_by_uid_.end() ? std::nullopt : std::optional {it->second};
+    }
+    const auto it = m_by_name_.find(std::string_view {std::get<Name>(id)});
+    return it == m_by_name_.end() ? std::nullopt : std::optional {it->second};
+  }
+
+  [[nodiscard]] bool is_hydro(std::size_t i) const { return m_hydro_[i] != 0; }
+
+private:
+  std::unordered_map<Uid, std::size_t> m_by_uid_ {};
+  std::unordered_map<std::string_view, std::size_t> m_by_name_ {};
+  std::vector<std::uint8_t> m_hydro_ {};
+};
+
 /// The element classes the bound check scans, in output order.
 enum class BoundClass : std::uint8_t
 {
@@ -619,10 +327,12 @@ class BoundChecker
 public:
   BoundChecker(const Planning& planning,
                Resolver& res,
-               const std::vector<GenScheds>& gens)
+               const std::vector<GenScheds>& gens,
+               const GeneratorIndex& gen_index)
       : m_system_(&planning.system)
       , m_res_(&res)
       , m_gens_(&gens)
+      , m_gen_index_(&gen_index)
   {
     const PlanningOptionsLP opts(planning.options);
     m_auto_relax_close_ = opts.auto_relax_unchargeable_close();
@@ -780,6 +490,24 @@ private:
                                 gs.capacity.source,
                                 /*inversion=*/false);
                    }
+                   // The generation column starts at max(0, pmin).
+                   if (pmax_s && exceeds(0.0, *pmax_s)) {
+                     m_out_.add(/*inversion=*/true,
+                                elem,
+                                "Generator.pmax < 0",
+                                -*pmax_s,
+                                [&]
+                                {
+                                  return std::format(
+                                      "Generator.pmax {} MW [{}] is negative "
+                                      "at {} (a generator cannot absorb "
+                                      "power: use a Demand)",
+                                      *pmax_s,
+                                      gs.pmax.source,
+                                      where(st, b));
+                                });
+                     return;
+                   }
                    const auto pmin = gs.pmin.at(st, t, b);
                    if (!pmin || *pmin <= 0.0) {
                      return;
@@ -808,19 +536,7 @@ private:
   [[nodiscard]] std::optional<std::size_t> find_generator(
       const SingleId& id) const
   {
-    const auto& gens = m_system_->generator_array;
-    for (std::size_t i = 0; i < gens.size(); ++i) {
-      if (const auto* u = std::get_if<Uid>(&id)) {
-        if (gens[i].uid == *u) {
-          return i;
-        }
-      } else if (const auto* n = std::get_if<Name>(&id);
-                 n != nullptr && gens[i].name == *n)
-      {
-        return i;
-      }
-    }
-    return std::nullopt;
+    return m_gen_index_->find(id);
   }
 
   void check_commitments()
@@ -839,10 +555,7 @@ private:
       // Hydro units legitimately carry Generator.pmin (e.g. a minimum
       // downstream flow); only thermal units get the hidden must-run
       // warning.
-      const bool hydro =
-          std::ranges::any_of(m_system_->turbine_array,
-                              [&](const Turbine& tb)
-                              { return find_generator(tb.generator) == gi; });
+      const bool hydro = m_gen_index_->is_hydro(*gi);
       const auto active = m_res_->resolve(cls, c.uid, c.active);
       const auto cpmin = m_res_->resolve(cls, c.uid, c.pmin);
       const auto fixed = m_res_->resolve(cls, c.uid, c.fixed_status);
@@ -1325,6 +1038,7 @@ private:
   ///  - full start: no charging capability on the trailing m blocks and
   ///    `eini > emax_before · Π_k (1 − loss_h · Δ_k)` — coming back to
   ///    `eini` needs a level above the `emax` of the block before them.
+  /// Also, with or without a loss, a last-block `emax` below `eini`.
   /// Not reported where the close is relaxed: an explicit `cycle_close`
   /// `le` / `none`, or the `auto_relax_unchargeable_close` rule.  A later
   /// phase starts free and a relaxed earlier stage may end lower, so
@@ -1361,9 +1075,9 @@ private:
           .pmax = m_res_->resolve(gen_cls, g.uid, g.pmax),
       });
     }
-    if (!pmax_charge.given() && sources.empty()) {
-      return;  // no charge limit: the battery can always recharge
-    }
+    // Without a charge limit the battery can always recharge; the level
+    // `eini` must still fit below emax.
+    const bool charge_limited = pmax_charge.given() || !sources.empty();
     const bool daily =
         bat.daily_cycle.value_or(storage_state_defaults::battery.daily_cycle);
     const auto active = m_res_->resolve(cls, bat.uid, bat.active);
@@ -1428,7 +1142,7 @@ private:
       // Trailing run of blocks without charging capability.
       std::size_t run = 0;
       std::string run_what;
-      while (run < nb) {
+      while (charge_limited && run < nb) {
         const auto [c, what] = capability(st, t, nb - 1 - run);
         if (c > 0.0) {
           break;
@@ -1523,6 +1237,30 @@ private:
                   daily);
             });
       }
+      // `efin == eini` with emax below eini on the last block, e.g. a
+      // retired stage (emax = 0) of a battery that is still active.
+      if (pinned && close == CycleClose::equal && nb > 0) {
+        const auto hi = upper_of(emax, cap, st, t, nb - 1, cls, "emax");
+        if (hi.value && exceeds(eini, *hi.value)) {
+          m_out_.add(
+              /*inversion=*/true,
+              elem,
+              std::format("storage_close efin == eini above {}", hi.name),
+              eini - *hi.value,
+              [&]
+              {
+                return std::format(
+                    "every stage must end at Battery.eini {} MWh, but {} is "
+                    "{} MWh [{}] at {}; lower eini, set Battery.cycle_close "
+                    "= le, or set Battery.active = 0 for the retired stages",
+                    eini,
+                    hi.name,
+                    *hi.value,
+                    hi.source,
+                    where(st, nb - 1));
+              });
+        }
+      }
       if (close != CycleClose::equal) {
         pinned = false;  // may end below eini: the next start is lower
       }
@@ -1616,6 +1354,7 @@ private:
   {
     for (const auto& rp : slice(m_system_->reserve_provision_array)) {
       constexpr std::string_view cls = ReserveProvision::class_name.full_name();
+      check_output_range(rp);
       const std::array pairs {
           std::pair {m_res_->resolve(cls, rp.uid, rp.urmin),
                      m_res_->resolve(cls, rp.uid, rp.urmax)},
@@ -1657,9 +1396,92 @@ private:
     }
   }
 
+  /// `output_min <= output_max` in every block, and `output_min` not above
+  /// the unit's upper limit in every block: the reserve could never be
+  /// given.  A limit lower than `output_min` in only some blocks is a
+  /// derating or an outage (no reserve there), not an error.
+  void check_output_range(const ReserveProvision& rp)
+  {
+    constexpr std::string_view cls = ReserveProvision::class_name.full_name();
+    const auto lo_s = m_res_->resolve(cls, rp.uid, rp.output_min);
+    const auto hi_s = m_res_->resolve(cls, rp.uid, rp.output_max);
+    if (!lo_s.given()) {
+      return;
+    }
+    const auto active = m_res_->resolve(cls, rp.uid, rp.active);
+    const auto elem = label(cls, rp);
+    const auto gi = find_generator(rp.generator_id());
+    struct Above
+    {
+      const StageInfo* st;
+      std::size_t b;
+      double lo;
+      Bound cap;
+    };
+    std::optional<Above> above;
+    bool reachable = !gi.has_value();
+    for_blocks(active,
+               [&](const StageInfo& st, std::size_t t, std::size_t b)
+               {
+                 const auto lo = lo_s.at(st, t, b);
+                 if (!lo) {
+                   reachable = true;
+                   return;
+                 }
+                 if (const auto hi = hi_s.at(st, t, b)) {
+                   pair_check(elem,
+                              "ReserveProvision.output_min > "
+                              "ReserveProvision.output_max",
+                              st,
+                              b,
+                              "ReserveProvision.output_min",
+                              *lo,
+                              lo_s.source,
+                              "ReserveProvision.output_max",
+                              *hi,
+                              hi_s.source);
+                 }
+                 if (reachable || !gi) {
+                   return;
+                 }
+                 const auto& gs = (*m_gens_)[*gi];
+                 auto cap = upper_of(gs.pmax,
+                                     gs.capacity,
+                                     st,
+                                     t,
+                                     b,
+                                     Generator::class_name.full_name(),
+                                     "pmax");
+                 if (!cap.value || !exceeds(*lo, *cap.value)) {
+                   reachable = true;
+                 } else if (!above) {
+                   above = Above {
+                       .st = &st,
+                       .b = b,
+                       .lo = *lo,
+                       .cap = std::move(cap),
+                   };
+                 }
+               });
+    if (!reachable && above) {
+      pair_check(elem,
+                 std::format("ReserveProvision.output_min > {} in every block",
+                             above->cap.name),
+                 *above->st,
+                 above->b,
+                 "ReserveProvision.output_min",
+                 above->lo,
+                 lo_s.source,
+                 above->cap.name,
+                 above->cap.value.value_or(0.0),
+                 above->cap.source);
+    }
+  }
+
   const System* m_system_;
   Resolver* m_res_;
   const std::vector<GenScheds>* m_gens_;
+  const GeneratorIndex* m_gen_index_;
   std::size_t m_begin_ {0};
   std::size_t m_end_ {0};
   bool m_auto_relax_close_ {false};
@@ -1693,10 +1515,35 @@ std::size_t check_bound_consistency(ValidationResult& result,
       planning.options.sanity_options.effective_validation_threads());
 }
 
-std::size_t check_bound_consistency(ValidationResult& result,
-                                    const Planning& planning,
-                                    int threads,
-                                    std::size_t min_parallel_size)
+namespace
+{
+
+/// One warning that names the tables the checks could not use.
+void report_unusable_tables(ValidationResult& result, const Resolver& res)
+{
+  constexpr std::size_t max_named = 3;
+  const auto tables = res.unusable_tables();
+  if (tables.empty()) {
+    return;
+  }
+  std::string names;
+  for (const auto& t : tables | std::views::take(max_named)) {
+    names += names.empty() ? t : ", " + t;
+  }
+  result.warnings.push_back(
+      std::format("Input check: {} input table(s) not checked: {}{}",
+                  tables.size(),
+                  names,
+                  tables.size() > max_named
+                      ? std::format(" (+{} more)", tables.size() - max_named)
+                      : std::string {}));
+}
+
+std::size_t run_bound_check(ValidationResult& result,
+                            const Planning& planning,
+                            Resolver& res,
+                            int threads,
+                            std::size_t min_parallel_size)
 {
   const auto& sopts = planning.options.sanity_options;
   const auto mode = sopts.effective_bound_check();
@@ -1705,11 +1552,11 @@ std::size_t check_bound_consistency(ValidationResult& result,
   }
   const auto start = std::chrono::steady_clock::now();
   const auto& sys = planning.system;
-  Resolver res(planning);
   ValidationExecutor exec(threads,
                           planning_work_size(planning) >= min_parallel_size,
                           "Bound check pool");
 
+  const GeneratorIndex gen_index(sys);
   // Generator schedules first (the commitment scan reads them).
   std::vector<GenScheds> gens(sys.generator_array.size());
   const auto chunk_of = [&](std::size_t n)
@@ -1745,7 +1592,7 @@ std::size_t check_bound_consistency(ValidationResult& result,
   };
   std::vector<Scan> scans;
   {
-    const BoundChecker sizer(planning, res, gens);
+    const BoundChecker sizer(planning, res, gens, gen_index);
     for (const auto cls : kBoundClasses) {
       const auto n = sizer.class_size(cls);
       const auto chunk = chunk_of(n);
@@ -1762,7 +1609,7 @@ std::size_t check_bound_consistency(ValidationResult& result,
                       [&](std::size_t k)
                       {
                         auto& scan = scans[k];
-                        BoundChecker checker(planning, res, gens);
+                        BoundChecker checker(planning, res, gens, gen_index);
                         checker.run(scan.cls, scan.begin, scan.end);
                         scan.out = checker.findings();
                       });
@@ -1839,6 +1686,34 @@ std::size_t check_bound_consistency(ValidationResult& result,
       res.tables_read(),
       secs.count(),
       exec.threads());
+  return inversions;
+}
+
+}  // namespace
+
+std::size_t check_bound_consistency(ValidationResult& result,
+                                    const Planning& planning,
+                                    int threads,
+                                    std::size_t min_parallel_size)
+{
+  Resolver res(planning);
+  const auto inversions =
+      run_bound_check(result, planning, res, threads, min_parallel_size);
+  report_unusable_tables(result, res);
+  return inversions;
+}
+
+std::size_t check_input_data(ValidationResult& result, const Planning& planning)
+{
+  Resolver res(planning);
+  const auto inversions = run_bound_check(
+      result,
+      planning,
+      res,
+      planning.options.sanity_options.effective_validation_threads(),
+      kDefaultMinParallelSize);
+  check_input_values(result, planning, res);
+  report_unusable_tables(result, res);
   return inversions;
 }
 

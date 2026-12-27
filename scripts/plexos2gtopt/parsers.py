@@ -11948,6 +11948,12 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
                 ),
                 directive=directive_to_emit,
                 scope=uc_scope,
+                fuel_day_budget=(
+                    is_fuel_offtake
+                    and rhs_from_day
+                    and not rhs_from_custom
+                    and rhs_period is None
+                ),
                 provision_kind_coeffs=tuple(
                     (ref, acc, fam, c)
                     for (ref, acc), by_fam in sorted(kind_coeffs.items())

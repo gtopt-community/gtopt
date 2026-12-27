@@ -1105,6 +1105,24 @@ class PlantSpec:
 
 
 @dataclass(frozen=True)
+class FlowgateSpec:
+    """Joint limits on the signed sum of several line flows.
+
+    Mirrors :file:`include/gtopt/flowgate.hpp`:
+    ``min_flow <= Σ coefficients·flow <= max_flow`` [MW].  Built from the
+    PLEXOS user constraints on line flows only (:mod:`._flowgates`).
+    """
+
+    name: str
+    line_names: tuple[str, ...]
+    coefficients: tuple[float, ...]
+    # Limits [MW]: empty = none, one value = constant, else one per hour.
+    min_flow: tuple[float, ...] = ()
+    max_flow: tuple[float, ...] = ()
+    description: str = ""
+
+
+@dataclass(frozen=True)
 class UserConstraintSpec:
     """A PLEXOS ``Constraint`` object translated to a gtopt UserConstraint.
 
@@ -1180,6 +1198,10 @@ class UserConstraintSpec:
     # ``--plexos-reserve-classification structural``; never written to the
     # JSON.
     family: str = ""
+    # A fuel offtake row with a PLEXOS ``RHS Day``: every hour holds 1/24 of
+    # the cap of its day.  Read by ``--fuel-day-limits native``; never written
+    # to the JSON.
+    fuel_day_budget: bool = False
     # Per-kind coefficients of a generator's reserve provision when PLEXOS
     # gives the kinds different values on one row (RALCOramp_max_e2: Raise
     # 0.05, Regulation Raise 0.3, Replacement 0.1): ``(provision name,
@@ -1580,6 +1602,7 @@ class PlexosCase:
     flow_rights: tuple[FlowRightSpec, ...] = field(default_factory=tuple)
     decision_variables: tuple[DecisionVariableSpec, ...] = field(default_factory=tuple)
     plants: tuple[PlantSpec, ...] = field(default_factory=tuple)
+    flowgates: tuple[FlowgateSpec, ...] = field(default_factory=tuple)
     user_constraints: tuple[UserConstraintSpec, ...] = field(default_factory=tuple)
     # Single end-of-horizon boundary (future-cost) cut from PLEXOS
     # ``Hydro_StoWaterValues.csv``: FCF intercept + per-reservoir water

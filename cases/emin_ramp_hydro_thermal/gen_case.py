@@ -114,6 +114,7 @@ def options(method: str) -> dict:
     }
     if method == "sddp":
         o["sddp_options"] = {
+            "cut_sharing_mode": "none",
             "max_iterations": 30,
             "convergence_tol": 1.0e-6,
             "alpha_min": 0.0,

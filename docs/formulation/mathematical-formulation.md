@@ -223,6 +223,7 @@ scenarios, stages, and blocks.
 | $\text{SU}_g^{\text{ramp}}$ | `startup_ramp` | Ramp allowance at startup | MW |
 | $\text{SD}_g^{\text{ramp}}$ | `shutdown_ramp` | Ramp allowance at shutdown | MW |
 | $T_g^{\text{up}}$ | `min_up_time` | Minimum up time | h |
+| $T_g^{\text{up},k}$ | `hot_min_up_time`, `warm_min_up_time`, `cold_min_up_time` | Minimum up time after a start of type $k$ | h |
 | $T_g^{\text{dn}}$ | `min_down_time` | Minimum down time | h |
 | $\underline{P}_g^d$ | `dispatch_pmin` | Deprecated SimpleCommitment floor (read as `Commitment.pmin`) | MW |
 | $H_g$ | `inertia_constant` | Synchronous-machine inertia constant | s |
@@ -398,6 +399,7 @@ appended in the same order.
 | (C81) | Preventive branch N-1 / N-k (LODF, lazy) | §5.6 quater | $c, m, s, t, b$ |
 | (C81a) | Battery charge capped by a co-located plant (`charge_source`) | §5.7 | $e, s, t, b$ |
 | (C81b) | Plant ramp-up / ramp-down on the member sum | §5.20 | $\psi, s, t, b$ |
+| (C81c) | Flowgate: joint limits on several line flows | §5.6 quinquies | $k, s, t, b$ |
 
 ---
 
@@ -928,6 +930,34 @@ $c_g^{\text{spill}} \cdot \omega\_{s,t,b}$.
 > kept in that (rare) case instead.
 > <!-- source: include/gtopt/profile_object_lp.hpp (add_profile_to_lp) -->
 
+**Row as a column bound** (`model_options.lp_reduction`, monolithic method).
+With a fixed capacity the slack-free row has a single variable.  Under
+`lp_reduction` it is not added: the upper bound of the generation column
+becomes $`\min(\bar{P}_{g,t,b}, A_{g,s,t,b})`$, with the same feasible set
+and optimum.  With $`r`$ the reduced cost of the column in the reduced LP,
+the dual $`y`$ of the row and the reduced cost $`r_p`$ of the column in the
+LP with the row are recovered as
+
+```math
+(y,\, r_p) =
+\begin{cases}
+(\min(r, 0),\; \max(r, 0)) & A_{g,s,t,b} < \bar{P}_{g,t,b}
+  \text{ and } p_{g,s,t,b} = A_{g,s,t,b} \\
+(0,\; r) & \text{otherwise}
+\end{cases}
+```
+
+because $`r = r_p + y`$, with $`y \le 0`$, and $`r_p \ge 0`$ when the column
+is below its own upper bound.  `spillover_dual`, `spillover_cost` and
+`generation_cost` are written with these values.  A block with
+$`\phi_{g,s,t,b} = 0`$ (a solar plant at night) gets no generation column
+when the unit has no minimum, commitment, reserve or inertia provision:
+`generation_sol` is written as 0 there, and there is no reduced cost and no
+dual.  The row stays when $`A_{g,s,t,b}`$ is below the minimum generation (an
+infeasible row, not crossed bounds) and under SDDP or cascade, whose
+apertures rewrite it.
+<!-- source: include/gtopt/bound_fold.hpp, source/generator_lp.cpp (fold_upper_bound) -->
+
 **Capacity profiles.**  A `capacity_profile_array` entry is the
 owner-tagged form of both profile rows: `owner_kind = "generator"`
 builds the row of this section on the owner's generation columns,
@@ -1085,7 +1115,7 @@ $`\tau_b = \Delta_b`$, RHS $`E_d^{\min}`$).  The shortfall
 $`u \ge 0`$ [MWh] (`eshort`) exists only when `ecost` is set; otherwise
 the floor is hard.  This is a flexible load with an energy need (managed
 EV charging: $`\overline{L}`$ = plugged cars × charger power, with
-`fcost: 0`).
+`sink_price: 0`).
 
 **`lman` (legacy PLP managed demand).**  An extra load
 $`\ell^{\text{man}}_{d,s,t,b} \in [0, E_d^{\min}/\Delta_b]`$ per block,
@@ -4486,6 +4516,36 @@ under `allow_oversupply`; with τ > 0 the post-window island balance is
 built and only the immediate STE check of that outage is skipped, its
 LODF being undefined), expansion candidates (rejected).
 
+### 5.6 quinquies Flowgates
+
+A `Flowgate` $k$ limits the signed sum of the flows of its lines
+$\mathcal{L}_k$, with coefficients $`a_{k,\ell}`$ (default 1):
+
+```math
+\underline{F}_{k,t,b} \;\le\;
+\sum_{\ell \in \mathcal{L}_k} a_{k,\ell}\, f_{\ell,s,t,b}
+\;-\; \sigma^{+}_{k,s,t,b} \;+\; \sigma^{-}_{k,s,t,b}
+\;\le\; \overline{F}_{k,t,b}
+\qquad \forall\; k, s, t, b \qquad \text{(C81c)}
+```
+
+$`f_{\ell,s,t,b}`$ is the signed flow of the line (A→B positive), written
+with the columns its loss model builds (one signed column, two
+directions, or their segments).  The limits `min_flow` / `max_flow` [MW]
+are per stage and block; an unset side is infinite, and without any side
+there is no row.  The slacks $`\sigma^{\pm} \ge 0`$ exist only with
+`penalty` $`\rho_k`$ [$/MWh], at the cost $`\rho_k\,\Delta_b`$ weighted as
+every other block cost.  A line out of service has no column and counts
+as 0.  With `use_single_bus` there are no flows and the row is not built.
+
+With dual $`\mu_k`$ [$/MWh] ($`\mu_k \le 0`$ at the upper limit,
+$`\mu_k \ge 0`$ at the lower one), a lossless line under the transport
+model has a price difference
+$`\lambda_{b(\ell)} - \lambda_{a(\ell)} = -\sum_k a_{k,\ell}\,\mu_k`$ plus
+its own limit rent, and the flowgate collects
+$`-\mu_k \sum_\ell a_{k,\ell} f_\ell`$ [$/h].
+<!-- source: include/gtopt/flowgate.hpp, source/flowgate_lp.cpp -->
+
 ### 5.7 Battery / Energy Storage Constraints
 
 Batteries model energy storage with charge/discharge efficiencies and
@@ -5317,6 +5377,26 @@ stage from a fresh free level (no chain to the previous stage; `eini` /
 `efin` are not applied, `validate_planning` warns); inside a weighted
 cycle group the group chain still applies.
 
+**Cyclic reservoir with an initial volume.**  A `daily_cycle` reservoir with
+`eini` (and `cycle_close = equal`) starts and ends every stage $t$ at the same
+volume, with or without `periodic_storage`:
+
+```math
+e^{\text{ini}}_{r,s,t} = e_{r,s,t,b_{\text{last}}}
+  = \min\bigl(\max(e^{0}_r, \underline{E}_{r,t}), \overline{E}_{r,t}\bigr)
+```
+
+It is not a state: no stage depends on its volume, and a boundary cut that
+prices it is read without that coefficient.  Without `eini` the level of each
+stage is free.
+
+With two typical days (a `cycle_group` of a work-day and a Sunday stage) the
+group closes as a whole, not each day: it starts at $e^{0}_r$ and
+$`\sum_d w_d\,\Delta e_d = 0`$ brings it back there, so the water turbined and
+spilled over the repeated days equals their whole inflow.  A Sunday may store
+water for the work days, within the volume limits of the first and the last
+repetition of each day.
+
 #### Point-Sampled Stages (`Stage.sampling = "point"`)
 
 The typical-week samplers that produce these stages (uniform, peak /
@@ -5862,6 +5942,40 @@ $\underline{P}^{c} = \max(\underline{P}_g, \texttt{Commitment.pmin})$ for a
 becomes $r^{\text{up}} \le \overline{R}^{\text{up}}(1-u)$ and the
 `urmin` / `drmin` floors $`r - \underline{R}\,u \ge 0`$.
 
+#### Output Range of a Reserve (opt-in)
+
+A provision with `output_min` $`= \underline{O}`$ or `output_max`
+$`= \overline{O}`$ [MW] is given only while the output of the generator is
+in $[L, H]$, $L = \max(\underline{O}, \underline{P}_g)$,
+$H = \min(\overline{O}, \overline{P}_g)$.  Per generator, block and
+distinct range there is one selector $`z \in \{0,1\}`$ (`in_range`):
+
+```math
+\begin{aligned}
+z &\le u && \text{(\texttt{range_status})} \\
+p + \sum_{\mathcal{P}} r^{\text{up}} + (\overline{P}_g - H)\,z
+  &\le \overline{P}_g\,u && \text{(\texttt{range_upper})} \\
+p - \sum_{\mathcal{P}} r^{\text{dn}} - (L - \underline{P}_g)\,z
+  &\ge \underline{P}_g\,u && \text{(\texttt{range_lower})} \\
+r^{\text{up}} &\le \min(\overline{R}^{\text{up}}, H - L)\,z
+  && \text{(\texttt{range_up_provision})} \\
+r^{\text{dn}} &\le \min(\overline{R}^{\text{dn}}, H - L)\,z
+  && \text{(\texttt{range_dn_provision})}
+\end{aligned}
+```
+
+$\mathcal{P}$ holds the `shared_headroom` provisions with this range, or
+one provision.  A row is written only for a side that is tighter than the
+unit's own limit; with neither side tighter nothing is added.  Without a
+status, and with the power-based commitment, the limits of the unit are
+constants ($u = 1$ on the right-hand sides).  With a range the floors
+become $`r - \underline{R}\,z \ge 0`$.  $z$ is binary on chronological
+stages of a monolithic run with an integer commitment or none, and in
+$[0, 1]$ elsewhere: the mean over a load block of hourly points that
+satisfy the rows satisfies them too, so the continuous form is a valid
+outer model and the value function stays convex.  See
+[unit commitment §7](../unit-commitment.md#output-range-of-a-reserve-output_min-output_max).
+
 #### Native BESS Reserve Deliverability (opt-in)
 
 When a battery $e$ sets `reserve_sustain_hours` $= T_e \ge 0$, the two
@@ -6338,6 +6452,9 @@ the marginal 60 \$/MWh unit; 0 in the exogenous case.
 - **Offline (cold) reserve** (A.19)–(A.22), CTF: `offline` drops the
   headroom row and, with a Commitment, adds
   $`r^{\text{up}} + \bar{r}\,u \le \bar{r}`$, i.e. $r \le \bar{r}(1-u)$.
+  The ceiling is $`\bar{r} = \min(\text{urmax}, \bar{P}_{t})`$, with
+  $`\bar{P}_{t}`$ the maximum power of the unit in the block: a unit out
+  of service gives no cold reserve.
 - **Symmetry** (A.13): `symmetric` adds $r^{\text{up}} - r^{\text{dn}} = 0$;
   a side that is not offered in a block counts as 0, so neither is the other.
 - **Inertia minima** (B.1): an InertiaZone requirement (§5.17).  The
@@ -7382,6 +7499,14 @@ $`\min(\overline{\varphi}_w, \overline{Q}_{u,t})`$ of the waterway
 column (same feasible set and optimum; the shadow price is then the
 column's reduced cost and no `capacity_dual` is written).
 
+In `flow` mode the right-hand side is the constant
+$`\kappa_u Q_{f,s,t,b}`$.  Under `lp_reduction` (monolithic method, no
+`fcost`, no inflow model and no head curve on the turbine) neither the flow
+column nor the conversion row is built: the constant is an upper bound of
+the generation column, and `conversion_dual` is recovered from its reduced
+cost as for the generator profile rows.  `Flow/flow_sol` still carries the
+discharge.
+
 Fail-closed (§5.8): when the turbine is inactive, its junction is
 inactive, or the flow / waterway column $q_{u,s,t,b}$ does not exist
 (inactive, no data, or elided at $\underline{\varphi} = \bar\varphi = 0$),
@@ -7705,8 +7830,8 @@ set on the element:
   source via `ReservoirDischargeLimitLP::uses_turbine()`); a block
   whose turbine flow column is elided gets no row.
 
-`applies_to` selects what is capped: `turbine` (default, the rows below)
-or `net_drawdown`.
+`applies_to` selects what is capped: `turbine` (default, the rows below),
+`net_drawdown` or `net_rise`.
 
 #### Net-Drawdown Cap (`applies_to = "net_drawdown"`)
 
@@ -7727,6 +7852,46 @@ prefers turbining (dominance).  No `waterway` / `turbine` reference is
 needed.  The row is stored under the stage's first block, so the segment
 update below patches it like a block row.
 <!-- source: source/reservoir_discharge_limit_lp.cpp (net_drawdown) -->
+
+#### Daily Cap (`period = "day"`)
+
+The cap holds for the mean flow of each day.  Let $\mathcal{W}_t$ be the
+days of the stage: the calendar days of a chronological stage, the days
+of a typical period, or the whole stage when its blocks are load blocks.
+One row per day $w \in \mathcal{W}_t$ replaces the rows of `applies_to`:
+
+```math
+\sum_{b \in w} \frac{\Delta_b}{\sum_{b' \in w} \Delta_{b'}}\, q_{\ell,s,t,b}
+\;-\; m_{k^*}^\ell\, v_{r,s,t,w} \;\leq\; c_{k^*}^\ell
+```
+
+with $q$ the flow of the waterway or turbine, or
+$`d_r + \text{spill}_r`$ with `net_drawdown`, and $`v_{r,s,t,w}`$ the
+volume at the end of day $w$ on a chronological stage and
+$`v^{\text{fin}}_{r,s,t}`$ otherwise.  The segment is one for the whole
+stage.
+<!-- source: source/reservoir_discharge_limit_lp.cpp (period = day),
+include/gtopt/day_windows.hpp -->
+
+#### Rate of Change of the Volume (`period = "block"`, `net_rise`)
+
+`net_rise` caps the net flow with its sign changed,
+$`q = -(d_r + \text{spill}_r)`$, and `period = "block"` makes every block
+its own $w$.  A limit $`R^{\downarrow}`$, $`R^{\uparrow}`$ [hm³/h] on the
+fall and the rise of the volume is then
+
+```math
+-\frac{R^{\uparrow}}{\alpha_r} \;\le\; d_{r,s,t,b} + \text{spill}_{r,s,t,b}
+\;\le\; \frac{R^{\downarrow}}{\alpha_r}
+```
+
+which by the volume balance is
+$`-R^{\downarrow}\Delta_b \le v_b - v_{b-1} \le R^{\uparrow}\Delta_b`$
+without losses.  The row has no volume of the block before it, so it is
+valid when the blocks have no order (load blocks), on a typical period
+that repeats, and at the first block of an SDDP phase.  With
+`net_rise` and `period = "stage"` the row is on the stage mean.
+<!-- source: source/reservoir_discharge_limit_lp.cpp (net_rise, windows) -->
 
 #### Volume-Dependent Cap
 
@@ -7960,6 +8125,7 @@ restricted by its `for(...)` clause):
 | `daily_sum: true` | one row per $(s, t, k)$ 24 h window $\mathcal{B}^{(k)}_t$, flushed at the day-ending block (C75) | stage pass |
 | `stage` | one row per $(s, t)$; per-block terms must be wrapped in `sum{b in stage}` (C75) | stage pass |
 | `phase`, `global` | one row per (scene, phase) LP (C75) | planning pass |
+| `block` with a `week` / `month` window | one row per window, at its last block | stage pass |
 
 $w_{b'} = \Delta_{b'}$ for an `energy` constraint (`constraint_type`)
 or a `sum{b in …} dur[b] * …` term, and $w_{b'} = 1$ otherwise (a per-day
@@ -7972,6 +8138,39 @@ $=$); without `penalty` the row is hard.  The row dual is read back
 per its `constraint_type` (`power`: ÷ $\pi_s\delta_t\Delta_b$; `energy`
 and span rows: ÷ $\pi_s\delta_t$; `raw`: unscaled).
 <!-- source: include/gtopt/user_constraint.hpp, include/gtopt/constraint_expr.hpp, source/user_constraint_lp.cpp -->
+
+**Time windows.**  A term `sum{b in W}` or `mean{b in W}` adds an
+expression over a set of blocks $\mathcal{W}$ that may span several stages
+of the phase.  Let $\tau_{b}$ be the start of block $b$ and $\Delta_{b}$ its
+real hours.  In `rolling(H)` the row of block $b$ has
+
+```math
+\text{count: } \sum_{b' \,:\, \tau_b - H < \tau_{b'} \le \tau_b} x_{b'},
+\qquad
+\text{integral: } \sum_{b'}
+\bigl|\,[\tau_{b'},\, \tau_{b'}+\Delta_{b'}] \cap
+[\tau_b + \Delta_b - H,\; \tau_b + \Delta_b]\,\bigr|\; x_{b'}
+```
+
+On a typical period of $P$ hours $\tau_{b'}$ also takes the values
+$\tau_{b'} - nP$, $n \ge 1$.  In `week` and `month` there is one row per
+window, at its last block:
+
+```math
+\sum_{b' \in \mathcal{W}} n_{b'}\, x_{b'}, \qquad
+\sum_{b' \in \mathcal{W}} n_{b'} \Delta_{b'}\, x_{b'}
+```
+
+where $n_{b'}$ is the number of times that the block happens in the
+window: 1 on a chronological stage, the repetitions of the typical period
+in a month, and $168 / P$ in a typical week.  `mean` divides the integral
+by $H$, or by $\sum_{b' \in \mathcal{W}} n_{b'} \Delta_{b'}$.  Blocks
+outside the horizon are left out; the row is then written only when it is
+a relaxation (an upper limit of non-negative columns), or for a `mean`
+over a week or a month.  A window that needs a block of another phase is
+an error.
+<!-- source: include/gtopt/time_windows.hpp, source/time_windows.cpp,
+source/user_constraint_lp.cpp (lower_time_window) -->
 
 #### User Decision Variables (`DecisionVariable`) and `UserModel`
 
@@ -8859,6 +9058,36 @@ written per block with right-hand side $\overline{O}\_{f,t}\Delta_b/T_t$
 floor is a take-or-pay minimum purchase, the cap an allotment; neither
 carries a shortfall or surplus to later periods (no make-up or
 carry-forward bank).
+
+`max_offtake_day` $`\overline{O}^{\text{day}}_{f,t,b}`$ [fuel unit/day]
+adds one row per day $w \in \mathcal{W}_t$ (the days of §5.10 ter, from
+the clock hour `offtake_day_start_hour`):
+
+```math
+\sum_{b \in w}\sum_{g\in\mathcal{G}_f} h_g \Delta_b\, p_{g,s,t,b} - s^{\text{day}}_{f,s,t,w}
+\le \sum_{b \in w} \overline{O}^{\text{day}}_{f,t,b}\,\frac{\Delta_b}{24}
+```
+
+The right-hand side is the cap of the day times the share of the day
+that the stage holds.  On a stage of load blocks and on a typical day it
+is the mean day of the stage.  The slack exists only with
+`max_offtake_day_cost`, at $\pi_s\delta_t$ times that cost.
+<!-- source: source/day_cap_lp.cpp, include/gtopt/day_windows.hpp -->
+
+A `FuelGroup` $k$ writes the same rows for the fuels
+$\mathcal{F}_k$ together, with coefficients $`a_{k,f} > 0`$ [group unit
+per fuel unit] (default 1) and the cap in group units per day:
+
+```math
+\sum_{b \in w}\sum_{f\in\mathcal{F}_k} a_{k,f}
+\sum_{g\in\mathcal{G}_f} h_g \Delta_b\, p_{g,s,t,b} - s^{\text{day}}_{k,s,t,w}
+\le \sum_{b \in w} \overline{O}^{\text{day}}_{k,t,b}\,\frac{\Delta_b}{24}
+```
+
+Its dual $`\mu_{k,w} \le 0`$ [$/group unit] adds
+$`-a_{k,f}\,\mu_{k,w}`$ to the price of every fuel of the group in that
+day.
+<!-- source: source/fuel_group_lp.cpp, include/gtopt/fuel_group.hpp -->
 <!-- source: source/fuel_lp.cpp:280-470, include/gtopt/fuel.hpp:206-305 -->
 
 #### Value of Stored Gas
@@ -9613,6 +9842,31 @@ be the set of periods covering the next $T_g^{\text{up}}$ hours:
 Symmetrically for minimum down time with $w$ and $1-u$.
 <!-- source: source/commitment_lp.cpp:626-681 -->
 
+**By start type.**  With `hot_min_up_time`, `warm_min_up_time`,
+`cold_min_up_time` ($`k \in \{h, w, c\}`$), the type variables
+$y^k$ of the start-up tiers ($`v = y^h + y^w + y^c`$) and $D_{q,p}$ the
+hours from the start of period $q$ to the start of $p$:
+
+```math
+\begin{aligned}
+\sum_{k} \sum_{q \le p:\, D_{q,p} < T_g^{\text{up},k}} y^{k}_{g,s,t,q}
+  &\;\leq\; u_{g,s,t,p} && \text{(C65k)} \\
+y^{h}_{p} \leq \sum_{q:\, D_{q,p} < T^{\text{hot}}} w_q, \qquad
+y^{w}_{p} &\leq \sum_{q:\, T^{\text{hot}} \leq D_{q,p} < T^{\text{cold}}} w_q \\
+y^{w}_{p} + y^{c}_{p} + \sum_{q \in Q} w_q &\;\leq\; 1
+  && Q \subseteq \{q: D_{q,p} < T^{\text{hot}}\} \\
+y^{c}_{p} + \sum_{q \in Q} w_q &\;\leq\; 1
+  && Q \subseteq \{q: T^{\text{hot}} \leq D_{q,p} < T^{\text{cold}}\}
+\end{aligned}
+```
+
+The sets $Q$ are runs of periods with at most one stop and together cover
+each window.  The last two rows keep a start from being declared colder
+than it is; the type is then the true one for any order of the times and
+of the start costs.  See
+[Unit Commitment §4.5.1](../unit-commitment.md#451-minimum-up-time-by-start-type).
+<!-- source: source/commitment_lp.cpp add_min_up_by_type_rows, add_startup_type_guards -->
+
 **Carry-over from before the horizon.**  (C65) acts on in-horizon starts
 and stops only.  A unit whose `initial_status` $u_g^{\text{init}}$ has
 been held for `initial_hours` $H_g^0$ hours at the horizon start keeps
@@ -9960,6 +10214,33 @@ A configuration rejects `noload_fuel`, `uc_formulation = "power_based"`
 and start-up / shut-down trajectories (they describe one generator).
 <!-- source: source/commitment_lp.cpp (add_aggregate_cols,
 add_member_to_lp, add_member_coupling) -->
+
+**Machine commitment (`Commitment.status_sum`).**  Let $\mathcal{S}\_m$ be
+the commitments (plain, configurations or configuration members) that use
+a machine $m$, a gas or steam turbine of a combined cycle, with weights
+$a\_{mc} > 0$.  The status of $m$ is their sum:
+
+```math
+u_{m,s,t,b} \;=\; \sum_{c \in \mathcal{S}_m} a_{mc}\, u_{c,s,t,b}
+\qquad \text{(row status sum)}
+```
+
+and $m$ owns the transitions $v\_m$, $w\_m$ and the rows and costs of
+§5.15 on $u\_m$: C1 logic, minimum up / down times, start counts and
+tiers, start, shutdown and no-load costs, initial state.  It has no output,
+so there is no C2 row and no ramp.  From C1,
+$v\_m - w\_m = \sum\_c a\_{mc} (u\_{c,b} - u\_{c,b-1})$: a change
+between two configurations of $\mathcal{S}\_m$ gives $v\_m = w\_m = 0$,
+and a start of the machine is counted once.  With $a\_{mc} = 1$,
+$u\_m \le 1$ is the exclusivity of the configurations.  $u\_m$ is binary
+like any other status: the shares of configuration members are continuous,
+and only their sum over a whole configuration is integral.  A term that is
+out of service in a block counts as 0; blocks that use the same columns as
+the previous block share its row.  This is the component view of
+configuration-based combined-cycle models (energy by configuration, start
+data by machine) [[Liu2009]](https://doi.org/10.1109/TPWRS.2009.2016501),
+[[Morales-Espana2016]](https://doi.org/10.1109/TPWRS.2015.2425833).
+<!-- source: source/commitment_lp.cpp (add_status_sum_rows) -->
 
 ### 5.16 Commitment on Non-Chronological Stages (Block Formulation)
 
@@ -12113,6 +12394,23 @@ where $x_{i,T}$ are the state variables (reservoir volumes, battery SoC)
 at phase $T$, $\rho_i^{(k)}$ are gradient coefficients, and
 $\beta_0^{(k)}$ is the intercept (RHS).
 
+**Several scenarios in one scene.**  Every scenario $s$ of a scene
+$\mathcal{S}$ ends the horizon in its own state $x_{s,i,T}$, so it has its
+own future cost, and every cut is one row per scenario:
+
+```math
+\min \sum_{s \in \mathcal{S}} p_s \bigl( c_s + \alpha_{s,T} \bigr),
+\qquad
+\alpha_{s,T} \;\ge\; \beta_0^{(k)} + \sum_i \rho_i^{(k)} x_{s,i,T}
+\quad \forall\, k, \; \forall\, s \in \mathcal{S} .
+```
+
+In the LP the column is the weighted $p_s \alpha_{s,T}$ with cost 1 and
+$p_s$ on the cuts; under `phi_expectation` and multicut sharing over
+several scenes $p_s$ is on the column price instead.  The optimum is the
+probability-weighted sum of the single-scenario problems.  With one
+scenario per scene this is the LP above.
+
 Boundary cuts are analogous to PLP's "planos de embalse" (reservoir
 future-cost function). They are supported by both the SDDP and
 monolithic solvers. When used with the monolithic solver, an $\alpha$
@@ -12155,9 +12453,10 @@ no $\alpha_T$:
 It is a plain constraint on the state variables (a hard rule learned by
 an earlier run, e.g. an irrigation minimum the horizon must leave room
 for).  It is installed on the cut's own scene under `mode = separated`
-and on every scene otherwise, never mean-shifted and never part of the
-single-cut equality.  With the option off the rows are skipped with a
-warning and the LP is the one without them.
+and on every scene otherwise, once per scenario of the scene, never
+mean-shifted and never part of the single-cut equality.  With the option
+off the rows are skipped with a warning and the LP is the one without
+them.
 
 ### 6.9.1 Feasibility-cut transfer between cascade levels
 
@@ -12761,6 +13060,8 @@ mathematical symbols used in this formulation.
 | `commitment_array[].wear_hour_cost` | $a_g$ | Operation wear per committed hour (\$/h) |
 | `commitment_array[].wear_load_cost` | $b_g$ | Operation wear per MWh above Pmin (\$/MWh, any sign) |
 | `commitment_array[].min_up_time` | $T_g^{\text{up}}$ | Minimum up time (hours) |
+| `commitment_array[].hot_min_up_time`, `.warm_min_up_time`, `.cold_min_up_time` | $T_g^{\text{up},k}$ | Minimum up time by start type (hours, C65k) |
+| `commitment_array[].initial_start_type` | — | Start type of a unit online at t=0 (C65₀) |
 | `commitment_array[].min_down_time` | $T_g^{\text{dn}}$ | Minimum down time (hours) |
 | `commitment_array[].ramp_up` | — | Ramp-up limit while online (MW/hr) |
 | `commitment_array[].ramp_down` | — | Ramp-down limit while online (MW/hr) |

@@ -68,10 +68,10 @@ struct CarryCase
 
 [[nodiscard]] std::string carry_json(const CarryCase& c)
 {
-  auto sizes = c.stages;
-  if (sizes.empty()) {
-    sizes.push_back(c.dur.size());
-  }
+  // One expression: g++-15 -O2 warns (free-nonheap-object) on a push_back
+  // into the copy.
+  const auto sizes =
+      c.stages.empty() ? std::vector<std::size_t> {c.dur.size()} : c.stages;
   std::string blocks;
   for (std::size_t i = 0; i < c.dur.size(); ++i) {
     const int cell = i < c.cells.size() ? c.cells[i] : 0;

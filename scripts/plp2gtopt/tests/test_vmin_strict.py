@@ -75,6 +75,19 @@ def test_first_stage_manem_vmin_overrides_cnfce():
     assert "emin_ramp" not in res
 
 
+def test_daily_cycle_reservoir_has_no_ramp():
+    # It ends every stage where it starts: gtopt brings the volume into
+    # the band of the stage (stage 1 at 90 hm3 here).
+    res = _reservoir(
+        vol_ini=70.0,
+        emin=50.0,
+        manem=_manem(90.0),
+        options={"daily_cycle_reservoirs": "RsvA"},
+    )
+    assert res["daily_cycle"] is True and res["eini"] == pytest.approx(70.0)
+    assert "emin_ramp" not in res
+
+
 def test_lax_mode_writes_no_ramp():
     res = _reservoir(
         vol_ini=30.0,

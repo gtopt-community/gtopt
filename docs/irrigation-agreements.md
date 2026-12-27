@@ -20,6 +20,7 @@ the LP formulation, the entity mapping, and the PLP-to-gtopt comparison.
 7. [Maule Agreement (Convenio del Maule)](#7-maule-agreement-convenio-del-maule)
    - [Hard-first rules (--rules-mode)](#76-hard-first-rules---rules-mode)
    - [Sign form (--irrigation-sign-form)](#77-sign-form---irrigation-sign-form)
+   - [Deliveries limited by the available water](#78-deliveries-limited-by-the-available-water)
 8. [PLP-to-gtopt Name Mapping](#8-plp-to-gtopt-name-mapping)
 9. [PLP vs GTOpt LP Comparison](#9-plp-vs-gtopt-lp-comparison)
    - [LP Variable Naming Conventions](#90-lp-variable-naming-conventions)
@@ -936,10 +937,14 @@ Dry-hydrology review of the hard rows (balance_cost, hard_first),
 | savings deposit, curves, balance floor, Pehuenche deposit | no: ledger flows, upper caps; the floor only limits the spill deduction |
 | `maule_reserva_extraordinaria`, savings return, Pehuenche split, 1 Oct Colbún row | only through the state (lake, Colbún, Pehuenche volume, stage-start Colbún): handled by the SDDP feasibility cuts |
 
-In these rows the hydrology enters through the state only.  A trial
+The hard deliveries (`maule_res105_entrega`, `laja_entrega_*`) are the
+smaller of the right and the water available, so a dry hydrology lowers
+them (§7.8).
+
+In the other rows the hydrology enters through the state only.  A trial
 state too low for a later requirement is cut off by the feasibility
 cuts, which are valid and convex.  A `reservoir_volume` rule on a
-lower bound is never used: `min(req, f(V))` on a `>=` row is not
+lower bound is not used in these rows: `min(req, f(V))` on a `>=` row is not
 convex in V, and a rule evaluated as data from the trial volume hides
 its V term from the cut, so the cut overestimates the cost below the
 trial volume.  Inflow-axis rules (data per aperture) are the only
@@ -962,6 +967,170 @@ objective), and it flips the sign of every slope.  The expiry resets
 `plp2gtopt` keeps the canonical `laja.json` / `maule.json` in PLP's
 terms (used amounts); the inversions (`eini = cap - used`) are made by
 `gtopt_expand` when it renders the entities.
+
+### 7.8 Deliveries limited by the available water
+
+The prices of an undelivered m³ are modelling costs, not real ones, and
+they enter the water values of the lakes.  With `offtake_requirement =
+available` (irrigation item, default of the `agreement` model) the
+irrigation deliveries have **no price**.  Each one is a hard row on the
+stage average:
+
+    delivery >= min(right of the period, water available for it)
+
+The right side is computed at the start of the stage by an operation
+table (§3.6), written after the ones that replicate PLP:
+
+| Table | Outputs | Rows |
+|-------|---------|------|
+| `maule_exigible` | `q_res105` (Res. 105 delivery), `q_exceso` (see below), `q_convenio` (only where the 1947 curve is above the Res. 105 one) | `maule_res105_entrega`, `maule_armerillo_entrega`, `maule_convenio_entrega` |
+| `laja_exigible` | one `entrega_<n>` per offtake and category | `laja_entrega_<district>_<category>` |
+
+**Maule.**  Water available [m³/s]:
+
+1. What passes Armerillo in any case: the basin inflow of the stage, plus
+   the inflow of La Invernada (up to its tunnel) in a deficit stage, which
+   1947 art. 8 makes it release.
+2. What the lake adds to complete the irrigation, up to the larger of the
+   Res. 105 curve and the 1947 table (art. 2), less item 1
+   (`maule_lake_supply`, see below): the smallest of the remaining right of
+   the irrigators (season account and, in the reserve portion, their 80 %),
+   the volume above the extraordinary reserve, and the outlet capacity.
+3. In the reserve portion, `maule_shortage_spread = season` reduces the
+   curve so that the right lasts to the end of the season, with PLP's own
+   factor (`friego_corr`, `genpdmaule.f:612-640`).  `none` serves in full
+   until the right ends.
+4. The Melado offtake takes its own river first; the other districts share
+   what it leaves, with the shares of the agreement.
+5. The agreed saving of 2025 and its caps on the deficit are taken off.
+
+**How far the lake completes (`maule_lake_supply`).**  In the CEN
+data the Res. 105 curve is above the 1947 table in February (180 against
+160 m³/s), March (120 against 110) and April (80 against 60).  `res105` (default) lets the lake complete the larger of the two
+in the irrigation season; `convenio_1947` stops at the 1947 table.  The option
+exists because the sources do not settle it:
+
+| Source | What it says |
+|--------|--------------|
+| 1947 agreement, art. 2 and 3 | The Irrigation Department completes the river up to a monthly table (50 % of 200 m³/s in October ... 30 % in April), September to May |
+| Res. DGA 105 of 1983, art. 3 | If the river has less than its curve, the rights are what the river has at Armerillo; it does not name the lake |
+| 2025-2035 savings agreement, 4.b | The deficit is a natural flow below the Res. 105 rights, whatever supplies it (Colbún or Laguna del Maule); its maximum flows are lower than the Res. 105 curve, or those of the 1947 agreement with more than 800 hm³ in the lake |
+| PLP (`genpdmaule.f`) | The deficit account uses the 1947 table (633-634), but the irrigation release of the lake has no upper bound in the season (819-831) and the delivery is rewarded up to the Res. 105 curve (526) |
+
+Out of the season (a 0 in the 1947 table) the lake gives nothing for
+irrigation in both forms, as PLP.
+
+**Water kept in La Invernada (`maule_undelivered`).**  The 1947
+agreement (art. 8) makes La Invernada pass its inflow on in a deficit; it
+does not make it keep water for the irrigation.  Without more, a dry year may
+move that water to Colbún in autumn, and the summer delivery is then the
+smaller water that is left.  The hard delivery of each stage is the same in
+every mode:
+
+| Value | What it adds |
+|-------|--------------|
+| `none` (default) | nothing but the tie-break (below) |
+| `price` | 140 000 USD/hm³ for the Res. 105 flow not delivered, or `maule_undelivered_price_usd_hm3`.  A price only moves water when it is above the value of that water for generation |
+| `reserve` | a hard rule (below), and the tie-break |
+| `data` (`plp` model) | the `plpmaulen.dat` price: 1000 USD/(m³/s·h), about 278 000 USD/hm³ |
+
+The tie-break is 1 USD/hm³ on the Res. 105 flow not delivered, ten times
+the spill cost of the converters (0.1 USD/hm³).  It never buys water: when
+two plans cost the same, the one that irrigates is chosen, and water is
+delivered before it is spilled.  `maule_undelivered_price_usd_hm3=0` removes
+it.  Laja needs none: its deliveries are equalities, `delivery =
+min(right, water available)`, so there is nothing to choose.
+
+A price is a modelling cost: read it apart from the generation cost
+(`water_right_penalties` of `gtopt_results_summary`).
+
+`reserve` is not in any agreement.  Before each stage:
+
+1. `riego_futuro` [hm³] is the stock with which the irrigation does not run
+   short until the end of the season (of the next one, out of the season):
+   curve less basin inflow and less the inflow of both lakes, month by month
+   from the end.  It covers the driest hydrology of `plpaflce.dat`, simulated or
+   not.  `maule_reserve_coverage` lowers the share: with 0.8 the reserve of
+   the 1x1 dry case is 0 until July and hardly helps.
+2. What Laguna del Maule can give (the smaller of the remaining right and
+   the volume above the extraordinary reserve) is taken off.  The rest, up to
+   its capacity, is the reserve of La Invernada: 0 with a high lake.
+3. La Invernada releases at most what tops the reserve
+   (`invernada_reserva_riego`), and always what art. 8 and the irrigation of
+   the stage ask for.
+4. In a deficit stage the water it keeps is part of the water available for
+   the irrigation, after the lake.
+
+No stage is asked for more water than it has, as an ecological flow limited
+by the river.  The first dry months are served in full, not spread.
+
+**Laja.**  The inflow of the basin, the seepage, and from the lake the
+smallest of the remaining right, the volume above the floor, the capacity
+of El Toro and the net need (`q_defm`).  A shortage falls on the last
+category first: Saltos, second irrigators, emergency, first irrigators.
+Inside a category every district keeps its share.  Two details keep the
+row feasible from any volume:
+
+* the floor is the volume that the later minimum volumes of the lake need
+  after inflow and seepage, in the driest hydrology of the case;
+* the seepage is the one at the lowest volume the stage can end with, since
+  the LP seeps by the volume at the end of the stage.
+
+**A plant out of service.**  When Colbún is out, the offtakes that only
+Colbún feeds receive nothing in that stage; the others keep their share.
+
+**Water released by the plants.**  Res. 105 also gives the irrigators the
+water that passes Armerillo because a plant released it, up to their
+curve.  That flow `q` is a decision, and "delivery >= min(curve, q)" is not
+linear.  The row `maule_armerillo_entrega` asks for the part that is:
+
+    s * delivery + q_exceso >= q
+    q_exceso = m + max(q_max - m - s * curve, (1 - s) * q_max - m, 0)
+
+`q_max` is the largest flow the stage can have (basin inflow, what both
+lakes hold above their floors, tunnel, outlet, seepage), `m` what the Melado
+offtake takes from its river and `s` the share of the other districts.  The
+row is never above the right, so it cuts off no valid operation.  It is
+exact where even `q_max` is below the curve (a dry irrigation season); with
+more water it is weaker, and the rest is left to the model.  The electric
+extractions leave the flow when `DescGastoElecArmr` says so, as in the upper
+row.  Spill is not counted.
+
+**Cuts.**  The right side is a constant of the stage.  Its part that
+depends on the state (volume, ledger, seepage) grows with the state and is
+not in the cuts, as in PLP (`FijaMaule`, `FijaLajaM`).  For that reason the
+requirement must be deliverable from every state: a feasibility cut that
+comes from it would be wrong at another state.
+
+**When the priced form stays.**  Without the operation tables, the basin
+inflows, the seepage curve or the generation flows, and under
+`irrigation_sign_form = legacy` (the default outside the cascade methods),
+the deliveries keep their price; the converter warns in the first case.  A
+monolithic run has one table evaluation for all its stages, so it is not a
+case for the hard form.
+
+| Item | `agreement` | `plp` |
+|------|-------------|-------|
+| `offtake_requirement` | `available` | `priced` |
+| `maule_lake_supply` | `res105` | `res105` |
+| `maule_shortage_spread` | `none` | `none` |
+| `maule_undelivered` | `none` | `data` |
+| `maule_shortage_price` | `once` | `twice` |
+| `maule_canelon_cost` | `none` | `plp` |
+
+`maule_shortage_price` acts on the priced form.  PLP charges one shortage
+twice: on the Res. 105 delivery and on the 1947 irrigation account
+(`genpdmaule.f:523-526`).  A 1947 deficit `u` means that the river, La
+Invernada and the lake together give less than the 1947 curve `C`, so the
+flow at Armerillo is at least `D - C + u` short of the Res. 105 curve `D`.
+Where `C <= D` the Res. 105 shortage already holds `u`; `once` charges only
+that one, and adds the part above it in the stages with `C > D`.
+
+**How a shortage is shared between months.**  The 1947 text gives the
+curve (art. 2), the part of the deficit served by portion of the lake and
+the season limit (art. 3) and the 20 % of ENDESA (art. 5).  It does not
+say how the irrigators spread a shortage between months; the season spread
+follows the factor that PLP has and that the CEN data leave off.
 
 ---
 
@@ -1570,7 +1739,20 @@ instead of soft equalities, spillage stays free.
   case `eini`), and the update-time helpers read an unsolved
   StateVariable as 0.
 
-### 10.3 Penalty inventory (after the revision)
+### 10.3 Penalty inventory
+
+With the `agreement` model and the hard form (§7.8) only these terms are
+left on the agreements.  Costs of flow rights are in USD/(m³/s·h).
+
+| Term | Value | Why it stays |
+|------|-------|--------------|
+| `laja_der_mixto`, `laja_gasto_anticipado` | 0.1, 1 | Order of the Laja rights (PLP `CQVar`); below any energy value |
+| Savings of 2025: Colbún spill not deducted from the balance | `spill_slack_cost`: the Res. 105 value of the case, 1000 without one | Only with the savings agreement: a spill that would take the balance a later return needs (§7.7).  A hard row is infeasible there.  Value not reviewed |
+| Savings of 2025: planned saving volume | `plan_penalty`: the Maule shortage cost / 0.0036, in USD/hm³ | Only when the user gives a plan; the volume depends on the hydrology.  Value not reviewed |
+| Reservoir `soft_emin` COLBUN, RAPEL | 10,000 USD/hm³ | PLP `plpminembh.dat`; not an agreement |
+
+The priced form (`offtake_requirement = priced`, and always the `plp`
+model) has these:
 
 | Penalty / reward | Value | Source |
 |------------------|-------|--------|
@@ -1666,6 +1848,7 @@ legacy profile) and `plp2gtopt/tests/test_irrigation_model_e2e.py`
 | L12 | Irrigation districts (retiros) of `plplajam.dat` | 1958 cl. 3 / 2017 Acuerdo: every canal is served (first and new irrigators, emergency, Saltos del Laja) | The reader drops every retiro whose injection central is blank (`IF (NumCen.eq.0 .or. NumIny.eq.0) CYCLE`, `leelajam.f:290`), although the LP builder supports `ICenInyRiego = 0` (`genpdlajam.f:111`): a PLP reader bug.  In the CEN data RIEGZACO and RieTucapel are dropped and only RieSaltos is modelled, so PLP's `qdr` is a pure economic choice under the `qdefm` cap | All three districts | gtopt | `laja_districts`: `all` / `plp` (`plp` drops the blank-injection districts; `all` warns that PLP drops them) |
 | L13 | Mixed right outside the season | 2017 Acuerdo Art. 1 b: the mixed volume not used by irrigation by the end of the season (1 May, or 20 May) may go to generation until 30 Nov | `qdmh` inside `qdrh + qdmh + qgah <= qdefm` in every stage (`genpdlajam.f:289-296`): with `qdefm` = 0 in May-Aug it is never used for generation | May-Nov stages: `laja_der_mixto` leaves the cap (`laja_retiro_maximo*_mixto_libre` rows) | gtopt | `laja_mixed_generation`: `until_november` / `riego_cap` |
 | L14 | Electric-right usage cost (`CQVar(IQDE)`) | No agreement prices the electric volumes; 2017 Acuerdo Art. 3 c: no restriction on extraction rates or months | `+CQVar(IQDE) × FactMen` on `qde` (`genpdlajam.f:163-165`): 1150 USD/(m³/s·h) × 1.5 = 1725 USD/(m³/s·h) = 479 167 USD/hm³ in Dec–Jan in the CEN data (steering) | Kept under `rules_mode = legacy` | Text (no cost) | `laja_electric_cost`: `none` / `plp`; `laja_electric_cost_usd_hm3 = X` sets an explicit uniform cost (USD/hm³, every month) |
+| L15 | Undelivered irrigation | Rights by order; no price | A price per district, month and category (`CRiegoNS`) | As PLP | Text | `offtake_requirement`: `available` (hard, up to the available water, §7.8) / `priced` |
 
 **Maule**
 
@@ -1695,6 +1878,10 @@ legacy profile) and `plp2gtopt/tests/test_irrigation_model_e2e.py`
 | M22 | Rows of the ordinary and extraordinary reserve | Not defined | One row per stage: final volume >= 129 hm³, use and accrual of the whole stage, accrual = 20 / 80 % of the inflow (`genpdmaule.f:300-329`) | As PLP, with the floor only in the stage that closes a month (`month_end`, default since 1.5.1; the same with monthly stages); `per_block` holds them on the typical day of the month, which multiplies the water value | PLP | `maule_reserve_rows`: `per_block` / `stage_end` / `month_end` |
 | M23 | Reserve right granted from the lake, in the cuts | — | The January grant (0.8 / 0.2 × (V − 129 hm³), `genpdmaule.f:977-987`) is a constant of the stage: the cut leaves out its slope with V | With operation tables the grant keeps its slope; `operation_tables = rules` still has the gap | gtopt | `grant_volume_slope`: `cut` / `none` |
 | M24 | Electric 20 % of the reserve on re-entry | Art. 5b: counted once per calendar year | Granted again on every entry (`genpdmaule.f:802-810`) | Once per calendar year (operation tables) | Text | `maule_reserve_electric`: `once_a_year` / `each_entry` |
+| M25 | Undelivered Res. 105 / 1947 irrigation | The lake completes the curve while the rights and the reserve allow it; no price | A price on the Res. 105 delivery and again on the 1947 account | As PLP | Text | `offtake_requirement`: `available` / `priced`; `maule_shortage_price`: `once` / `twice` (§7.8) |
+| M26 | A shortage over the months of a season | Not defined | `friego_corr` (`genpdmaule.f:612-640`), off in the CEN data | None | Open | `maule_shortage_spread`: `season` / `none` |
+| M27 | Canelón intake | Not an agreement term | `CostoCanelon` 10 USD/(m³/s·h) | As PLP | Text | `maule_canelon_cost`: `none` / `plp` |
+| M28 | Months with the Res. 105 curve above the 1947 table | The 1947 table (art. 2); Res. 105 does not name the lake | The lake may complete the Res. 105 curve in the season (`genpdmaule.f:526, 819-831`) | As PLP | Open | `maule_lake_supply`: `res105` / `convenio_1947` (§7.8) |
 
 What PLP lacks of the 2025 savings model (M8): the savings account
 itself (Sep–Nov saving × 0.98, rainy days, Colbún spill deduction,

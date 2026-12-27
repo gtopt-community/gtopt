@@ -12,6 +12,7 @@
  */
 #pragma once
 
+#include <gtopt/bound_fold.hpp>
 #include <gtopt/flow_lp.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/junction_lp.hpp>
@@ -218,6 +219,9 @@ private:
   OptTRealSched capacity;
 
   STBIndexHolder<RowIndex> conversion_rows;
+  /// Conversion rows `gen ≤ rate · d` of a constant flow taken as bounds
+  /// of the generation column (`lp_reduction`, see bound_fold.hpp).
+  STBIndexHolder<BoundFold> conversion_folds_;
   STBIndexHolder<RowIndex> capacity_rows;
   STBIndexHolder<ColIndex> flow_cols;
   WaterTravelRoute m_route_;

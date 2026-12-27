@@ -11,7 +11,9 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <filesystem>
 #include <format>
 #include <future>
@@ -186,7 +188,11 @@ auto install_monolithic_boundary_cuts(PlanningLP& planning_lp)
                                boundary_cut_sharing,
                                /*register_as_state_variable=*/true,
                                /*markov=*/nullptr,
-                               terminal_phi_count);
+                               terminal_phi_count,
+                               /*release_after=*/true,
+                               /*stop_requested=*/ {},
+                               /*persistent_dependent_phases=*/false,
+                               /*terminal_alpha_per_scenario=*/true);
     }
 
     // Build per-scene phase state info (alpha columns + outgoing links)
@@ -250,28 +256,15 @@ auto install_monolithic_boundary_cuts(PlanningLP& planning_lp)
       // whole LP.  Offsets are zero when the shift is disabled, making this
       // a no-op then.
       //
-      // Restitution factor = Σ (terminal α column weights), exactly as in
-      // `SDDPMethod::initialize_solver`: 1 for the single-α layout, but
-      // `p_s` under the `phi_expectation` φ_j layout (NVarPhi columns
-      // priced `p_s/NVarPhi`), where shifting every cut by c lowers the
-      // objective by only `p_s·c`.  Folding the full c there overstated
-      // the objective by Σ_s (1 − p_s)·c_s (multi-scene cases only).
-      const auto& offsets = bc_result->alpha_offsets_per_scene;
+      // The loader returns the constant to add: the offset times the prices
+      // of the shifted α columns (`terminal_shift_weight`), the same value
+      // `SDDPMethod::initialize_solver` folds back.
+      const auto& restitution = bc_result->alpha_restitution_per_scene;
       const auto last_phase = planning_lp.simulation().last_phase_index();
-      const bool phi_terminal = terminal_phi_count > 0;
-      const auto masses = phi_terminal
-          ? scene_probability_masses(planning_lp.simulation())
-          : std::vector<double> {};
-      double mass_total = 0.0;
-      for (const double m : masses) {
-        mass_total += m;
-      }
       for (const auto scene_index : iota_range<SceneIndex>(0, num_scenes)) {
-        const auto si = to_size(scene_index);
-        double c = (si < offsets.size()) ? offsets[scene_index] : 0.0;
-        if (phi_terminal && mass_total > 0.0) {
-          c *= (si < masses.size() ? masses[si] : 0.0) / mass_total;
-        }
+        const double c = to_size(scene_index) < restitution.size()
+            ? restitution[scene_index]
+            : 0.0;
         if (c != 0.0) {
           planning_lp.system(scene_index, last_phase)
               .linear_interface()
@@ -353,6 +346,46 @@ namespace
     }
   }
   return false;
+}
+
+/// The lower bound and gap of every cell, for `solver_status.json`.  Call
+/// it once no scene task is running.
+[[nodiscard]] std::vector<StatusSolveBound> monolithic_solve_bounds(
+    const PlanningLP& planning_lp)
+{
+  // JSON has no inf / nan: a value that is not finite is not written.
+  const auto finite = [](std::optional<double> v)
+  { return v.has_value() && std::isfinite(*v) ? v : std::nullopt; };
+  std::vector<StatusSolveBound> out;
+  for (const auto& phase_systems : planning_lp.systems()) {
+    for (const auto& sys : phase_systems) {
+      const auto sol = sys.linear_interface().solution_bound();
+      StatusSolveBound cell {
+          .scene = std::int64_t {value_of(sys.scene().uid())},
+          .phase = std::int64_t {value_of(sys.phase().uid())},
+          .objective = finite(sol.objective),
+          .relaxed_tolerance = sol.relaxed_tolerance,
+      };
+      if (sol.best_bound.has_value()) {
+        cell.best_bound = finite(sol.best_bound->value);
+        cell.approximate = sol.best_bound->approximate;
+        if (sol.best_bound->approximate) {
+          cell.bound_error = finite(sol.best_bound->error);
+        }
+      }
+      if (sol.gap.has_value()) {
+        cell.gap_abs = finite(sol.gap->abs);
+        cell.gap = sol.gap->rel;
+      }
+      if (const auto& start = sys.last_mip_start_report();
+          start.has_value() && start->mip_proven)
+      {
+        cell.mip_skipped = start->mip_skipped;
+      }
+      out.push_back(cell);
+    }
+  }
+  return out;
 }
 
 }  // namespace
@@ -520,6 +553,7 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
       doc.scene_times = std::move(times);
     }
     doc.realtime = monitor.realtime_status();
+    doc.solve_bounds = monolithic_solve_bounds(planning_lp);
 
     SolverMonitor::write_status(solver_status_to_json(doc), api_status_file);
   };

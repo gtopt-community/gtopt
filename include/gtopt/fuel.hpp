@@ -304,6 +304,36 @@ struct Fuel
   /// e.g., a fuel may have a per-block min (hourly take-or-pay floor)
   /// alongside a per-stage sum max (weekly delivery cap).
   OptBool min_offtake_per_block {};
+
+  /// Maximum fuel consumption per day `[<fuel_unit>/day]`, per (stage,
+  /// block).  `FuelLP` writes one row per day window `w` of the stage
+  /// (`day_windows.hpp`):
+  ///
+  ///   Σ_{b∈w} Σ_g (heat_rate_g · gen_g(b) · duration_b)
+  ///       ≤  Σ_{b∈w} max_offtake_day(b) · duration_b / 24
+  ///
+  /// The value is a rate, so a whole day with a constant value has the
+  /// right-hand side `max_offtake_day`, and a day cut by the start or the
+  /// end of the stage gets its share of hours.  A chronological stage has
+  /// one row per day, a typical period one per day of the period, a stage
+  /// of load blocks one row with its mean day.  A day with an unset
+  /// (inline `null`) block gets no row; in an input file give every block
+  /// a value, since a missing row may be read as 0.  Independent of
+  /// `max_offtake`: a fuel may have a daily and a stage cap.
+  ///
+  /// ```json
+  /// {"uid": 1, "name": "gas", "price": 5.0,
+  ///  "max_offtake_day": 500.0, "offtake_day_start_hour": 6}
+  /// ```
+  OptTBRealFieldSched max_offtake_day {};
+
+  /// Per-unit penalty for exceeding `max_offtake_day` `[$/<fuel_unit>]`,
+  /// stage-schedulable.  Unset or 0: the daily cap is hard.
+  OptTRealFieldSched max_offtake_day_cost {};
+
+  /// Clock hour at which the day of `max_offtake_day` starts [h], in
+  /// [0, 24); 6 for a gas day from 06:00 to 06:00.  Unset = 0 (midnight).
+  OptReal offtake_day_start_hour {};
 };
 
 }  // namespace gtopt

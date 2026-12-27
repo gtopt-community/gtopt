@@ -34,6 +34,7 @@
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/json/json_reserve_provision.hpp>
 #include <gtopt/json/json_reserve_zone.hpp>
+#include <gtopt/lp_validation.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/reserve_provision_lp.hpp>
@@ -371,8 +372,16 @@ TEST_CASE("Dynamic reserve requirement: PLEXOS endogenous load term")  // NOLINT
   // D = 1.025 · Σ gen is a column: each MWh of demand raises D by 1.025
   // and lowers R by 0.0366 · 1.025, saving μ · 0.0375 = 0.75030 $/MWh —
   // the credit lands in the LMP: λ = c_marginal − β·lf·μ/1000.
+  LpDiagTally::instance().reset();
   const RdrSolved s(rdr_surplus_case("endogenous_generation"));
   const double credit = 0.0366 * 1.025 * 20.0;
+
+  // D is free on purpose (its own row fixes it): no FREE-column warning.
+  CHECK_FALSE(
+      std::ranges::any_of(LpDiagTally::instance().snapshot(),
+                          [](const LpDiagTally::Entry& e)
+                          { return e.first_example.contains("dsys"); }));
+  LpDiagTally::instance().reset();
 
   CHECK(s.ureq("cpf10s", 0) == doctest::Approx(516.0 - (0.0366 * 1025.0)));
   CHECK(s.umu("cpf10s", 0) == doctest::Approx(20.0));
@@ -2141,6 +2150,61 @@ TEST_CASE("Review: offline reserve with an unbounded ceiling is rejected")
       "ur_provision_factor": 1, "offline": true})";
   CHECK_THROWS_WITH(PlanningLP(parse_planning_json(c.str())),
                     doctest::Contains("finite ceiling"));
+}
+
+TEST_CASE("Review: offline reserve is at most the pmax of the block")
+// NOLINT
+{
+  // urmax 100 MW; pmax 0 (out of service), 30 (derated) and 80 MW.
+  const auto provisions = [](std::string_view pmax, bool reduction)
+  {
+    RdrCase c;
+    c.nblocks = 3;
+    c.chronological = true;
+    c.demands = R"({"uid": 1, "name": "d1", "bus": 1, "capacity": 50})";
+    c.generators = std::format(
+        R"({{"uid": 1, "name": "base", "bus": 1, "gcost": 10,
+             "capacity": 100}},
+           {{"uid": 2, "name": "peaker", "bus": 1, "gcost": 90,
+             "pmax": {}, "capacity": 100}})",
+        pmax);
+    c.commitments = R"({"uid": 1, "name": "uc", "generator": "peaker",
+        "relax": true, "initial_status": 0})";
+    c.reserve_zones =
+        R"({"uid": 1, "name": "ctf", "urreq": 100, "urcost": 1000})";
+    c.reserve_provisions = R"({"uid": 1, "name": "rp_cold",
+        "generator": "peaker", "reserve_zones": [1], "urmax": 100,
+        "ur_provision_factor": 1, "offline": true})";
+    auto json = c.str();
+    const std::string anchor = R"("model_options": {)";
+    json.insert(json.find(anchor) + anchor.size(),
+                std::format(R"("lp_reduction": {},)", reduction));
+    PlanningLP plp(parse_planning_json(json));
+    REQUIRE(plp.resolve().has_value());
+    auto& sys = plp.systems().front().front();
+    const auto& scenario = sys.scene().scenarios().front();
+    const auto& stage = sys.phase().stages().front();
+    const auto& prov = sys.elements<ReserveProvisionLP>().at(0);
+    const auto sol = sys.linear_interface().get_col_sol();
+    std::vector<double> out;
+    for (const auto& b : stage.blocks()) {
+      const auto col = prov.lookup_up_provision_col(scenario, stage, b.uid());
+      out.push_back(col ? sol[*col] : 0.0);
+    }
+    return out;
+  };
+  for (const bool reduction : {false, true}) {
+    CAPTURE(reduction);
+    const auto part = provisions("[[0, 30, 80]]", reduction);
+    REQUIRE(part.size() == 3);
+    CHECK(part[0] == doctest::Approx(0.0));
+    CHECK(part[1] == doctest::Approx(30.0));
+    CHECK(part[2] == doctest::Approx(80.0));
+    // Out of service the whole day: the full LP gave 100 MW.
+    for (const double r : provisions("0", reduction)) {
+      CHECK(r == doctest::Approx(0.0));
+    }
+  }
 }
 
 TEST_CASE("Review: a member repeated in one contingency accumulates")

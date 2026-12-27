@@ -509,7 +509,7 @@ TEST_CASE(
   // Unknown window → parse error.
   CHECK_THROWS_AS(  // NOLINT
       static_cast<void>(ConstraintParser::parse(
-          "w", "sum{b in week} generator('g1').generation <= 10")),
+          "w", "sum{b in quarter} generator('g1').generation <= 10")),
       ConstraintParseError);
 
   // dur index must match the bound index.

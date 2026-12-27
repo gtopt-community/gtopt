@@ -215,12 +215,17 @@ def stage_offtake(
     stage_hours: Sequence[float],
     n_week_stages: int,
     hourly: HourlyFn,
+    n_blocks: int = 0,
 ) -> list[str]:
     """Turn the weekly ``max_offtake`` / ``min_offtake`` into per-stage ones.
 
     Week: budget x stage hours / week hours.  Later stages: ``max_offtake``
     is a bound above what the units can burn (heat rate x peak pmax x
-    hours) and ``min_offtake`` is 0.  Returns the fuels changed.
+    hours) and ``min_offtake`` is 0.  A daily cap (``max_offtake_day``) is
+    a rate: it keeps its hours of the week and gets the same kind of bound
+    in the *n_blocks* blocks after it; the daily cap of a fuel group too,
+    with the weighted burn of its fuels.  Returns the fuels and groups
+    changed.
     """
     n_hours = int(round(sum(stage_hours[:n_week_stages])))
     burn: dict[str, float] = {}
@@ -248,4 +253,28 @@ def stage_offtake(
                 for h in stage_hours[n_week_stages:]
             ]
             changed.append(str(f["name"]))
+        if f.get("max_offtake_day") is not None:
+            # A daily cap of the PCP week: later blocks get a rate above
+            # what the units can burn [fuel unit/day].
+            later[("Fuel", str(f["name"]), "max_offtake_day")] = np.full(
+                n_blocks, 24.0 * 1.01 * rate + 1.0
+            )
+            changed.append(str(f["name"]))
+    both: dict[str, float] = {}
+    for f in system.get("fuel_array", []):
+        total = burn.get(str(f["name"]), 0.0) + burn.get(str(f["uid"]), 0.0)
+        both[str(f["name"])] = both[str(f["uid"])] = total
+    for group in system.get("fuel_group_array", []):
+        if group.get("max_offtake_day") is None:
+            continue
+        members = group.get("fuels") or []
+        weights = group.get("coefficients") or [1.0] * len(members)
+        rate = sum(
+            float(w) * both.get(str(m), 0.0)
+            for m, w in zip(members, weights, strict=True)
+        )
+        later[("FuelGroup", str(group["name"]), "max_offtake_day")] = np.full(
+            n_blocks, 24.0 * 1.01 * rate + 1.0
+        )
+        changed.append(str(group["name"]))
     return sorted(set(changed))

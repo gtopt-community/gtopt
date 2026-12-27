@@ -254,6 +254,7 @@ def test_master_cuts() -> None:
     free = vd.build_upstream(opt, fc.planning, [vd.HeadProfile("f", p, p)], cuts=cuts)
     up = next(d for d in free["system"]["demand_array"] if d["name"] == "f_up")
     assert up["lmax"] == vd.BIG
+    assert up["sink_price"] == 0.0 and "fcost" not in up
 
 
 def test_monolithic_merge() -> None:
@@ -549,6 +550,7 @@ def test_lagrangian_bound(tmp_path: Path) -> None:
     assert "decision_variable_array" not in pl["system"]
     up = next(d for d in pl["system"]["demand_array"] if d["name"].endswith("_up"))
     assert up["fcost"] == [[opt.price()] * 24] and up["lmax"] == [[1.0] * 24]
+    assert "sink_price" not in up
     fake.fill_room = True
     lb, _, _ = vr.lagrangian_bound(cases, opt, fake, heads, lam, label="l2")
     assert lb is None

@@ -25,8 +25,13 @@ from typing import Any
 import pytest
 
 from plexos2gtopt._native_reserve import NativeReserveOptions, apply_native_reserve
-from plexos2gtopt._provision_split import reserve_family, split_provisions_by_family
+from plexos2gtopt._provision_split import (
+    reserve_family,
+    share_battery_headroom,
+    split_provisions_by_family,
+)
 from plexos2gtopt.entities import (
+    BatterySpec,
     BundleSpec,
     DecisionVariableSpec,
     PlexosCase,
@@ -279,6 +284,46 @@ def test_ctf_equality_no_longer_caps_the_cpf_offer() -> None:
     assert "provision_G1__CPF" not in by_zone["CTF_UpMinProvision"]
     assert "provision_G1__CTF" in by_zone["CTF_UpMinProvision"]
     assert "provision_G1__CTF" not in by_zone["CPF5mUp"]
+
+
+def test_battery_provisions_share_one_headroom() -> None:
+    """Several zones of one battery: one headroom, unless gtopt's native
+    battery rows (``reserve_sustain_hours``) already sum the provisions."""
+
+    def bat(name: str, sustain: float | None = None) -> BatterySpec:
+        return BatterySpec(
+            object_id=1, name=name, bus_name="n1", reserve_sustain_hours=sustain
+        )
+
+    def prov(gen: str, zone: str, offline: bool | None = None) -> ReserveProvisionSpec:
+        return ReserveProvisionSpec(
+            generator_name=gen,
+            reserve_zones=(zone,),
+            name=f"provision_{gen}__{zone}",
+            offline=offline,
+        )
+
+    case = PlexosCase(
+        bundle=BundleSpec(bundle_date="2026-04-22"),
+        batteries=(bat("B"), bat("NATIVE", 0.5), bat("ONE")),
+        reserve_provisions=(
+            prov("B_gen", "CPF_RS"),
+            prov("B_gen", "CSF_RS"),
+            prov("B_gen", "CTF_RS", offline=True),
+            prov("NATIVE_gen", "CPF_RS"),
+            prov("NATIVE_gen", "CSF_RS"),
+            prov("ONE_gen", "CPF_RS"),
+            prov("G1", "CPF_RS"),
+            prov("G1", "CSF_RS"),
+        ),
+    )
+    out = share_battery_headroom(case)
+    assert {p.name for p in out.reserve_provisions if p.shared_headroom} == {
+        "provision_B_gen__CPF_RS",
+        "provision_B_gen__CSF_RS",
+    }
+    native = replace(case, batteries=(bat("NATIVE", 0.5), bat("ONE")))
+    assert share_battery_headroom(native) is native
 
 
 def test_user_constraint_references_are_redirected() -> None:

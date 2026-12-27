@@ -35,6 +35,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 #include <gtopt/capacity.hpp>
 #include <gtopt/fail_segment.hpp>
 #include <gtopt/lp_class_name.hpp>
@@ -120,6 +122,16 @@ struct ZipLoad
 };
 
 using OptZipLoad = std::optional<ZipLoad>;
+
+/// What a demand stands for.  Set by the expansions of `System`, never
+/// read from nor written to JSON.
+enum class DemandRole : std::uint8_t
+{
+  load,  ///< load to serve: `lmax − served` is unserved energy (default)
+  battery_charge,  ///< charging power of a battery
+                   ///< (`System::expand_batteries`): `lmax − served` is
+                   ///< idle charging capacity, never unserved energy
+};
 
 /**
  * @struct Demand
@@ -262,8 +274,10 @@ struct Demand
   /// The load stays within `[lmin, lmax]` (a flexible load, e.g. a
   /// managed EV fleet: lmax = available charging power).  Hard unless
   /// `ecost` is set: then a shortfall column priced
-  /// at `ecost` [$/MWh] relaxes it.  Set `fcost: 0` so unserved
-  /// `lmax` headroom carries no curtailment cost.
+  /// at `ecost` [$/MWh] relaxes it.  Set `sink_price: 0` for a
+  /// flexible load: idle `lmax` headroom costs nothing and is not
+  /// unserved energy.  `fcost: 0` gives the same LP, but the headroom is
+  /// written to `fail_sol`.
   OptName emin_period {};
 
   /// Optional geographic position, WGS84 decimal degrees (EPSG:4326).
@@ -276,6 +290,9 @@ struct Demand
   /// Unset → 0: the demand counts in the expected energy not supplied
   /// only.
   OptTRealFieldSched customers {};
+
+  /// Internal role of the demand (not a JSON field).
+  DemandRole role {DemandRole::load};
 
   /**
    * @brief Sets the demand attributes from a DemandAttrs object

@@ -330,17 +330,16 @@ def test_post_check_output_negative_dual_status(
         ],
         indicators={
             "negative_duals": warn,
-            "loss_thermal_cost_exposure": {
-                "status": "WARN",
-                "message": "loss thermal cost exposure: W",
-            },
+            "loss_thermal_cost_exposure": {"status": "WARN", "message": "x"},
+            "fictitious_losses": {"status": "WARN", "message": "losses: W"},
         },
         ok=True,
     )
     res = post_check_output(tmp_path, _plan(tmp_path, {}))
     assert fake_check_output["printed"] == [("WARNING", False)]
     assert res.summary["negative_duals"]["status"] == "WARN"
-    assert res.warnings == [warn["message"], "loss thermal cost exposure: W"]
+    assert res.warnings == [warn["message"], "losses: W"]
+    assert _checks.final_summary_lines([res])[1] == "losses: W"
 
 
 def test_post_check_output_negative_dual_ok_status_printed(
@@ -419,7 +418,7 @@ def test_post_check_output_real_negative_duals(
     res = post_check_output(tmp_path, plan)
     out = capsys.readouterr().out
     assert "negative duals: WARN" in out
-    assert "negative duals unattributed: 1" in out
+    assert "negative price cause: energy surplus system" in out
     neg = res.summary["negative_duals"]
     assert neg["status"] == "WARN"
     assert neg["attribution"]["classes"]["unattributed"]["cells"] == 1
@@ -427,7 +426,7 @@ def test_post_check_output_real_negative_duals(
     assert data["negative_duals"]["status"] == "WARN"
     lines = _checks.final_summary_lines([res])
     assert lines[0].startswith("negative duals: WARN")
-    assert any(line.startswith("  negative duals A (") for line in lines)
+    assert any(line.startswith("  negative price cause") for line in lines)
     assert lines[-1].startswith("summary: ")
 
 

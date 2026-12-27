@@ -481,9 +481,9 @@ def build_purchasers(
     """Resolve PLEXOS purchasers for the window and add them to the case.
 
     Flexible electrolysers (``Max Load`` > 0, no ``Fixed Load``) become
-    ``CarrierConverter`` (native H2 model) or ``Demand`` with a zero
-    curtailment cost (demand model; PLEXOS ``Bid Price`` is the value of
-    the load).  Fixed loads (``Fixed Load`` > 0) become a ``Demand`` with
+    ``CarrierConverter`` (native H2 model) or ``Demand`` (demand model;
+    PLEXOS ``Bid Price`` is the value of the load, a zero bid a sink).
+    Fixed loads (``Fixed Load`` > 0) become a ``Demand`` with
     ``lmax`` = fixed load, curtailed at VoLL like the sub-regional load.
     """
     res, day0, days = view.res, view.day0, view.days
@@ -580,9 +580,10 @@ def _emit_purchasers(view: CaseView, opts: ConstraintOptions) -> None:
                     "bus": p.bus,
                     "type": "electrolyser",
                     "lmax": round(p.max_load, 6),
-                    # PLEXOS Bid Price: the load is worth this much; a
-                    # zero bid makes it fully flexible (curtailment free)
-                    "fcost": p.bid_price,
+                    # PLEXOS Bid Price: the load is worth this much.  A
+                    # zero bid is optional consumption: a sink, so the idle
+                    # capacity is not reported as unserved load.
+                    ("fcost" if p.bid_price else "sink_price"): p.bid_price,
                 }
             )
     if converters:

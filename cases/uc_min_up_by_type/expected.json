@@ -1,0 +1,50 @@
+{
+  "hot_start": {
+    "description": "offline for 5 h: hot start, 20 h in service",
+    "objective": 1400.0,
+    "checks": [
+      {
+        "file": "Commitment/status_sol",
+        "uid": 1,
+        "stage": 1,
+        "sum": 20.0
+      },
+      {
+        "file": "Commitment/hot_start_sol",
+        "uid": 1,
+        "stage": 1,
+        "sum": 1.0
+      }
+    ]
+  },
+  "cold_start": {
+    "description": "offline for 60 h: cold start, 36 h in service",
+    "objective": 1720.0,
+    "checks": [
+      {
+        "file": "Commitment/status_sol",
+        "uid": 1,
+        "stage": 1,
+        "sum": 36.0
+      },
+      {
+        "file": "Commitment/cold_start_sol",
+        "uid": 1,
+        "stage": 1,
+        "sum": 1.0
+      }
+    ]
+  },
+  "online_cold": {
+    "description": "online for 10 h after a cold start: 26 h more",
+    "objective": 1520.0,
+    "checks": [
+      {
+        "file": "Commitment/status_sol",
+        "uid": 1,
+        "stage": 1,
+        "sum": 26.0
+      }
+    ]
+  }
+}

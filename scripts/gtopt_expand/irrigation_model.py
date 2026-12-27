@@ -602,6 +602,100 @@ ITEMS: dict[str, IrrigationItem] = {
             ),
         ),
         IrrigationItem(
+            "offtake_requirement",
+            agreement="available",
+            plp="priced",
+            choices=("available", "priced"),
+            summary=(
+                "Laja and Maule irrigation deliveries: available (hard, no "
+                "price: at least the smaller of the right and the water "
+                "available for it -- the stage's own inflow and seepage plus "
+                "what the agreement lets the irrigators take from the lake -- "
+                "set by an operation table; needs operation_tables = tables "
+                "and the balance_cost sign form, else priced) | priced (the "
+                "right as a target, its shortfall charged at the "
+                "plpmaulen.dat / plplajam.dat cost, as PLP)"
+            ),
+        ),
+        IrrigationItem(
+            "maule_lake_supply",
+            agreement="res105",
+            plp="res105",
+            choices=("res105", "convenio_1947"),
+            summary=(
+                "how far Laguna del Maule completes the river in the irrigation "
+                "season: res105 (up to the larger of the Res. 105 curve and "
+                "the 1947 monthly table; PLP leaves the irrigation release "
+                "open in the season and rewards the delivery up to the "
+                "Res. 105 curve, genpdmaule.f:526, 819-831) | convenio_1947 "
+                "(only up to the 1947 art. 2 table; a Res. 105 curve above it "
+                "gets the natural flow).  Out of the season the lake gives "
+                "nothing, as PLP.  The texts do not settle it"
+            ),
+        ),
+        IrrigationItem(
+            "maule_shortage_spread",
+            agreement="none",
+            plp="none",
+            choices=("season", "none"),
+            summary=(
+                "offtake_requirement = available, Laguna del Maule in its "
+                "reserve portion: season (the lake's part of the irrigation "
+                "is reduced from the start of the season so that the "
+                "remaining right lasts to its end, PLP friego_corr, "
+                "genpdmaule.f:612-640) | none (served in full until the right "
+                "ends; the CEN data keep that factor off).  The 1947 text "
+                "does not say how a shortage is shared between months"
+            ),
+        ),
+        IrrigationItem(
+            "maule_undelivered",
+            agreement="none",
+            plp="data",
+            choices=("none", "price", "reserve", "data"),
+            summary=(
+                "offtake_requirement = available: how the plan looks after "
+                "the Res. 105 irrigation of the coming dry months, on top of "
+                "the hard delivery of each stage: none (no agreement asks La "
+                "Invernada to keep water for it; 1 USD/hm3 not delivered, as "
+                "in reserve, only breaks ties) | price (each m3 not "
+                "delivered costs 140 000 USD/hm3, about the smallest price "
+                "that keeps water in a dry year; another one with "
+                "maule_undelivered_price_usd_hm3; a modelling price, not a "
+                "real cost) | reserve (hard: La Invernada only "
+                "releases for generation what is above the irrigation "
+                "expected to be missing until the end of the season less what "
+                "Laguna del Maule can give with its volume, and what it keeps "
+                "is delivered in the deficit stages) | data (the "
+                "plpmaulen.dat price, as PLP)"
+            ),
+        ),
+        IrrigationItem(
+            "maule_shortage_price",
+            agreement="once",
+            plp="twice",
+            choices=("once", "twice"),
+            summary=(
+                "offtake_requirement = priced under balance_cost: the Maule "
+                "shortage is charged on the Res. 105 delivery only, plus the "
+                "part of the 1947 deficit above the Res. 105 curve (once) | "
+                "on the Res. 105 delivery and again on the 1947 irrigation "
+                "account qdrah (twice, PLP CostoRiegoNSMaule, "
+                "genpdmaule.f:523-526)"
+            ),
+        ),
+        IrrigationItem(
+            "maule_canelon_cost",
+            agreement="none",
+            plp="plp",
+            choices=("none", "plp"),
+            summary=(
+                "price of the Canelon intake flow: none (no agreement asks "
+                "for it) | plp (CostoCanelon of plpmaulen.dat, "
+                "genpdmaule.f:186-202)"
+            ),
+        ),
+        IrrigationItem(
             "maule_offtake_slack",
             agreement="none",
             plp="plp",
@@ -713,7 +807,19 @@ NUMERIC_ITEMS: dict[str, str] = {
         "month; wins over laja_electric_cost (default: unset = 0 under "
         "none)"
     ),
+    "maule_reserve_coverage": (
+        "maule_undelivered = reserve: share of the hydrologies whose missing "
+        "irrigation the reserve covers, 0 to 1; 1 = the driest (default: 1)"
+    ),
+    "maule_undelivered_price_usd_hm3": (
+        "price of the undelivered Res. 105 irrigation [USD/hm3] instead of "
+        "the one of maule_undelivered; 0 also removes the 1 USD/hm3 that "
+        "breaks ties (default: unset)"
+    ),
 }
+
+#: The numeric items that move a zone of the Laguna del Maule.
+_ZONE_ITEMS = ("maule_extraordinary_hm3", "maule_ordinary_hm3", "maule_upper_min_hm3")
 
 #: 1947 Convenio art. 1: lower portion 170 hm3, intermediate 500 hm3 at
 #: the full 200 m3/s irrigation development (art. 2 reduces it by 4 hm3
@@ -768,7 +874,7 @@ def maule_zone_thresholds(
         ext = float(data_extraordinary)
         size = float(data_ordinary)
     upper = CURVE_2025_UPPER_MIN_HM3 if mode == "curve2025" else ext + size
-    overrides = {k: float(v) for k, v in variant.items() if k in NUMERIC_ITEMS}
+    overrides = {k: float(v) for k, v in variant.items() if k in _ZONE_ITEMS}
     if "maule_extraordinary_hm3" in overrides:
         ext = overrides["maule_extraordinary_hm3"]
         if mode != "curve2025":

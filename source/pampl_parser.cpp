@@ -29,6 +29,8 @@
 #include <gtopt/as_label.hpp>
 #include <gtopt/basic_types.hpp>
 #include <gtopt/constraint_parser.hpp>
+#include <gtopt/decision_variable.hpp>
+#include <gtopt/element_let.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/field_sched.hpp>
 #include <gtopt/logging.hpp>
@@ -1691,6 +1693,223 @@ void count_statement(std::size_t& count, const ParseContext& ctx)
   }
 }
 
+/// One name of a `var` statement: its attributes, up to the next name or
+/// the `;` (not consumed).  Without attributes the statement only names a
+/// slack (`std::nullopt`); with them it declares an LP column.
+[[nodiscard]] std::optional<DecisionVariable> parse_var_attributes(
+    Scanner& sc, const Declarations& decl, const std::string& name)
+{
+  DecisionVariable dv;
+  bool is_column = false;
+  std::optional<std::string> domain;
+  const auto duplicate = [&](std::string_view what)
+  {
+    return std::invalid_argument(
+        std::format("PAMPL: var '{}': duplicate {}", name, what));
+  };
+  while (true) {
+    const std::size_t before = sc.pos();
+    char c = sc.peek_char();
+    if (c == ',') {
+      // A comma separates attributes (`var x >= 0, <= 3, integer;`) as
+      // well as names (`var x binary, y binary;`).
+      (void)sc.consume(',');
+      c = sc.peek_char();
+      const auto at = sc.pos();
+      const auto word = sc.read_ident();
+      sc.rewind(at);
+      if (c != '<' && c != '>' && c != '"' && c != '\'' && word != "binary"
+          && word != "integer")
+      {
+        sc.rewind(before);
+        break;
+      }
+    }
+    if (c == '>' || c == '<') {
+      (void)sc.consume(c);
+      if (!sc.consume('=')) {
+        throw std::invalid_argument(
+            std::format("PAMPL: var '{}': expected '{}=' (a bound)", name, c));
+      }
+      auto& bound = c == '>' ? dv.lower_bound : dv.upper_bound;
+      if (bound.has_value()) {
+        throw duplicate(std::format("'{}=' bound", c));
+      }
+      bound = parse_checked_value(
+          sc,
+          decl,
+          std::format(
+              "{} bound of var '{}'", c == '>' ? "lower" : "upper", name));
+    } else if (c == '"' || c == '\'') {
+      if (dv.description.has_value()) {
+        throw duplicate("doc string");
+      }
+      dv.description = sc.read_string();
+    } else if (is_ident_start(c)) {
+      const auto word = sc.read_ident();
+      if (word == "binary" || word == "integer") {
+        if (domain.has_value()) {
+          throw duplicate("domain ('binary' / 'integer')");
+        }
+        domain = word;
+      } else if (word == "scope") {
+        if (dv.scope.has_value()) {
+          throw duplicate("'scope'");
+        }
+        auto value = sc.read_ident();
+        if (!enum_from_name<ConstraintScope>(value).has_value()) {
+          throw std::invalid_argument(
+              std::format("PAMPL: var '{}': invalid scope '{}' (expected "
+                          "block, stage, phase or global)",
+                          name,
+                          value));
+        }
+        dv.scope = std::move(value);
+      } else {
+        throw std::invalid_argument(
+            std::format("PAMPL: var '{}': expected `>= a`, `<= b`, 'binary', "
+                        "'integer', 'scope', \"doc\", ',' or ';', got '{}'",
+                        name,
+                        word));
+      }
+    } else {
+      break;
+    }
+    is_column = true;
+  }
+  if (!is_column) {
+    return std::nullopt;
+  }
+  if (domain.has_value()) {
+    dv.integer = true;
+  }
+  if (domain == "binary") {
+    dv.lower_bound = dv.lower_bound.value_or(0.0);
+    dv.upper_bound = dv.upper_bound.value_or(1.0);
+    if (*dv.lower_bound < 0.0 || *dv.upper_bound > 1.0) {
+      throw std::invalid_argument(std::format(
+          "PAMPL: var '{}': the bounds of a binary are within 0 and 1", name));
+    }
+  }
+  if (dv.lower_bound.value_or(0.0)
+      > dv.upper_bound.value_or(std::numeric_limits<double>::infinity()))
+  {
+    throw std::invalid_argument(std::format(
+        "PAMPL: var '{}': lower bound {} > upper bound {}{}",
+        name,
+        dv.lower_bound.value_or(0.0),
+        dv.upper_bound.value_or(0.0),
+        dv.lower_bound.has_value() ? ""
+                                   : " (without `>=` the lower bound is 0)"));
+  }
+  return dv;
+}
+
+/// `let class('id').field := value;`, after the `let` keyword.
+[[nodiscard]] ElementLet parse_let(Scanner& sc,
+                                   const Declarations& decl,
+                                   std::string element_class)
+{
+  ElementLet let {
+      .element_class = std::move(element_class),
+  };
+  const auto class_mark = sc.mark();
+  (void)sc.consume('(');
+  const char c = sc.peek_char();
+  if (c == '"' || c == '\'') {
+    let.id = sc.read_string();
+  } else {
+    let.id = std::format("uid:{}", read_stage_uid(sc, "let"));
+  }
+  if (!sc.consume(')') || !sc.consume('.')) {
+    throw std::invalid_argument(
+        "PAMPL: use `let class('name').field := value;`");
+  }
+  let.field = sc.read_ident();
+  const auto field_mark = sc.mark();
+  if (auto ok = check_element_let_field(let.element_class, let.field); !ok) {
+    sc.set_mark(let.field.empty() ? class_mark : field_mark);
+    throw std::invalid_argument(std::format("PAMPL: {}", ok.error()));
+  }
+  if (!sc.consume(':') || !sc.consume('=')) {
+    throw std::invalid_argument(
+        std::format("PAMPL: expected ':=' after `let {}('{}').{}`",
+                    let.element_class,
+                    let.id,
+                    let.field));
+  }
+  let.value = parse_checked_value(
+      sc,
+      decl,
+      std::format("let {}('{}').{}", let.element_class, let.id, let.field));
+  if (!sc.consume(';')) {
+    throw std::invalid_argument("PAMPL: expected ';' after `let`");
+  }
+  return let;
+}
+
+/// A constraint expression with the bare names of `var` columns replaced
+/// by their `decision_variable('...').value` reference.
+struct ColumnExpr
+{
+  std::string text {};
+  /// Position in the source expression of every character of `text`.
+  std::vector<std::size_t> source_pos {};
+};
+
+[[nodiscard]] ColumnExpr replace_column_names(
+    std::string_view expr,
+    const std::unordered_map<std::string, std::string>& columns)
+{
+  ColumnExpr out;
+  const auto copy = [&](std::size_t from, std::size_t to)
+  {
+    for (std::size_t k = from; k < to; ++k) {
+      out.text.push_back(expr[k]);
+      out.source_pos.push_back(k);
+    }
+  };
+  std::size_t i = 0;
+  while (i < expr.size()) {
+    const char c = expr[i];
+    std::size_t end = i + 1;
+    if (c == '#' || expr.substr(i).starts_with("//")) {
+      end = std::min(expr.find('\n', i), expr.size());
+    } else if (c == '"' || c == '\'') {
+      while (end < expr.size() && expr[end] != c) {
+        end += expr[end] == '\\' ? 2 : 1;
+      }
+      end = std::min(end + 1, expr.size());
+    } else if (is_ident_cont(c)) {
+      // A word or a number; `a.b` is an attribute or a module param.
+      while (end < expr.size()
+             && (is_ident_cont(expr[end])
+                 || (expr[end] == '.' && end + 1 < expr.size()
+                     && is_ident_start(expr[end + 1]))))
+      {
+        ++end;
+      }
+      const auto last = out.text.find_last_not_of(" \t\r\n");
+      const bool attribute = last != std::string::npos && out.text[last] == '.';
+      const auto next = expr.find_first_not_of(" \t\r\n", end);
+      const bool plain = next == std::string_view::npos
+          || (expr[next] != '(' && expr[next] != '[' && expr[next] != '{');
+      const auto it = columns.find(std::string {expr.substr(i, end - i)});
+      if (it != columns.end() && plain && !attribute) {
+        const auto ref =
+            std::format("decision_variable('{}').value", it->second);
+        out.text += ref;
+        out.source_pos.insert(out.source_pos.end(), ref.size(), i);
+        i = end;
+        continue;
+      }
+    }
+    copy(i, end);
+    i = end;
+  }
+  return out;
+}
+
 PamplParseResult do_parse(Scanner& sc,
                           const ParseContext& ctx,
                           Uid start_uid,
@@ -1704,6 +1923,8 @@ PamplParseResult do_parse(Scanner& sc,
   // PamplParseResult, which preserves declaration order for downstream
   // audit / dump consumers.
   std::unordered_set<std::string> declared_vars_set;
+  /// `var` columns: bare name -> DecisionVariable name.
+  std::unordered_map<std::string, std::string> columns;
   std::unordered_set<std::string> constraint_names;
   std::size_t statements = 0;
   const bool validate = ctx.limits.effective_enable();
@@ -1771,6 +1992,22 @@ PamplParseResult do_parse(Scanner& sc,
       sc.rewind(saved_pos);
     }
 
+    if (first_word == "let") {
+      // `let CLASS('id').field := value;`.  Not a reserved word: any
+      // other form falls through to the expression parser.
+      const auto let_line = sc.mark();
+      auto element_class = sc.read_ident();
+      if (!element_class.empty() && sc.peek_char() == '(') {
+        auto let = parse_let(sc, decl, std::move(element_class));
+        const auto line =
+            1 + std::ranges::count(sc.source().substr(0, let_line), '\n');
+        let.origin = std::format("{}:{}", origin, line);
+        result.lets.push_back(std::move(let));
+        continue;
+      }
+      sc.rewind(saved_pos);
+    }
+
     if (first_word == "param") {
       // Multi-dimensional param over numeric sets (OperatingMap data).
       if (parse_multidim_param(sc, ctx, decl)) {
@@ -1818,7 +2055,8 @@ PamplParseResult do_parse(Scanner& sc,
     }
 
     if (first_word == "var") {
-      // AMPL-style free-variable declaration:
+      // `var x binary;` (attributes) declares an LP column; without
+      // attributes the statement names a slack:
       //   var <ident> [, <ident>]* ;
       // The declared names are captured in ``result.declared_vars`` so a
       // downstream audit can enumerate them; by naming convention
@@ -1841,6 +2079,31 @@ PamplParseResult do_parse(Scanner& sc,
         }
         check_declared_name(ctx, ident, "var");
         saw_ident = true;
+        const auto name_mark = sc.mark();
+        if (auto dv = parse_var_attributes(sc, decl, ident)) {
+          count_statement(statements, ctx);
+          dv->name = decl.module.empty()
+              ? ident
+              : ampl_qualified_name(decl.module, ident);
+          if (decl.name_taken(ident) || declared_vars_set.contains(ident)
+              || !columns.try_emplace(ident, dv->name).second)
+          {
+            sc.set_mark(name_mark);
+            throw std::invalid_argument(
+                std::format("PAMPL: '{}' is already declared", ident));
+          }
+          result.decision_vars.push_back(std::move(*dv));
+          if (sc.peek_char() == ',') {
+            (void)sc.consume(',');
+            continue;
+          }
+          break;
+        }
+        if (columns.contains(ident)) {
+          sc.set_mark(name_mark);
+          throw std::invalid_argument(
+              std::format("PAMPL: '{}' is already declared", ident));
+        }
         if (declared_vars_set.insert(ident).second) {
           count_statement(statements, ctx);
           result.declared_vars.push_back(ident);
@@ -2075,6 +2338,20 @@ PamplParseResult do_parse(Scanner& sc,
     }
     expr = expr.substr(expr_start, expr_end - expr_start + 1);
     const std::size_t expr_offset = expr_pos + expr_start;
+    // Position in the file of column @p col of the (rewritten) expression.
+    std::vector<std::size_t> expr_source;
+    if (!columns.empty()) {
+      auto replaced = replace_column_names(expr, columns);
+      expr = std::move(replaced.text);
+      expr_source = std::move(replaced.source_pos);
+    }
+    const auto expr_file_pos = [&](std::size_t col)
+    {
+      if (col < expr_source.size()) {
+        return expr_offset + expr_source[col];
+      }
+      return expr_offset + (expr_source.empty() ? col : expr_source.back() + 1);
+    };
 
     if (!next_uid) {
       sc.set_mark(expr_offset);
@@ -2113,7 +2390,7 @@ PamplParseResult do_parse(Scanner& sc,
         }
         throw make_error(origin,
                          sc.source(),
-                         expr_offset + e.column(),
+                         expr_file_pos(e.column()),
                          std::format("constraint '{}': {}", name, msg));
       } catch (const std::invalid_argument& e) {
         throw make_error(origin,
@@ -2175,6 +2452,14 @@ PamplParseResult do_parse(Scanner& sc,
     }
 
     result.constraints.push_back(std::move(uc));
+  }
+
+  // A param or a set declared after a `var` column of the same name.
+  for (const auto& [column, qualified] : columns) {
+    if (decl.name_taken(column)) {
+      throw std::invalid_argument(std::format(
+          "PAMPL: '{}' names both a var and a param or set", column));
+    }
   }
 
   // Parse-time folds of options, then the module qualification: every

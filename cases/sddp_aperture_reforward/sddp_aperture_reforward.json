@@ -9,6 +9,7 @@
       "demand_fail_cost": 10000.0
     },
     "sddp_options": {
+      "cut_sharing_mode": "none",
       "max_iterations": 3,
       "aperture_infeasibility": "feasibility_cut_reforward",
       "aperture_fcut_reduced_iterations": 10

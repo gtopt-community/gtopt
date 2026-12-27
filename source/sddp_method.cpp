@@ -272,6 +272,78 @@ auto nonanticipative_cut_load_error(const SimulationLP& sim,
       "state columns of the merged scene");
 }
 
+auto multi_scenario_cut_load_error(const SimulationLP& sim,
+                                   std::string_view what)
+    -> std::optional<Error>
+{
+  const auto scene = find_per_scenario_state_scene(sim);
+  if (!scene.has_value()) {
+    return std::nullopt;
+  }
+  return Error {
+      .code = ErrorCode::InvalidInput,
+      .message = std::format(
+          "{}: scene {} holds {} scenarios, each with its own state columns, "
+          "but a cut file identifies each state coefficient by (class, "
+          "variable, uid) without its scenario; the cuts would bound the "
+          "first scenario only (not supported; use one scene per scenario)",
+          what,
+          sim.uid_of(*scene),
+          sim.scenes()[*scene].scenarios().size()),
+  };
+}
+
+auto multi_scenario_hot_start_error(const SimulationLP& sim,
+                                    const SDDPOptions& opts)
+    -> std::optional<Error>
+{
+  if (opts.recovery_mode < RecoveryMode::cuts || opts.cuts_input_file.empty()) {
+    return std::nullopt;
+  }
+  return multi_scenario_cut_load_error(
+      sim,
+      std::format("SDDP hot start from cuts_input_file '{}'",
+                  opts.cuts_input_file));
+}
+
+auto validate_multi_scenario_sddp(const SimulationLP& sim,
+                                  const SDDPOptions& opts)
+    -> std::optional<Error>
+{
+  const bool several = std::ranges::any_of(
+      sim.scenes(),
+      [](const SceneLP& scene) { return scene.scenarios().size() > 1; });
+  if (!several || sim.scene_merge().has_value() || sim.phase_count() <= 1
+      || !opts.apertures_requested())
+  {
+    return std::nullopt;
+  }
+  Array<Aperture> owned;
+  const auto effective = resolve_effective_apertures(
+      sim.apertures(), sim.scenarios(), opts.apertures, owned, "SDDP");
+  if (!effective.has_value() || effective->empty()) {
+    return std::nullopt;
+  }
+  constexpr std::string_view why =
+      "a scene of this run holds several scenarios, but the backward "
+      "aperture pass redraws the first scenario of a scene only, so its cuts "
+      "and the lower bound are not those of the expected cost.  Use one scene "
+      "per scenario, or switch the apertures off "
+      "(sddp_options.num_apertures = 0)";
+  if (!opts.boundary_cuts_file.empty()
+      && opts.boundary_cuts_mode != BoundaryCutsMode::noload)
+  {
+    return Error {
+        .code = ErrorCode::InvalidInput,
+        .message = std::format("SDDP apertures with boundary cuts ('{}'): {}",
+                               opts.boundary_cuts_file,
+                               why),
+    };
+  }
+  SPDLOG_WARN("SDDP apertures: {}", why);
+  return std::nullopt;
+}
+
 auto validate_nonanticipative_sddp(const SimulationLP& sim,
                                    const SDDPOptions& opts)
     -> std::optional<Error>
@@ -327,8 +399,8 @@ auto validate_nonanticipative_sddp(const SimulationLP& sim,
     return nonanticipative_error(
         *merge,
         std::format("boundary cuts ('{}')", opts.boundary_cuts_file),
-        "the cut alpha of a scene LP is tied to its first scenario's state, "
-        "so the future cost of the other merged scenarios would be lost");
+        "boundary cuts are assigned by scene, and the merged run has a "
+        "single scene");
   }
 
   if (opts.recovery_mode >= RecoveryMode::cuts) {
@@ -396,6 +468,18 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
   if (m_initialized_) {
     SPDLOG_DEBUG("SDDP: already initialized, skipping re-initialization");
     return {};
+  }
+
+  // An LP built for `method = monolithic` has its inflows and profiles
+  // folded into constants: the apertures could not change them and every
+  // cut would be invalid.
+  if (planning_lp().options().lp_reduction_of_scenario_data()) {
+    return std::unexpected(Error {
+        .code = ErrorCode::InvalidInput,
+        .message = "SDDP cannot solve an LP built with options.method = "
+                   "monolithic and lp_reduction (its inflows are constants): "
+                   "set method = sddp, or lp_reduction = false",
+    });
   }
 
   // `ensure_initialized()` (cascade cut inheritance) reaches here without
@@ -1059,6 +1143,21 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
     }
     bc_path = std::filesystem::absolute(*prepared).lexically_normal();
     m_options_.boundary_cuts_file = bc_path.string();
+  }
+
+  // Scenes with several scenarios: after the FutureCost element was merged
+  // into the options, so the check sees the boundary cuts.
+  if (auto err =
+          validate_multi_scenario_sddp(planning_lp().simulation(), m_options_))
+  {
+    return std::unexpected(std::move(*err));
+  }
+
+  // A cut file the user named is never dropped silently.
+  if (auto err = multi_scenario_hot_start_error(planning_lp().simulation(),
+                                                m_options_))
+  {
+    return std::unexpected(std::move(*err));
   }
 
   // ── phi_expectation pre-scan (PLP-literal terminal FCF) ────────────────
@@ -1740,7 +1839,18 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
           : std::filesystem::path(m_options_.hot_start_cut_directory);
       if (!cut_dir.empty() && std::filesystem::exists(cut_dir)) {
         auto result = load_scene_cuts_from_directory(cut_dir.string());
-        if (result.has_value() && result->count > 0) {
+        if (!result.has_value()) {
+          // Refused as a whole: the user asked for this hot start
+          // (cut_recovery_mode is `none` by default), so do not run cold.
+          return std::unexpected(Error {
+              .code = result.error().code,
+              .message =
+                  std::format("SDDP hot start (cut_recovery_mode = {}): {}",
+                              enum_name(m_options_.cut_recovery_mode),
+                              result.error().message),
+          });
+        }
+        if (result->count > 0) {
           // Start strictly past the highest loaded iteration; otherwise
           // the first new save_cuts_for_iteration would collide with a
           // loaded cut at the same index in m_cut_store_.
@@ -1753,11 +1863,8 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
                        cut_dir.string(),
                        result->max_iteration);
         } else {
-          cold_reason = result.has_value()
-              ? std::format("no cut found in directory '{}'", cut_dir.string())
-              : std::format("could not load cuts from '{}': {}",
-                            cut_dir.string(),
-                            result.error().message);
+          cold_reason =
+              std::format("no cut found in directory '{}'", cut_dir.string());
         }
       } else {
         cold_reason = std::format(
@@ -1773,6 +1880,20 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
         "--recover to load it)",
         m_options_.cuts_input_file,
         enum_name(m_options_.recovery_mode));
+  }
+
+  // The cut files are written by default, so a scene with several scenarios
+  // does not fail the run: say it once and write none (after the hot start,
+  // which reads from the same directory).
+  if (!m_options_.cuts_output_file.empty()) {
+    if (const auto err = multi_scenario_cut_save_error(
+            planning_lp().simulation(), m_options_.cuts_output_file))
+    {
+      SPDLOG_WARN(
+          "{}.  Any cut file already in that directory is from another run",
+          err->message);
+      m_options_.cuts_output_file.clear();
+    }
   }
 
   // ── Apply caller-supplied offset hint (e.g. cascade level base) ───────
@@ -1945,41 +2066,19 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
         // values / convergence stay byte-identical — only the reported
         // objective now carries c̄.
         const auto master_phase = first_phase_index();
-        // Restitution factor = Σ (terminal α column weights) — the actual
-        // objective drop caused by shifting every terminal cut by c̄:
-        //   * single-α / multicut (non-phi): Σ = 1.0 → fold back c̄.
-        //   * phi_expectation: NVarPhi φ_j columns priced `p_s/NVarPhi`,
-        //     so Σ = p_s → fold back `p_s·c̄`.  Folding the full c̄ here
-        //     would overshoot by (1−p_s)·c̄ per scene (large: 17/18·c̄ at
-        //     18 uniform scenes) and desync the LB/UB from the true
-        //     `p_s·Φ̂`.  See terminal_fcf_math.md §Q4 and the mean-shift
-        //     comment in `load_boundary_cuts_csv`.
-        const bool phi_terminal =
-            m_options_.boundary_cuts_mode == BoundaryCutsMode::phi_expectation
-            && m_boundary_phi_count_ > 0;
-        const auto scene_masses = phi_terminal
-            ? scene_probability_masses(planning_lp().simulation())
-            : std::vector<double> {};
-        double mass_total = 0.0;
-        for (const double m : scene_masses) {
-          mass_total += m;
-        }
+        // The amount is what the shift really took off the objective: c̄
+        // times the prices of the shifted α columns, returned by the
+        // loader (`terminal_shift_weight`): c̄ for a single α, `p_s·c̄` for
+        // phi_expectation, `p_s·M·c̄` for multicut with cuts of M source
+        // scenes.  Folding the raw c̄ would desync the reported bounds from
+        // the true cost.
+        const auto& restitutions = result->alpha_restitution_per_scene;
         for (const auto scene_index : iota_range<SceneIndex>(0, num_scenes)) {
-          const double c_bar = scene_alpha_offset(scene_index);
-          if (c_bar == 0.0) {
+          const double restitution = to_size(scene_index) < restitutions.size()
+              ? restitutions[scene_index]
+              : 0.0;
+          if (restitution == 0.0) {
             continue;
-          }
-          double restitution = c_bar;
-          if (phi_terminal && mass_total > 0.0) {
-            const auto si = to_size(scene_index);
-            const double own =
-                si < scene_masses.size() ? scene_masses[si] : 0.0;
-            // p_s = own / mass_total.  A zero-probability scene (own == 0)
-            // carries no terminal α weight, so the mean-shift never moved its
-            // objective and its restitution is exactly 0 — which own/mass_total
-            // yields directly.  The outer `mass_total > 0.0` guard keeps the
-            // division safe.
-            restitution = (own / mass_total) * c_bar;
           }
           planning_lp()
               .system(scene_index, master_phase)

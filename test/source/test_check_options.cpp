@@ -135,6 +135,46 @@ TEST_CASE("gtopt --check-options resolves and echoes the options")  // NOLINT
     CHECK(r.stdout_text.empty());
   }
 
+  SUBCASE("the input tables are checked (exit 2), as a run does")
+  {
+    // The table is found next to the planning file, from any directory.
+    std::string text {check_options_case_json};
+    const auto put =
+        [&text](const std::string& before, const std::string& after)
+    {
+      const auto pos = text.find(before);
+      REQUIRE(pos != std::string::npos);
+      text.replace(pos, before.size(), after);
+    };
+    put(R"("output_format": "csv",)",
+        R"("output_format": "csv", "input_format": "csv",)"
+        R"( "input_directory": "input",)");
+    put(R"("gcost": 10.0,)", R"("gcost": 10.0, "pmin": "pmin",)");
+    const auto tables = dir / "input" / "Generator";
+    std::filesystem::create_directories(tables);
+    std::ofstream(json, std::ios::trunc) << text;
+    const auto check = [&](const char* pmin)
+    {
+      std::ofstream(tables / "pmin.csv", std::ios::trunc)
+          << "stage,block,uid,value\n1,1,1," << pmin << '\n';
+      return run_check({
+          json.string(),
+          "--check-options",
+          "--quiet",
+          "--output-directory",
+          out_dir.string(),
+      });
+    };
+    const auto bad = check("250");  // above the capacity of 200 MW
+    CHECK(bad.code == 2);
+    CHECK(bad.stdout_text.empty());
+    const auto good = check("150");
+    CHECK(good.code == 0);
+    // The options are printed as given, not as resolved for the check.
+    CHECK(good.stdout_text.contains(R"("input_directory":"input")"));
+    CHECK_FALSE(std::filesystem::exists(out_dir / "gtopt_state.json"));
+  }
+
   SUBCASE("an invalid planning is a non-zero exit, nothing on stdout")
   {
     const auto r = run_check({

@@ -28,14 +28,18 @@ LPMethod / Advance / Presolve pin; see
 ``plp2gtopt.install_solver_param_files``), so gtopt's per-pass defaults
 decide the method and presolve of every SDDP solve.
 
-``cut_sharing_mode`` is intentionally NOT set here: the two callers target
-different dicts — the CLI threads it through the top-level ``opts`` dict,
-the writer sets it directly on ``sddp_options`` — so each owns that one line.
+``cut_sharing_mode`` is not part of this block: :func:`settle_cut_sharing`
+chooses it at the end of the conversion, when the apertures are known.
 """
 
 from __future__ import annotations
 
+import logging
 from typing import Any
+
+from gtopt_shared.scene_exchange import ExchangeGroups
+
+_logger = logging.getLogger(__name__)
 
 # Planning methods that receive the iterative fast-path defaults.
 # ``monolithic`` is excluded (no aperture / SDDP machinery).
@@ -157,3 +161,33 @@ def apply_iterative_fast_path(
         sddp_opts["forward_solver_options"] = fwd
     if bwd:
         sddp_opts["backward_solver_options"] = bwd
+
+
+def settle_cut_sharing(
+    planning: dict[str, Any], groups: ExchangeGroups, *, plp_legacy: bool = False
+) -> None:
+    """Write the default ``cut_sharing_mode``; an explicit one is kept.
+
+    ``none``: every scene keeps its own cuts.  With backward apertures each
+    cut already averages the hydrologies, so a scene does not know its own
+    future and nothing has to be shared.  The comparison with PLP
+    (``--legacy-profile cen``) uses ``multicut``: one future-cost variable
+    per scene, priced at its probability.
+
+    Without apertures (*groups* says so) a scene sees only its own
+    hydrology: the result is then a lower bound, and a warning tells it.
+    """
+    sddp_opts = planning["options"].setdefault("sddp_options", {})
+    if sddp_opts.get("cut_sharing_mode") is not None:
+        return
+    if plp_legacy:
+        sddp_opts["cut_sharing_mode"] = "multicut"
+        return
+    sddp_opts["cut_sharing_mode"] = "none"
+    blind = [r for r in groups.reasons if "no backward aperture" in r]
+    if blind:
+        _logger.warning(
+            "cut_sharing_mode = none without backward apertures: every scene "
+            "knows its own future, so the expected cost is a lower bound (%s)",
+            "; ".join(blind),
+        )

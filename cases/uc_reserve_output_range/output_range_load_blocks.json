@@ -1,0 +1,115 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": true,
+      "demand_fail_cost": 10000,
+      "scale_objective": 1
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 1
+      },
+      {
+        "uid": 2,
+        "duration": 1
+      },
+      {
+        "uid": 3,
+        "duration": 1
+      },
+      {
+        "uid": 4,
+        "duration": 1
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 4
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1
+      }
+    ]
+  },
+  "system": {
+    "name": "output_range_load_blocks",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "b1"
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "d1",
+        "bus": "b1",
+        "lmax": [
+          [
+            25,
+            50,
+            80,
+            100
+          ]
+        ]
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "g1",
+        "bus": "b1",
+        "gcost": 1,
+        "capacity": 100
+      },
+      {
+        "uid": 2,
+        "name": "g2",
+        "bus": "b1",
+        "gcost": 10,
+        "capacity": 1000
+      }
+    ],
+    "commitment_array": [
+      {
+        "uid": 1,
+        "name": "g1_uc",
+        "generator": "g1",
+        "pmin": 10
+      }
+    ],
+    "reserve_zone_array": [
+      {
+        "uid": 1,
+        "name": "agc",
+        "urreq": 10,
+        "urcost": 100
+      }
+    ],
+    "reserve_provision_array": [
+      {
+        "uid": 1,
+        "name": "g1_agc",
+        "generator": "g1",
+        "reserve_zones": [
+          "agc"
+        ],
+        "urmax": 10,
+        "urcost": 1,
+        "output_min": 35,
+        "output_max": 60
+      }
+    ]
+  }
+}

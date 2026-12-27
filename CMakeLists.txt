@@ -15,7 +15,7 @@ project(
 # carries `VERSION X.Y.0` plus the suffix "-dev" (scripts/pyproject.toml:
 # "X.Y.0.dev0").  A release has an empty suffix; release.yml checks it.
 # See docs/releasing.md.
-set(GTOPT_VERSION_SUFFIX "-dev")
+set(GTOPT_VERSION_SUFFIX "")
 
 # ---- Ninja job pools (limit parallelism to avoid OOM) ----
 # cmake -j still controls the *default* pool; these pools cap the maximums.

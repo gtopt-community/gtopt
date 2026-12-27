@@ -61,6 +61,8 @@
 #include <gtopt/firewood_supply_lp.hpp>
 #include <gtopt/flow_lp.hpp>
 #include <gtopt/flow_right_lp.hpp>
+#include <gtopt/flowgate_lp.hpp>
+#include <gtopt/fuel_group_lp.hpp>
 #include <gtopt/fuel_lp.hpp>
 #include <gtopt/fuel_oil_demand_lp.hpp>
 #include <gtopt/fuel_oil_generator_link_lp.hpp>
@@ -339,6 +341,8 @@ static_assert(AddToLP<DecisionVariableLP>);
 static_assert(HasAddCellCols<DecisionVariableLP>);
 static_assert(!HasAddToPlanning<DecisionVariableLP>);
 static_assert(AddToLP<PlantLP>);
+static_assert(AddToLP<FlowgateLP>);
+static_assert(AddToLP<FuelGroupLP>);
 static_assert(AddToLP<ReserveMarketLP>);
 static_assert(AddToLP<UserConstraintLP>);
 
@@ -628,6 +632,8 @@ public:
                                    Collection<DecisionVariableLP>,
                                    Collection<OperatingMapLP>,
                                    Collection<PlantLP>,
+                                   Collection<FlowgateLP>,
+                                   Collection<FuelGroupLP>,
                                    Collection<ReserveMarketLP>,
                                    Collection<UserConstraintLP>,
                                    Collection<UserModelLP>,
@@ -1153,6 +1159,10 @@ public:
   }
 
 private:
+  /// `resolve` without the check of the duals it ends with.
+  [[nodiscard]] std::expected<int, Error> resolve_model(
+      const SolverOptions& solver_options);
+
   std::reference_wrapper<const System> m_system_;
   SystemContext m_system_context_;
   collections_t m_collections_;

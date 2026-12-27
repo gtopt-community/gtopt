@@ -2,7 +2,7 @@
 /**
  * @file      test_ampl_variable_attributes_storage.cpp
  * @brief     register_ampl_variable_attributes reads a table with static
- * storage 
+ * storage
  * @date      2026-12-07
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
@@ -60,8 +60,11 @@ TEST_CASE(  // NOLINT
   // row for the gas_node attachment, bfb873797; 161 with the rerouted
   // cargo share `lng_terminal.diversion`; 164 with the reliability
   // indices `reliability_zone.eens/saidi/saifi`; the gas-side
-  // `lng_terminal.flare` replaced the liquid `drain`)
-  CHECK(all.size() == 164);
+  // `lng_terminal.flare` replaced the liquid `drain`; 168 with
+  // `flowgate.flow/slack_pos/slack_neg` and `fuel_group.offtake`)
+  CHECK(all.size() == 168);
+  CHECK(sim.is_ampl_variable_attribute("flowgate", "flow"));
+  CHECK(sim.is_ampl_variable_attribute("fuel_group", "offtake"));
   CHECK(sim.is_ampl_variable_attribute("lng_terminal", "diversion"));
   CHECK(sim.is_ampl_variable_attribute("reliability_zone", "saidi"));
   CHECK(std::ranges::none_of(

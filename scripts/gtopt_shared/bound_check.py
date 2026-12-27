@@ -210,10 +210,13 @@ class BlockResolver:
             return None
         if "uid" not in df.columns or "value" not in df.columns:
             return None
-        if "scenario" in df.columns:
-            return None
         has_stage = "stage" in df.columns
         has_block = "block" in df.columns
+        # The LP reader ignores a scenario column, and refuses two rows for
+        # the same (uid, stage, block): a table with several scenarios.
+        keys = ["uid", *(k for k in ("stage", "block") if k in df.columns)]
+        if df.duplicated(subset=keys).any():
+            return None
         cells: dict[int, dict[tuple[int, int], float]] = {}
         stages = df["stage"].tolist() if has_stage else [0] * len(df)
         blocks = df["block"].tolist() if has_block else [0] * len(df)
@@ -860,7 +863,13 @@ class _Checker:
     def reserve_provisions(self) -> None:
         for rp in self.system.get("reserve_provision_array", []) or []:
             self._min_max_pairs(
-                "ReserveProvision", rp, (("urmin", "urmax"), ("drmin", "drmax"))
+                "ReserveProvision",
+                rp,
+                (
+                    ("urmin", "urmax"),
+                    ("drmin", "drmax"),
+                    ("output_min", "output_max"),
+                ),
             )
 
 

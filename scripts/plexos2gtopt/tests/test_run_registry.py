@@ -10,6 +10,9 @@ break the latest-pointer resolver in plp2gtopt.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -106,13 +109,33 @@ def test_record_uses_absolute_paths(
     assert Path(row["input_path"]).is_absolute()
 
 
+@pytest.mark.parametrize(
+    ("module", "name"),
+    [
+        ("plexos2gtopt.plexos2gtopt", "PLEXOS_RUN_REGISTRY"),
+        ("plp2gtopt._plexos_overlay", "_PLEXOS_RUN_REGISTRY"),
+    ],
+)
+def test_registry_follows_xdg_cache_home(
+    tmp_path: Path, module: str, name: str
+) -> None:
+    """The writer and the reader look in the same $XDG_CACHE_HOME."""
+    out = subprocess.run(
+        [sys.executable, "-c", f"import {module} as m; print(m.{name})"],
+        env={**os.environ, "XDG_CACHE_HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert Path(out) == tmp_path / "gtopt" / "plexos2gtopt" / "runs.jsonl"
+
+
 def test_default_registry_location() -> None:
     """The module-level constant points where plp2gtopt expects it."""
     # Below the home directory of the import: another test of the same worker
     # may have imported the module under its own $HOME.
     assert PLEXOS_RUN_REGISTRY.is_absolute()
-    assert PLEXOS_RUN_REGISTRY.parts[-4:] == (
-        ".cache",
+    assert PLEXOS_RUN_REGISTRY.parts[-3:] == (
         "gtopt",
         "plexos2gtopt",
         "runs.jsonl",

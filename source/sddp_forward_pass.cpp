@@ -820,7 +820,16 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
                  uid_of(scene_index),
                  uid_of(phase_index));
     const double fwd_solve_t0 = li.solver_stats().total_solve_time_s;
-    const auto result = li.resolve(fwd_opts);
+    auto result = li.resolve(fwd_opts);
+    // The state capture and the cuts read the reduced costs, the output of
+    // the simulation pass the row duals too: a solution with unusable ones
+    // is a failed solve.
+    if (result.has_value()
+        && !(in_simulation ? li.has_finite_duals()
+                           : li.has_finite_reduced_costs()))
+    {
+      result = std::unexpected(li.refused_solution_error());
+    }
     if (!in_simulation && result.has_value() && li.get_status() == 0) {
       forward_warm_guard_after_solve(
           state,

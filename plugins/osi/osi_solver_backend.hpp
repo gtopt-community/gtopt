@@ -180,6 +180,9 @@ public:
   // ---- status ----
   [[nodiscard]] bool is_proven_optimal() const override;
   [[nodiscard]] bool has_mip_incumbent() const override;
+  /// Best bound proven by the last solve (see `SolverBackend::best_bound`).
+  [[nodiscard]] std::optional<SolverBound> best_bound() const override;
+  [[nodiscard]] std::optional<bool> accepted_relaxed_tolerance() const override;
   [[nodiscard]] bool is_abandoned() const override;
   [[nodiscard]] bool is_proven_primal_infeasible() const override;
   [[nodiscard]] bool is_proven_dual_infeasible() const override;
@@ -220,6 +223,9 @@ private:
                                 const std::vector<double>& ub0);
   /// A CBC branch-and-bound already ran on this model (see `resolve()`).
   bool m_cbc_bnb_done_ {false};
+  /// The last solve was a CBC branch and bound (its tree bound is valid),
+  /// not an LP: `best_bound()`.
+  bool m_last_solve_was_bnb_ {false};
   /// CLP / CBC interrupt event handlers installed (signal manager).
   bool m_interrupt_handlers_ {false};
   /// Install / remove the interrupt event handlers before a solve.

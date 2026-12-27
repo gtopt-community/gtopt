@@ -21,8 +21,9 @@ from gtopt_check_output import _checks
 from gtopt_check_output._battery_simultaneity import compute_battery_simultaneity
 from gtopt_check_output._loss_exposure import compute_loss_thermal_cost_exposure
 from gtopt_check_output import _negative_dual_attribution as na
-from gtopt_check_output import _sealed
+from gtopt_check_output import _sealed, _store
 from gtopt_check_output import main as co_main
+from gtopt_check_output._price_tol import PriceTol
 from gtopt_check_output.tests import sealed_helpers as sh
 from gtopt_check_output.tests.test_main import _make_case
 from gtopt_check_output.tests.test_negative_dual_e2e import _case, _gtopt_binary
@@ -92,12 +93,13 @@ def _multi_partition_run(results: Path, n_scenes: int = 9) -> Path:
     """The loop run in *n_scenes* (scene, phase) partitions, negative b2
     in most of them, a must-run g2 in some (classes A and B both used)."""
     nblk = len(_DURATIONS)
-    t = {"scenario": [1] * nblk, "stage": [1] * nblk, "block": list(range(1, 9))[:nblk]}
+    t = {"stage": [1] * nblk, "block": list(range(1, 9))[:nblk]}
 
     def write(stem: str, scene: int, data: dict) -> None:
         part = results / f"{stem}.parquet" / f"scene={scene}" / "phase=0"
         part.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame({**t, **data}).to_parquet(part / "part.parquet", index=False)
+        times = {"scenario": [scene + 1] * nblk, **t}
+        pd.DataFrame({**times, **data}).to_parquet(part / "part.parquet", index=False)
 
     for s in range(n_scenes):
         neg = [-80.0 - s - 0.1 * b if (s + b) % 3 else 10.0 for b in range(nblk)]
@@ -167,7 +169,12 @@ def _multi_partition_run(results: Path, n_scenes: int = 9) -> Path:
     return results
 
 
-def test_multi_partition_attribution_process_pool(tmp_path: Path, capsys) -> None:
+@pytest.mark.parametrize("max_cells", [_store.MAX_CELLS, 0])
+def test_multi_partition_attribution_process_pool(
+    tmp_path: Path, capsys, monkeypatch, max_cells: int
+) -> None:
+    # 0: partition by partition (pool), else the whole set in memory.
+    monkeypatch.setattr(_store, "MAX_CELLS", max_cells)
     res = _multi_partition_run(tmp_path / "res")
     _, _, summary = _assert_same(tmp_path, ["-r", str(res)], capsys)
     data = json.loads(summary)
@@ -333,7 +340,7 @@ def test_fold_chunk_skips_absent_and_positive_partitions(tmp_path: Path) -> None
     dual = na.open_dataset(res, "Bus/balance_dual")
     keys = list(na._group_fragments(dual))  # noqa: SLF001
     state = na._fold_chunk(  # noqa: SLF001
-        [*keys, "absent"], res, net, {1: 0.1}, (1e-6, 1e-3)
+        [*keys, "absent"], res, net, {1: 0.1}, (PriceTol({}), 1e-3)
     )
     assert not state.streams
     assert sum(c.cells for c in state.classes.values()) > 0
@@ -349,7 +356,7 @@ def test_partition_workers_skip_unmatched_keys(tmp_path: Path) -> None:
 
     res = _multi_partition_run(tmp_path / "res", n_scenes=2)
     plan = json.loads((res / "planning.json").read_text(encoding="utf-8"))
-    tols = (1e-6, 1e-3, 0.05)
+    tols = (PriceTol({}), 1e-3, 0.05)
     specs = le.resolve_line_specs(plan)
     key0 = next(iter(le._group_fragments(le.open_dataset(res, "Line/flow_sol"))))  # noqa: SLF001
     aggs = le._exposure_aggs(  # noqa: SLF001
@@ -358,6 +365,6 @@ def test_partition_workers_skip_unmatched_keys(tmp_path: Path) -> None:
     assert aggs[1] is None and aggs[0] is not None
     bspecs = bs.resolve_battery_specs(plan)
     baggs = bs._simultaneity_aggs(  # noqa: SLF001
-        ["nope"], res, None, bspecs, {1: 1.0}, (1e-4, 1e-6)
+        ["nope"], res, None, bspecs, {1: 1.0}, (1e-4, PriceTol({}))
     )
     assert baggs == [None]

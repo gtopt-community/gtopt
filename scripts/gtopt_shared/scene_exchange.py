@@ -21,7 +21,8 @@ read):
   with apertures, so scenes of different hydrologies stay exchangeable
   unless some phase ``t >= 1``
 
-  - has no effective backward aperture (``sddp_options.apertures = []``,
+  - has no effective backward aperture (no ``aperture_array`` and no
+    explicit ``sddp_options.apertures``, ``sddp_options.apertures = []``,
     ``num_apertures = 0``, an empty or zero-weight ``Phase.apertures``), or
   - is a dependent-hydrology (deshielo / PLP ``FDesh``) phase where a
     flow not marked ``independent_hydrology`` keeps the scene's own
@@ -29,6 +30,9 @@ read):
     unless ``dependent_hydrology_mode = off``): only the legacy
     ``--legacy-profile cen`` conversion writes these, and it is an
     incorrect stochastic model;
+
+* inline values by scenario in any other element (a limit or an agreement
+  rule by hydrology) are never overwritten by an aperture;
 
 * per-scene terminal boundary cuts (``FutureCost`` with ``cuts_file``,
   ``mode = separated``, ``sharing = per_scene``) differ between scenes of
@@ -114,7 +118,8 @@ def _phase_has_apertures(
     if num is not None and int(num) == 0:
         return False
     if not aperture_array:
-        return True  # synthetic apertures, one per scenario
+        # gtopt builds one per scenario only for an explicit list.
+        return requested is not None
     active = {
         int(a["uid"])
         for a in aperture_array
@@ -161,6 +166,35 @@ def _scene_signature(
         )
         for s, p in zip(members, probs)
     )
+
+
+#: Arrays whose series a backward aperture overwrites.
+_APERTURE_ARRAYS = ("flow_array", "generator_profile_array")
+
+
+def _scenario_dependent_fields(system: Mapping[str, Any]) -> list[str]:
+    """``element.field`` of the inline ``[scenario][stage][block]`` values
+    that differ between scenarios and that no aperture overwrites (a limit
+    or an agreement rule by hydrology)."""
+    out: list[str] = []
+    for array, elements in system.items():
+        if array in _APERTURE_ARRAYS or not isinstance(elements, list):
+            continue
+        for element in elements:
+            if not isinstance(element, Mapping) or not _active(element):
+                continue
+            for name, value in element.items():
+                if (
+                    isinstance(value, list)
+                    and len(value) > 1
+                    and all(
+                        isinstance(v, list) and v and isinstance(v[0], list)
+                        for v in value
+                    )
+                    and any(v != value[0] for v in value[1:])
+                ):
+                    out.append(f"{element.get('name', element.get('uid'))}.{name}")
+    return out
 
 
 def compute_exchange_groups(planning: Mapping[str, Any]) -> ExchangeGroups:
@@ -231,6 +265,13 @@ def compute_exchange_groups(planning: Mapping[str, Any]) -> ExchangeGroups:
             "per-scene boundary cuts ("
             + ", ".join(str(fc.get("name", fc.get("uid"))) for fc in boundary)
             + ")"
+        )
+
+    by_scenario = _scenario_dependent_fields(system)
+    if by_scenario:
+        more = f" and {len(by_scenario) - 3} more" if len(by_scenario) > 3 else ""
+        split_reasons.append(
+            f"data that differ by hydrology: {', '.join(by_scenario[:3])}{more}"
         )
 
     signatures = [_scene_signature(s, scenarios) for s in scenes]

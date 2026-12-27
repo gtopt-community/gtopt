@@ -964,14 +964,14 @@ TEST_CASE(  // NOLINT
     CHECK(v == doctest::Approx(0.0));
   }
 
-  // Zero-cap variant: `g_zero` is elided (capacity 0) → no rows for uid 1;
+  // Zero-cap variant: `g_zero` is elided (capacity 0) → rows of 0 for uid 1;
   // `g_backup` becomes the only feasible unit and carries the whole 10 MW.
   const auto zero_dataset = zero_dir / "Generator" / "generation_sol.parquet";
   REQUIRE(std::filesystem::exists(leaf_parquet(zero_dataset)));
   const auto zero_table = parquet_read_table(leaf_parquet_stem(zero_dataset));
   REQUIRE(zero_table.has_value());
 
-  CHECK(long_uid_values(*zero_table, 1).empty());
+  CHECK(long_uid_values(*zero_table, 1) == std::vector<double> {0.0, 0.0});
   const auto zero_g_backup = long_uid_values(*zero_table, 2);
   CHECK(zero_g_backup.size() == 2);
   for (const auto v : zero_g_backup) {
@@ -1094,14 +1094,12 @@ TEST_CASE(  // NOLINT
   }
 
   // Zero-capacity variant: the P1 waterway zero-flow guard elides every
-  // block, so uid 1 has no rows and the dataset may be absent.
+  // block; the active waterway is written as 0.
   const auto zero_dataset = zero_dir / "Waterway" / "flow_sol.parquet";
-  const auto zero_pq = leaf_parquet(zero_dataset);
-  if (std::filesystem::exists(zero_pq)) {
-    const auto zero_table = parquet_read_table(leaf_parquet_stem(zero_dataset));
-    REQUIRE(zero_table.has_value());
-    CHECK(long_uid_values(*zero_table, 1).empty());
-  }
+  REQUIRE(std::filesystem::exists(leaf_parquet(zero_dataset)));
+  const auto zero_table = parquet_read_table(leaf_parquet_stem(zero_dataset));
+  REQUIRE(zero_table.has_value());
+  CHECK(long_uid_values(*zero_table, 1) == std::vector<double> {0.0, 0.0});
 
   std::filesystem::remove_all(base_dir);
   std::filesystem::remove_all(zero_dir);
@@ -1230,13 +1228,13 @@ TEST_CASE(  // NOLINT
 
   sys_lp.write_out();
 
-  // (b) Generator/generation_sol parquet: hydro_gen (uid=1) elided → no rows;
+  // (b) Generator/generation_sol parquet: hydro_gen (uid=1) elided → 0;
   //     thermal_backup (uid=2) present with the full 50 MW load.
   const auto gen_dataset = outdir / "Generator" / "generation_sol.parquet";
   REQUIRE(std::filesystem::exists(leaf_parquet(gen_dataset)));
   const auto gen_table = parquet_read_table(leaf_parquet_stem(gen_dataset));
   REQUIRE(gen_table.has_value());
-  CHECK(long_uid_values(*gen_table, 1).empty());
+  CHECK(long_uid_values(*gen_table, 1) == std::vector<double> {0.0, 0.0});
 
   const auto thermal_col = long_uid_values(*gen_table, 2);
   REQUIRE(thermal_col.size() == 2);

@@ -749,7 +749,7 @@ TEST_CASE(  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
-    "validate_planning - daily-cycle eini above a retired stage's emax")
+    "bound check - daily-cycle eini above a retired stage's emax")
 {
   const auto make = [](double eini)
   {
@@ -771,17 +771,21 @@ TEST_CASE(  // NOLINT
   };
   Planning bad;
   bad.merge(parse_planning_json(make(4.46)));
-  const auto r = validate_planning(bad);
+  ValidationResult r;
+  CHECK(check_bound_consistency(r, bad) == 1);
   CHECK(std::ranges::any_of(
       r.errors,
       [](const auto& e)
-      { return e.contains("Battery 'bess'") && e.contains("stage uid=2"); }));
+      {
+        return e.contains("Battery 'bess'")
+            && e.contains("storage_close efin == eini above Battery.emax")
+            && e.contains("stage 2");
+      }));
   Planning good;
   good.merge(parse_planning_json(make(0.0)));
-  const auto r2 = validate_planning(good);
-  CHECK_FALSE(std::ranges::any_of(
-      r2.errors,
-      [](const auto& e) { return e.contains("daily_cycle chains"); }));
+  ValidationResult r2;
+  CHECK(check_bound_consistency(r2, good) == 0);
+  CHECK(r2.ok());
 }
 
 TEST_CASE(  // NOLINT

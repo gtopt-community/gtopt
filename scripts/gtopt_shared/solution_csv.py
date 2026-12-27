@@ -46,6 +46,14 @@ from typing import Any
 
 OBJ_VALUE = "obj_value"
 SCALE_OBJECTIVE = "scale_objective"
+#: Lower bound the solver gives for a cell (physical cost units like
+#: ``obj_value``; empty when there is none), the gap to it and how it
+#: holds (``exact`` / ``approximate``: within the solver's tolerances).
+BEST_BOUND = "best_bound"
+BOUND_GAP_ABS = "bound_gap_abs"
+BOUND_GAP = "bound_gap"
+BOUND_KIND = "bound_kind"
+RELAXED_TOLERANCE = "relaxed_tolerance"
 #: First column of the effort telemetry the writer appended in 2026-07,
 #: after the switch to physical ``obj_value``.
 _PHYSICAL_ERA_MARKER = "solve_ticks"
@@ -113,7 +121,7 @@ def method_of(planning: Mapping[str, Any] | None) -> str | None:
 
 
 def run_planning(raw: bytes) -> dict[str, Any]:
-    """``options`` and ``simulation`` of a ``planning.json`` document.
+    """``options``, ``simulation`` and water rights of a ``planning.json``.
 
     Empty when *raw* is not a JSON object: the consumers report without
     the planning then.
@@ -124,9 +132,12 @@ def run_planning(raw: bytes) -> dict[str, Any]:
         return {}
     if not isinstance(doc, dict):
         return {}
-    return {
-        k: doc[k] for k in ("options", "simulation") if isinstance(doc.get(k), dict)
-    }
+    out = {k: doc[k] for k in ("options", "simulation") if isinstance(doc.get(k), dict)}
+    system = doc.get("system")
+    rights = system.get("flow_right_array") if isinstance(system, dict) else None
+    if rights:
+        out["system"] = {"flow_right_array": rights}
+    return out
 
 
 def read_run_planning(out_dir: Path) -> dict[str, Any]:
@@ -173,6 +184,39 @@ def total_objective(
     return sum(known) if known and len(known) == len(values) else None
 
 
+def total_bound(
+    cells: Sequence[Mapping[str, Any]], method: str | None = None
+) -> dict[str, str]:
+    """The lower-bound columns of a run, from those of its cells.
+
+    The lower bounds add up like the objectives, so the total is a bound
+    only when every cell has one; otherwise the bound columns are empty.
+    Files written before the columns existed give an empty dict.
+    """
+    if not any(BEST_BOUND in cell for cell in cells):
+        return {}
+    parts = cost_cells(cells, method)
+    bounds = [_to_float(c.get(BEST_BOUND)) for c in parts]
+    known = [b for b in bounds if b is not None]
+    total = total_objective(cells, method)
+    out = dict.fromkeys((BEST_BOUND, BOUND_GAP_ABS, BOUND_GAP, BOUND_KIND), "")
+    if known and len(known) == len(bounds) and total is not None:
+        bound = sum(known)
+        gap = max(0.0, total - bound)
+        out[BEST_BOUND] = repr(bound)
+        out[BOUND_GAP_ABS] = repr(gap)
+        if total != 0.0 or gap == 0.0:
+            out[BOUND_GAP] = repr(gap / abs(total) if total != 0.0 else 0.0)
+        kinds = {c.get(BOUND_KIND) for c in parts}
+        out[BOUND_KIND] = "approximate" if "approximate" in kinds else "exact"
+    relaxed = [c.get(RELAXED_TOLERANCE, "") for c in parts]
+    if "1" in relaxed:
+        out[RELAXED_TOLERANCE] = "1"
+    else:
+        out[RELAXED_TOLERANCE] = "0" if all(r == "0" for r in relaxed) else ""
+    return out
+
+
 def parse_solution_rows(
     rows: list[list[str]], method: str | None = None
 ) -> dict[str, str]:
@@ -180,8 +224,9 @@ def parse_solution_rows(
 
     Supports the current columnar layout (header + one row per cell: the
     first data row, with ``obj_value`` replaced by the total of
-    :func:`total_objective`, empty when a cell has none) and the legacy
-    two-column ``key,value`` layout.
+    :func:`total_objective`, empty when a cell has none, and the bound
+    columns by those of :func:`total_bound`) and the legacy two-column
+    ``key,value`` layout.
     """
     rows = [r for r in rows if r and any(f.strip() for f in r)]
     if not rows:
@@ -196,7 +241,11 @@ def parse_solution_rows(
         ]
         if len(cells) > 1:
             total = total_objective(cells, method)
-            return {**cells[0], OBJ_VALUE: "" if total is None else repr(total)}
+            return {
+                **cells[0],
+                OBJ_VALUE: "" if total is None else repr(total),
+                **total_bound(cells, method),
+            }
         return cells[0]
     return {r[0].strip(): r[1].strip() for r in rows if len(r) >= 2}
 

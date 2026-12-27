@@ -35,6 +35,7 @@ CHECK_DEFAULTS: dict[str, str] = {
     "inactive_constraints": "true",
     "linearity": "true",
     "filter_keys": "true",
+    "time_windows": "true",
 }
 
 # Keys that are read from [global] (AI + color)

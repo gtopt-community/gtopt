@@ -276,6 +276,18 @@ protected:
                                                      int remaining_budget) const
       -> std::optional<Error>;
 
+  /// Scenes with one state column per scenario cannot receive cuts from a
+  /// file (`find_per_scenario_state_scene`).  Checks every active level
+  /// from @p first_level on: a transition that inherits cuts from an
+  /// earlier active level, and the level's own or the base
+  /// `cuts_input_file`, are errors.  Called with each level's LP before
+  /// it is solved, so everything the case shares fails before the first
+  /// level solves; a level with another system is checked again.
+  [[nodiscard]] auto validate_multi_scenario_levels(const SimulationLP& sim,
+                                                    std::size_t first_level,
+                                                    int remaining_budget) const
+      -> std::optional<Error>;
+
   /// Build SDDPOptions for a level, overriding base with level solver opts.
   /// @param level_solver      Per-level solver configuration (may be absent).
   /// @param remaining_budget  Global iteration budget remaining (-1 = no cap).

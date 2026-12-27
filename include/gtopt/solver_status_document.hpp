@@ -104,6 +104,32 @@ struct StatusRiskMeasure
   std::string stop_rule {};
 };
 
+/// One `"solve_bounds"` entry: the lower bound the solver gives for one
+/// (scene, phase) LP / MIP of a monolithic run, and the gap of the published
+/// objective to it.  Objective-valued members are physical cost units, like
+/// `obj_value` of solution.csv.  A member the run does not know is not
+/// written (never 0): no bound, no solution, or a solver that does
+/// not say whether it relaxed its tolerance.
+struct StatusSolveBound
+{
+  std::int64_t scene {};  ///< SceneUid
+  std::int64_t phase {};  ///< PhaseUid
+  std::optional<double> objective {};
+  std::optional<double> best_bound {};
+  std::optional<double> gap_abs {};  ///< objective - best_bound, >= 0
+  std::optional<double> gap {};  ///< gap_abs / |objective|
+  /// The bound holds only within the solver's tolerances, it is
+  /// no proof (empty: no bound).
+  std::optional<bool> approximate {};
+  /// Estimated error of an approximate bound: the optimum may lie this much
+  /// below `best_bound` (empty: no bound, or not approximate).
+  std::optional<double> bound_error {};
+  std::optional<bool> relaxed_tolerance {};
+  /// The MIP was not solved: the bound proves its verified start within the
+  /// MIP gap, `bound_error` included (empty: no such start).
+  std::optional<bool> mip_skipped {};
+};
+
 /// `"boundary"` of a history entry: boundary-cut gap accounting.  The
 /// bounds are null when not finite (JSON has no inf / nan).
 struct StatusBoundary
@@ -241,6 +267,8 @@ struct SolverStatusDocument
   std::optional<int> total_scenes {};
   std::optional<int> scenes_done {};
   std::optional<std::vector<double>> scene_times {};
+  /// Lower bound and gap of every cell (monolithic, once solved).
+  std::optional<std::vector<StatusSolveBound>> solve_bounds {};
   std::optional<std::string> solver {};
   std::optional<std::string> method {};
   std::optional<std::vector<StatusPluginReport>> solver_plugins {};
@@ -276,9 +304,9 @@ struct SolverStatusDocument
     const std::string& path,
     bool durable = true) noexcept;
 
-/// Drop every objective-valued member of @p doc (bounds, gaps, agreement
-/// rewards, boundary accounting, per-scene bounds, in the document and
-/// its history): the objective carries the offer-cost term in
+/// Drop every objective-valued member of @p doc (bounds, `solve_bounds`,
+/// gaps, agreement rewards, boundary accounting, per-scene bounds, in the
+/// document and its history): the objective carries the offer-cost term in
 /// confidential market mode.  Counters, timings, status and versions
 /// stay.  `solver_status_to_json` applies it while confidential mode is
 /// active.

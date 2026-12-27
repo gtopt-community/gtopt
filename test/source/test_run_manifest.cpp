@@ -119,6 +119,31 @@ TEST_CASE("RunManifest records cheaply and hashes once enabled")  // NOLINT
     CHECK_FALSE(fs::exists(dir / RunManifest::file_name));
   }
 
+  SUBCASE("enable_inputs leaves the binary to record_binary")
+  {
+    // Another manifest than the process one: the binary entry of a
+    // manifest survives begin_run().
+    RunManifest own;
+    const auto has_binary = [&own]
+    {
+      return std::ranges::any_of(
+          own.entries(),
+          [](const ManifestEntry& e)
+          { return e.role == manifest_role::binary && !e.sha256.empty(); });
+    };
+    own.record_input(manifest_role::planning_json, a);
+    CHECK(own.enable_inputs());
+    CHECK(own.enabled());
+    const auto entries = own.entries();
+    const auto* ea = rm_find_entry(entries, manifest_role::planning_json, a);
+    REQUIRE(ea != nullptr);
+    CHECK(ea->sha256 == sha256_hex("alpha"));
+    CHECK_FALSE(has_binary());
+    own.record_binary();
+    CHECK(has_binary());
+    CHECK_FALSE(own.enable_inputs());  // already on
+  }
+
   SUBCASE("enable hashes earlier entries; later entries hash on record")
   {
     m.record_input(manifest_role::planning_json, a);

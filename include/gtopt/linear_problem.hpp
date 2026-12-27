@@ -34,6 +34,7 @@
 #include <gtopt/label_maker.hpp>
 #include <gtopt/lp_matrix_enums.hpp>
 #include <gtopt/lp_matrix_options.hpp>
+#include <gtopt/lp_ranges.hpp>
 #include <gtopt/signed_flow_pair.hpp>
 #include <gtopt/sparse_row.hpp>
 #include <gtopt/stable_vector.hpp>
@@ -212,7 +213,7 @@ struct FlatLinearProblem
   size_t stats_zeroed {};  ///< Count of non-zero entries filtered out by eps
   double stats_max_abs {};  ///< Largest  |coefficient| in constraint matrix A
   double stats_min_abs {
-      ///< Smallest |coefficient| in filtered A
+      ///< Smallest non-zero |coefficient| in filtered A, tiny ones too
       std::numeric_limits<double>::max(),
   };
 
@@ -223,6 +224,13 @@ struct FlatLinearProblem
 
   std::string stats_max_col_name {};  ///< Name of column with largest |coeff|
   std::string stats_min_col_name {};  ///< Name of column with smallest |coeff|
+
+  /// Entries of A with `0 < |a| < validation.coeff_warn_min`: part of the
+  /// matrix (and of `stats_min_abs`), below every solver tolerance.
+  size_t stats_tiny {};
+
+  /// Matrix, cost, RHS and bound ranges with the names of the extremes.
+  LpRanges stats_ranges {};
 
   /// Per-row-type coefficient statistics (populated when both compute_stats
   /// and row_with_names are enabled).
@@ -325,6 +333,9 @@ struct BoundEnvelopeReport
   /// FREE columns flagged as expected (`expected_free`); not in
   /// `free_cols`.
   std::size_t structural_free_cols {0};
+  /// FREE columns without a matrix entry and without a cost: nothing for
+  /// the solver to decide.  Not in `free_cols`.
+  std::size_t unused_free_cols {0};
 
   [[nodiscard]] constexpr bool any() const noexcept
   {
@@ -341,7 +352,10 @@ struct BoundEnvelopeReport
 /// owns the logging.  `expected_free` (optional, indexed by column, may
 /// be shorter than `collb`) marks the structurally free columns
 /// (`SparseCol::structural_free`): a free column with a non-zero mark is
-/// counted in `structural_free_cols` instead of `free_cols`.
+/// counted in `structural_free_cols` instead of `free_cols`.  With
+/// `matbeg` (the CSC column starts) and `objval`, a free column that is in
+/// no row and has no cost is counted in `unused_free_cols`; one with a cost
+/// stays in `free_cols`, because it makes the LP unbounded.
 [[nodiscard]] BoundEnvelopeReport scan_bound_envelope(
     std::span<const double> collb,
     std::span<const double> colub,
@@ -349,7 +363,9 @@ struct BoundEnvelopeReport
     std::span<const double> rowub,
     double infinity,
     double large_bound,
-    std::span<const std::uint8_t> expected_free = {}) noexcept;
+    std::span<const std::uint8_t> expected_free = {},
+    std::span<const FlatLinearProblem::index_t> matbeg = {},
+    std::span<const double> objval = {}) noexcept;
 
 /// Largest nonzero / index count the solver C APIs accept: every backend
 /// (CPLEX `CPXcopylp`, HiGHS `HighsInt`, CLP/CBC `CoinBigIndex`, MindOpt,
@@ -768,6 +784,20 @@ public:
   }
 
   /**
+   * Tightens the upper bound of a column when the assembly is finished
+   * (`lp_reduction`: a single-variable row `x <= uppb` that is not added).
+   * The bound is applied by `flatten()`, not now: elements built later
+   * read the column bounds (a commitment takes `pmax` from them) and must
+   * see the same values as in the un-reduced LP.
+   * @param index Column index
+   * @param uppb Upper bound; the smaller of this and the column's is used
+   */
+  void defer_col_uppb(ColIndex index, double uppb)
+  {
+    m_deferred_uppb_.emplace_back(index, uppb);
+  }
+
+  /**
    * Declares an existing column integer (no-op when it already is).
    * Used by passes that decide integrality after the assembly
    * (`promote_selective_transitions`).  The column must already have
@@ -977,6 +1007,8 @@ private:
   std::vector<index_t> fast_start_cols {};
   std::vector<SignedFlowPair> m_signed_flows_ {};
   std::vector<RowIndex> m_signed_rows_ {};
+  /// Upper bounds applied by `flatten()` (see `defer_col_uppb`).
+  std::vector<std::pair<ColIndex, double>> m_deferred_uppb_ {};
   std::string m_solver_name_;  ///< Target backend (empty = default)
   double m_infinity_ {DblMax};  ///< Target infinity for bound normalization
   /// Physical-scale objective constant accumulated via

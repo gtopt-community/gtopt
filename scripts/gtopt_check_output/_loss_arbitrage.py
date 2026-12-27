@@ -11,8 +11,9 @@ pair-sum goes negative (see ``include/gtopt/line_enums.hpp`` and
   Requires the directional split (``Line/flown_sol`` — emitted with
   ``--write-out ...,extras:Line`` — or the legacy
   ``Line/flowp_sol``/``Line/flown_sol`` pair).
-* **Loss inflation** (channels B/C/D): booked loss exceeds the
-  physical quadratic ``(R/V²)·f²`` at the net flow.
+* **Loss inflation** (channels B/C/D): booked loss is above the loss
+  model of the line at the net flow (:mod:`._loss_model`), where the pair
+  of prices is negative.
 * **Idle-line loss** (channel D at f=0 / channel E): booked loss on a
   line carrying (near-)zero flow.
 
@@ -31,21 +32,22 @@ line.
 
 from __future__ import annotations
 
-import logging
 import math
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
-from ._reader import (
-    dataset_layout,
-    get_block_durations,
-    get_line_info,
-    open_dataset,
+from ._loss_model import (
+    bus_uid_map,
+    expected_loss,
+    resolve_bus,
+    resolve_line_specs,
 )
-
-log = logging.getLogger(__name__)
+from ._price_tol import PriceTol
+from ._reader import BlockWeights, dataset_layout, open_dataset, row_weights
+from ._resolve import fields_of
 
 # Symptom labels (row precedence: phantom > idle > inflation).
 SYMPTOM_PHANTOM = "phantom-circulation"
@@ -57,6 +59,9 @@ MIGRATION_NOTE = (
     "merge the loss_thermal_cost overrides into the case, re-solve, and "
     "re-run this check until no new lines are flagged"
 )
+
+#: A pair of prices is negative below ``-PAIR_TOL`` [USD/MWh].
+PAIR_TOL = 1e-6
 
 _KEY = ["scenario", "stage", "block", "uid"]
 
@@ -79,12 +84,25 @@ class LossArbitrageReport:
 
     diagnoses: list[LineDiagnosis] = field(default_factory=list)
     total_fictitious_mwh: float = 0.0
+    #: What the negative prices pay for it: ``-(λ_a + λ_b)/2`` per MWh.
+    total_usd: float = 0.0
     notes: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
         """True when no line shows arbitrage symptoms."""
         return not self.diagnoses
+
+    def summary(self, top_n: int = 10) -> dict[str, Any]:
+        """JSON form: totals and the *top_n* lines."""
+        return {
+            "status": "OK" if self.ok else "WARN",
+            "lines": len(self.diagnoses),
+            "line_blocks": sum(d.n_flagged for d in self.diagnoses),
+            "fictitious_mwh": self.total_fictitious_mwh,
+            "usd": self.total_usd,
+            "top_lines": [asdict(d) for d in self.diagnoses[:top_n]],
+        }
 
 
 def _load_long(results_dir: Path, stem: str) -> pd.DataFrame | None:
@@ -121,27 +139,6 @@ def _load_long(results_dir: Path, stem: str) -> pd.DataFrame | None:
     df["uid"] = pd.to_numeric(df["uid"], errors="coerce").fillna(0).astype("int64")
     df["value"] = pd.to_numeric(df["value"], errors="coerce").fillna(0.0)
     return df[_KEY + ["value"]]
-
-
-def _bus_uid_map(planning: dict) -> dict[str, int]:
-    """Map bus name AND stringified uid → bus uid."""
-    out: dict[str, int] = {}
-    for bus in planning.get("system", {}).get("bus_array", []):
-        uid = int(bus.get("uid", 0))
-        out[str(uid)] = uid
-        name = bus.get("name")
-        if name is not None:
-            out[str(name)] = uid
-    return out
-
-
-def _resolve_bus_uid(ref: object, name_to_uid: dict[str, int]) -> int | None:
-    """Resolve a line's ``bus_a``/``bus_b`` reference (uid or name)."""
-    if isinstance(ref, bool):
-        return None
-    if isinstance(ref, int):
-        return ref
-    return name_to_uid.get(str(ref))
 
 
 def _load_flows(
@@ -235,7 +232,7 @@ def detect_loss_arbitrage(
     """Detect loss-arbitrage symptoms per (line, block).
 
     :param tol: flow / loss tolerance (MW per block; also the loss
-        excess slack over the analytical ``(R/V²)·f²`` quadratic).
+        excess over the loss model of the line).
     :param circulation_factor: ``k`` in the phantom-circulation test
         ``flow_p + flow_n > k × |net flow|``.
     """
@@ -264,24 +261,35 @@ def detect_loss_arbitrage(
     num_cols = [c for c in ("flow", "flow_p", "flow_n", "loss") if c in df.columns]
     df[num_cols] = df[num_cols].fillna(0.0)
 
-    line_info = get_line_info(planning)
-    if line_info.empty:
+    lines = planning.get("system", {}).get("line_array", []) or []
+    if not lines:
         report.notes.append("no line_array in the planning JSON — check skipped")
         return report
+    name_of = {int(ln.get("uid", 0)): str(ln.get("name", "")) for ln in lines}
+    specs = resolve_line_specs(planning, fields_of(planning, results_dir))
+    # A line without losses in the planning should book none; a line whose
+    # resistance is unknown (NaN) is not judged.
+    known = df["uid"].isin(specs)
+    df["analytic"] = expected_loss(df["flow"], df["uid"], specs).where(known, 0.0)
+    df["allow"] = (
+        df["uid"].map({u: s.allowance for u, s in specs.items()}).where(known, 0.0)
+    )
+    df["hours"] = row_weights(df, BlockWeights(planning))
 
-    # Per-line R/V² coefficient (V defaults to 1.0 when absent/zero).
-    coef: dict[int, float] = {}
-    name_of: dict[int, str] = {}
-    for _, row in line_info.iterrows():
-        uid = int(row["uid"])
-        resistance = float(row["resistance"])
-        voltage = float(row["voltage"]) if float(row["voltage"]) > 0.0 else 1.0
-        coef[uid] = resistance / (voltage * voltage)
-        name_of[uid] = str(row["name"])
-
-    df["analytic"] = df["uid"].map(coef).fillna(0.0) * df["flow"] * df["flow"]
-    durations = get_block_durations(planning)
-    df["dur"] = df["block"].map(durations).fillna(1.0)
+    bus_map = bus_uid_map(planning)
+    bus_a_uid, bus_b_uid = (
+        {int(ln.get("uid", 0)): resolve_bus(ln.get(end), bus_map) for ln in lines}
+        for end in ("bus_a", "bus_b")
+    )
+    duals = _load_long(results_dir, "Bus/balance_dual")
+    if duals is None:
+        report.notes.append(
+            "Bus/balance_dual absent — pair-sums (and loss_thermal_cost "
+            "override sizing) unavailable"
+        )
+    else:
+        duals = PriceTol(planning).clean(duals)
+    df = df.reset_index(drop=True)
 
     # ── Channels ────────────────────────────────────────────────────────
     if has_directional:
@@ -292,49 +300,37 @@ def detect_loss_arbitrage(
     else:
         min_dir = pd.Series(0.0, index=df.index)
         phantom = pd.Series(False, index=df.index)
+    excess = df["loss"] - df["analytic"]
     if has_loss:
-        idle = (df["loss"] > tol) & (df["flow"].abs() < tol)
-        inflation = (df["loss"] > df["analytic"] + tol) & ~idle
+        above = excess > tol + df["allow"]
     else:
-        idle = pd.Series(False, index=df.index)
-        inflation = pd.Series(False, index=df.index)
+        # Circulating-flow proxy (phantom-only detection).
+        excess = 2.0 * min_dir
+        above = pd.Series(False, index=df.index)
+    df["fictitious_mwh"] = excess.clip(lower=0.0) * df["hours"]
 
-    flagged_mask = phantom | idle | inflation
-    if not bool(flagged_mask.any()):
+    # A loss above the model only pays where the pair of prices is
+    # negative; elsewhere it is counted, but it is not arbitrage.
+    df = df.assign(phantom=phantom, idle=df["flow"].abs() < tol)[phantom | above]
+    if df.empty:
         return report
-
-    # Fictitious loss per row (MW): booked loss beyond the physical
-    # quadratic at the net flow; circulating-flow proxy when the loss
-    # stream is absent (phantom-only detection).
-    if has_loss:
-        excess = (df["loss"] - df["analytic"]).clip(lower=0.0)
-    else:
-        excess = 2.0 * min_dir.clip(lower=0.0)
-    df["fictitious_mwh"] = excess * df["dur"]
-
-    # Row symptom label, precedence: phantom > idle > inflation.
-    df["symptom"] = ""
-    df.loc[inflation, "symptom"] = SYMPTOM_INFLATION
-    df.loc[idle, "symptom"] = SYMPTOM_IDLE
-    df.loc[phantom, "symptom"] = SYMPTOM_PHANTOM
-
-    flagged = df[flagged_mask].copy()
-
-    # Worst bus-dual pair-sum across the flagged blocks of each line.
-    bus_map = _bus_uid_map(planning)
-    bus_a_uid: dict[int, int | None] = {}
-    bus_b_uid: dict[int, int | None] = {}
-    for line in planning.get("system", {}).get("line_array", []):
-        uid = int(line.get("uid", 0))
-        bus_a_uid[uid] = _resolve_bus_uid(line.get("bus_a"), bus_map)
-        bus_b_uid[uid] = _resolve_bus_uid(line.get("bus_b"), bus_map)
-    duals = _load_long(results_dir, "Bus/balance_dual")
-    if duals is None:
+    df["pair_sum"] = _attach_pair_sums(df, duals, bus_a_uid, bus_b_uid)
+    paid = df["phantom"] | ~(df["pair_sum"] >= -PAIR_TOL)
+    if not paid.all():
+        rest = df[~paid]
         report.notes.append(
-            "Bus/balance_dual absent — pair-sums (and loss_thermal_cost "
-            "override sizing) unavailable"
+            f"{len(rest)} line-block(s) on {rest['uid'].nunique()} line(s) book "
+            f"{rest['fictitious_mwh'].sum():.3f} MWh above the loss model at prices "
+            "that are not negative: not arbitrage (loss_thermal_cost = 0, or a "
+            "solution that is not a vertex)"
         )
-    flagged["pair_sum"] = _attach_pair_sums(flagged, duals, bus_a_uid, bus_b_uid)
+    flagged = df[paid].copy()
+    if flagged.empty:
+        return report
+    # Symptom of each row: phantom > idle > inflation.
+    flagged["symptom"] = SYMPTOM_INFLATION
+    flagged.loc[flagged["idle"], "symptom"] = SYMPTOM_IDLE
+    flagged.loc[flagged["phantom"], "symptom"] = SYMPTOM_PHANTOM
 
     for uid, grp in flagged.groupby("uid", sort=True):
         uid_i = int(uid)
@@ -360,6 +356,9 @@ def detect_loss_arbitrage(
 
     report.diagnoses.sort(key=lambda d: -d.arbitrage_mwh)
     report.total_fictitious_mwh = float(flagged["fictitious_mwh"].sum())
+    report.total_usd = float(
+        (flagged["fictitious_mwh"] * (-0.5 * flagged["pair_sum"]).clip(lower=0.0)).sum()
+    )
     report.notes.append(MIGRATION_NOTE)
     return report
 
@@ -413,9 +412,6 @@ def build_overrides(
 # Loss-thermal-cost acceptance: bus-hours priced below −ε
 # ---------------------------------------------------------------------------
 
-#: gtopt's built-in ``model_options.loss_thermal_cost`` [$/MWh].
-DEFAULT_LOSS_THERMAL_COST = 0.1
-
 #: Finding text prefix of :func:`detect_loss_thermal_cost_invalidated`.
 THERMAL_COST_INVALIDATED = "loss thermal cost invalidated"
 
@@ -428,7 +424,7 @@ class EpsViolation:
     fictitious loss only pays while the bus price is below ``−ε``: a
     price under ``−ε`` means the guard no longer rules out loss
     inflation there.  ``excess_mw`` is the booked loss beyond the
-    physical ``(R/V²)·f²`` summed over the bus's incident lines (0 when
+    loss model of the line, summed over the bus's incident lines (0 when
     the LP did not exploit it).
     """
 
@@ -442,18 +438,6 @@ class EpsViolation:
     lines: tuple[str, ...]
 
 
-def _line_thermal_cost(planning: dict) -> dict[int, float]:
-    """Per-line effective ``loss_thermal_cost`` (line > model option > 0.1)."""
-    opts = planning.get("options", {}).get("model_options", {}) or {}
-    raw = opts.get("loss_thermal_cost")
-    default = DEFAULT_LOSS_THERMAL_COST if raw is None else float(raw)
-    out: dict[int, float] = {}
-    for line in planning.get("system", {}).get("line_array", []):
-        own = line.get("loss_thermal_cost")
-        out[int(line.get("uid", 0))] = default if own is None else float(own)
-    return out
-
-
 def detect_loss_thermal_cost_invalidated(
     results_dir: Path,
     planning: dict,
@@ -462,97 +446,73 @@ def detect_loss_thermal_cost_invalidated(
 ) -> list[EpsViolation]:
     """Bus-hours where ``λ < −ε`` for the bus's lossy lines.
 
-    ε of a bus is the smallest effective ``loss_thermal_cost`` among its
-    incident lines with ``resistance > 0`` (buses without a lossy line
-    carry no loss guard and are skipped).  An ε of 0 disables the guard
-    and is skipped too.  The excess loss attached to each violation uses
-    the same ``(R/V²)·f²`` reference as :func:`detect_loss_arbitrage`,
+    ε of a bus is the smallest ``loss_thermal_cost`` among its lines with
+    a loss column; buses without one carry no loss guard and are skipped,
+    as is an ε of 0.  The excess loss attached to each violation is the
+    booked loss above the loss model of the line (:mod:`._loss_model`),
     counted only beyond *tol*.
     """
     duals = _load_long(results_dir, "Bus/balance_dual")
     if duals is None:
         return []
-    bus_map = _bus_uid_map(planning)
-    bus_name = {
-        int(b.get("uid", 0)): str(b.get("name", b.get("uid")))
-        for b in planning.get("system", {}).get("bus_array", [])
-    }
-    thermal_cost_of = _line_thermal_cost(planning)
-    incident: dict[int, list[int]] = {}
-    coef: dict[int, float] = {}
-    lname: dict[int, str] = {}
-    for line in planning.get("system", {}).get("line_array", []):
-        uid = int(line.get("uid", 0))
-        resistance = line.get("resistance")
-        voltage = line.get("voltage")
-        if not isinstance(resistance, (int, float)) or (
-            voltage is not None and not isinstance(voltage, (int, float))
-        ):
-            # A schedule-valued (file-referenced) resistance or voltage
-            # cannot be screened from the planning JSON alone; the line
-            # drops out of this screen (as in get_line_info) but says so.
-            log.warning(
-                "line %s (%s): %s is a file-referenced schedule; the "
-                "line is skipped by the loss-thermal-cost screen",
-                uid,
-                line.get("name", ""),
-                "resistance" if not isinstance(resistance, (int, float)) else "voltage",
-            )
-            continue
-        resistance = float(resistance or 0.0)
-        if resistance <= 0.0 or thermal_cost_of.get(uid, 0.0) <= 0.0:
-            continue
-        voltage = float(voltage or 0.0) or 1.0
-        coef[uid] = resistance / (voltage * voltage)
-        lname[uid] = str(line.get("name", uid))
-        for end in ("bus_a", "bus_b"):
-            bus = _resolve_bus_uid(line.get(end), bus_map)
-            if bus is not None:
-                incident.setdefault(bus, []).append(uid)
-    if not incident:
-        return []
-    bus_thermal_cost = {
-        b: min(thermal_cost_of[u] for u in us) for b, us in incident.items()
-    }
-
-    duals = duals[duals["uid"].isin(bus_thermal_cost)]
-    duals = duals[duals["value"] < -duals["uid"].map(bus_thermal_cost) - 1e-9]
+    specs = resolve_line_specs(planning, fields_of(planning, results_dir))
+    ends = pd.DataFrame(
+        [
+            (bus, uid, spec.thermal_cost, spec.name)
+            for uid, spec in specs.items()
+            if spec.thermal_cost > 0.0
+            for bus in (spec.bus_a, spec.bus_b)
+            if bus is not None
+        ],
+        columns=["bus", "line", "cost", "name"],
+    )
+    bus_cost = ends.groupby("bus")["cost"].min()
+    duals = duals[duals["uid"].isin(bus_cost.index)].rename(
+        columns={"uid": "bus", "value": "lam"}
+    )
+    duals["cost"] = duals["bus"].map(bus_cost).astype("float64")
+    duals = duals[duals["lam"] < -duals["cost"] - 1e-9].reset_index(drop=True)
     if duals.empty:
         return []
 
-    excess: dict[tuple[int, int, int, int], float] = {}
+    excess_mw = pd.Series(0.0, index=duals.index)
+    lines_of: dict[int, list[str]] = {}
     flow = _load_long(results_dir, "Line/flow_sol")
     loss = _load_long(results_dir, "Line/loss_sol")
     if flow is not None and loss is not None:
         df = flow.rename(columns={"value": "flow"}).merge(
-            loss.rename(columns={"value": "loss"}), on=_KEY, how="inner"
+            loss.rename(columns={"value": "loss"}), on=_KEY, how="outer"
         )
-        df = df[df["uid"].isin(coef)]
-        df["excess"] = df["loss"] - df["uid"].map(coef) * df["flow"] ** 2
-        for r in df[df["excess"] > tol].itertuples(index=False):
-            excess[(int(r.scenario), int(r.stage), int(r.block), int(r.uid))] = float(
-                r.excess
-            )
+        df = df[df["uid"].isin(specs)].fillna({"flow": 0.0, "loss": 0.0})
+        df["excess"] = df["loss"] - expected_loss(df["flow"], df["uid"], specs)
+        allow = df["uid"].map({u: s.allowance for u, s in specs.items()})
+        df = df[df["excess"] > tol + allow].rename(columns={"uid": "line"})
+        hits = (
+            duals.reset_index()
+            .merge(ends[["bus", "line", "name"]], on="bus")
+            .merge(df[[*_KEY[:3], "line", "excess"]], on=[*_KEY[:3], "line"])
+        )
+        excess_mw = excess_mw.add(hits.groupby("index")["excess"].sum(), fill_value=0.0)
+        for idx, name in zip(hits["index"], hits["name"]):
+            lines_of.setdefault(int(idx), []).append(str(name))
 
-    out: list[EpsViolation] = []
-    for r in duals.itertuples(index=False):
-        bus = int(r.uid)
-        key = (int(r.scenario), int(r.stage), int(r.block))
-        lines = incident.get(bus, [])
-        ex = sum(excess.get((*key, u), 0.0) for u in lines)
-        out.append(
-            EpsViolation(
-                bus=bus_name.get(bus, str(bus)),
-                scenario=key[0],
-                stage=key[1],
-                block=key[2],
-                lam=float(r.value),
-                thermal_cost=bus_thermal_cost[bus],
-                excess_mw=ex,
-                lines=tuple(
-                    lname[u] for u in lines if excess.get((*key, u), 0.0) > 0.0
-                ),
-            )
+    bus_name = {
+        int(b.get("uid", 0)): str(b.get("name", b.get("uid")))
+        for b in planning.get("system", {}).get("bus_array", [])
+    }
+    duals["excess"] = excess_mw
+    out = [
+        EpsViolation(
+            bus=bus_name.get(int(r["bus"]), str(int(r["bus"]))),
+            scenario=int(r["scenario"]),
+            stage=int(r["stage"]),
+            block=int(r["block"]),
+            lam=float(r["lam"]),
+            thermal_cost=float(r["cost"]),
+            excess_mw=float(r["excess"]),
+            lines=tuple(lines_of.get(idx, ())),
         )
+        for idx, r in enumerate(duals.to_dict("records"))
+    ]
     out.sort(key=lambda v: (v.lam, v.bus, v.block))
     return out

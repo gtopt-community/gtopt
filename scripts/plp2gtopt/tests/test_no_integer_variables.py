@@ -250,6 +250,7 @@ def test_sddp_lp_has_no_commitment(case_dirname: str, tmp_path: Path) -> None:
         pytest.skip(f"Fixture {case_dirname} not present in this checkout")
     opts = _make_opts(input_dir, tmp_path, case_dirname)
     opts["method"] = "sddp"
+    opts["cut_sharing_mode"] = "multicut"  # one future-cost column per scene
     opts["layout"] = "long"  # gtopt reads long-layout tables only
     convert_plp_case(opts)
     case_json = Path(opts["output_file"])

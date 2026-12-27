@@ -57,7 +57,17 @@ from gtopt_expand._base import (
     _RightsAgreementBase,
     hydro_month_name,
 )
-from gtopt_expand.operation_table_lp import apply_laja_tables, laja_tables_ready
+from gtopt_expand.available_requirement import (
+    LAJA_ORDER,
+    LAJA_TABLE,
+    carrier,
+    laja_table,
+)
+from gtopt_expand.operation_table_lp import (
+    apply_laja_tables,
+    laja_tables_ready,
+    table_entity,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -354,6 +364,8 @@ class LajaAgreement(_RightsAgreementBase):
     _UID_START = 2000  # avoid collisions with Maule (1000..)
     #: Per-stage demands of the operation table (None: rules are used).
     _table_demand: dict[str, list[float]] | None = None
+    #: Gross demand of each category, for the hard deliveries (same condition).
+    _requirement_demand: dict[str, list[float]] | None = None
     #: Per-stage deliverable share of each district category (hard_first
     #: screen); ``None`` under legacy.
     _district_factors: dict[str, list[float]] | None = None
@@ -794,6 +806,8 @@ class LajaAgreement(_RightsAgreementBase):
         # materialized; otherwise the cap falls back to the gross
         # district deliveries.
         self._table_demand = None
+        self._requirement_demand = None
+        self._cfg["requirement_rows"] = []
         self._cfg["use_operation_tables"] = False
         self._cfg["grant_volume_slope"] = self._variant["grant_volume_slope"] == "cut"
         qdefm_sched: Any = None
@@ -849,6 +863,12 @@ class LajaAgreement(_RightsAgreementBase):
             ] == "tables" and laja_tables_ready(cfg)
             if use_tables:
                 self._cfg["use_operation_tables"] = True
+                self._requirement_demand = {
+                    "1o_reg": list(gross_p),
+                    "2o_reg": list(gross_n),
+                    "emergencia": list(gross_e),
+                    "saltos": list(gross_s),
+                }
                 self._table_demand = {
                     "q_prim": list(gross_p),
                     "q_resto": [
@@ -964,7 +984,7 @@ class LajaAgreement(_RightsAgreementBase):
         if self._table_demand is None:
             return []
         cfg = self._cfg
-        return apply_laja_tables(
+        tables = apply_laja_tables(
             cfg,
             self._table_demand,
             self.flow_rights,
@@ -977,6 +997,101 @@ class LajaAgreement(_RightsAgreementBase):
             },
             remaining_allowance=self.balance_cost,
         )
+        if self._offtakes_available:
+            tables.append(self._requirement_table())
+        return tables
+
+    @property
+    def _offtakes_available(self) -> bool:
+        """The district deliveries are hard requirements, with no price."""
+        if self._variant["offtake_requirement"] != "available" or not self.balance_cost:
+            return False
+        if self._table_demand is None:
+            _logger.warning(
+                "laja: offtake_requirement = available needs the operation tables"
+                " and the inflows of the basin; the deficits keep their price"
+            )
+            return False
+        return True
+
+    def _requirement_table(self) -> dict[str, Any]:
+        """``laja_exigible``: carriers, rows and unpriced district rights.
+
+        Every ``<district>_<category>`` right loses its target and its
+        deficit cost; its stage delivery equals what the table allows.
+        """
+        cfg = self._cfg
+        demand = self._requirement_demand or {}
+        rights = {str(fr["name"]): fr for fr in self.flow_rights}
+        numbers = [
+            int(st.get("number", i + 1)) for i, st in enumerate(self._get_stages())
+        ]
+        offtakes: list[dict[str, Any]] = []
+        rows: list[dict[str, Any]] = []
+        for district in cfg["districts"]:
+            anchor = district.get("anchor_flow_right")
+            for category in LAJA_ORDER:
+                name = f"{district['name']}_{category}"
+                right = rights.get(name)
+                if right is None:
+                    continue
+                for key in ("target", "fcost", "uvalue", "fmin", "use_average"):
+                    right.pop(key, None)
+                pct = float(district[f"pct_{category}"])
+                flows = [pct * v for v in demand[category]]
+                right["fmax"] = self._to_tb_sched(
+                    [PLP_UNBOUNDED_FLOW if v > 0.0 else 0.0 for v in flows]
+                )
+                open_stages = [n for n, v in zip(numbers, flows) if v > 0.0]
+                if not open_stages:
+                    continue
+                offtakes.append(
+                    {
+                        "name": name,
+                        "category": category,
+                        "pct": pct,
+                        "inflows": district.get("upstream_flow_refs"),
+                        "capacity": district.get("anchor_capacity") if anchor else None,
+                    }
+                )
+                rows.append(
+                    {
+                        "name": name,
+                        "carrier": f"{name}_exigible",
+                        "stages": open_stages,
+                    }
+                )
+        self.flow_rights = [
+            fr
+            for fr in self.flow_rights
+            if not str(fr["name"]).startswith("laja_qpr")
+            and not str(fr["name"]).endswith("_1o_reg_deficit")
+        ]
+        for i, row in enumerate(rows, start=1):
+            self.flow_rights.append(
+                carrier(row["carrier"], f"{LAJA_TABLE}.entrega_{i}")
+            )
+        cfg.update(primary_layers=[], primary_rows=[], requirement_rows=rows)
+        usage = self._hydro_to_stage_schedule(cfg["monthly_usage_irr"])
+        n = len(demand["1o_reg"])
+        return table_entity(
+            laja_table(
+                cfg,
+                demand,
+                offtakes,
+                season_open=[
+                    float(i < len(usage) and float(usage[i]) > 0.0) for i in range(n)
+                ],
+                remaining_allowance=self.balance_cost,
+                outlet=self._stage_list("laja_outlet_stages", n),
+                floor=self._stage_list("laja_floor_stages", n),
+            )
+        )
+
+    def _stage_list(self, key: str, n: int) -> list[float] | None:
+        """``cfg[key]`` (a value per stage of the case) for *n* stages."""
+        caps = [float(v) for v in self._cfg.get(key) or []]
+        return (caps + caps[-1:] * n)[:n] if caps else None
 
     def _qdefm_layers(
         self,

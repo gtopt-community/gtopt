@@ -29,7 +29,8 @@ rows):
   block cannot bind (``COLBUNmax``: 457 MW against a 208.8 MW unit) and is
   dropped.
 
-:mod:`._uc_simplify` runs later, on the assembled gtopt system.
+:mod:`._uc_simplify` and :mod:`._uc_exact_native` run later, on the
+assembled gtopt system.
 
 Every replaced / dropped row is reported (name, target, reason) for the
 provenance sidecar.
@@ -289,15 +290,25 @@ class NativeReport:
     never_binding: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     eliminated: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     open_hours: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    #: Rows of :mod:`._uc_exact_native`: replaced, and kept with the reason.
+    exact: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    left: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    mode: str = "ramps"  #: ``--plexos-native-ucs`` that made the report
 
     def as_dict(self) -> dict[str, Any]:
         """JSON-ready form."""
+        exact = (
+            {"exact_to_native": self.exact, "native_shape_kept": self.left}
+            if self.mode == "all"
+            else {}
+        )
         return {
             "ramps_to_native": self.ramps,
             "charge_sources_to_native": self.charge_sources,
             "never_binding_dropped": self.never_binding,
             "auxiliary_variables_eliminated": self.eliminated,
             "open_hours_tightened": self.open_hours,
+            **exact,
         }
 
 
@@ -512,7 +523,12 @@ def apply_native_user_constraints(
 
 def native_names(report: NativeReport) -> Iterable[str]:
     """Names of every row the report replaced or dropped."""
-    for group in (report.ramps, report.charge_sources, report.never_binding):
+    for group in (
+        report.ramps,
+        report.charge_sources,
+        report.never_binding,
+        report.exact,
+    ):
         for item in group:
             yield str(item["name"])
 

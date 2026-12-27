@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <exception>
 #include <filesystem>
 #include <format>
@@ -43,6 +44,7 @@
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/lp_debug_writer.hpp>
 #include <gtopt/lp_matrix_enums.hpp>
+#include <gtopt/lp_ranges.hpp>
 #include <gtopt/lp_scales.hpp>
 #include <gtopt/overload.hpp>
 #if GTOPT_USE_ARROW
@@ -74,35 +76,25 @@ constexpr void strip_one_suffix(std::string_view& s,
   }
 }
 
-/// Values whose magnitude reaches this are treated as infinite bounds
-/// (solver conventions range from 1e20 to DBL_MAX).
-constexpr double k_infinite_bound = 1e20;
-
 /// Range of the finite, non-zero magnitudes over all of @p ranges.
 template<std::ranges::input_range... Rs>
 [[nodiscard]] auto range_of(Rs&&... ranges) -> std::optional<LpScalesRange>
 {
-  double lo = std::numeric_limits<double>::infinity();
-  double hi = 0.0;
-  const auto scan = [&](auto&& values)
+  MagnitudeScan scan;
+  const auto add = [&](auto&& values)
   {
     for (const double v : values) {
-      const double a = std::abs(v);
-      if (a == 0.0 || !std::isfinite(a) || a >= k_infinite_bound) {
-        continue;
-      }
-      lo = std::min(lo, a);
-      hi = std::max(hi, a);
+      scan.add(v);
     }
   };
-  (scan(std::forward<Rs>(ranges)), ...);
-  if (hi == 0.0) {
+  (add(std::forward<Rs>(ranges)), ...);
+  if (scan.empty()) {
     return std::nullopt;
   }
   return LpScalesRange {
-      .min_abs = lo,
-      .max_abs = hi,
-      .log10_ratio = std::log10(hi / lo),
+      .min_abs = scan.min(),
+      .max_abs = scan.max(),
+      .log10_ratio = std::log10(scan.max() / scan.min()),
   };
 }
 
@@ -131,11 +123,21 @@ template<std::ranges::input_range... Rs>
   { return li.get_col_scale(ColIndex {i}); };
   const auto row_scale = [&li](Index i)
   { return li.get_row_scale(RowIndex {i}); };
+  const auto movable_cost = [obj = li.get_obj_coeff(),
+                             low = li.get_col_low_raw(),
+                             upp = li.get_col_upp_raw()](Index i)
+  {
+    const auto c = static_cast<std::size_t>(i);
+    return low[c] == upp[c] ? 0.0 : obj[c];
+  };
 
   LpScalesNumerics numerics {
       .equilibration_method = std::string(enum_name(li.equilibration_method())),
       .nnz = li.lp_stats_nnz(),
-      .objective = range_of(li.get_obj_coeff()),
+      // The cost of a fixed column cannot move the optimum: left out, as
+      // in the "LP ranges" line of the log.
+      .objective = range_of(std::views::iota(Index {0}, ncols)
+                            | std::views::transform(movable_cost)),
       .bounds = range_of(li.get_col_low_raw(), li.get_col_upp_raw()),
       .rhs = range_of(li.get_row_low_raw(), li.get_row_upp_raw()),
       .col_scales = range_of(std::views::iota(Index {0}, ncols)

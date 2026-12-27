@@ -15,6 +15,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <optional>
 
@@ -266,10 +267,16 @@ private:
   /// (unbounded above) so non-physical inflow slacks need only
   /// provide the penalty cost, not a cap.
   OptSTBRealSched discharge;
-  /// Cached: a flow-mode Turbine converts this flow (resolved once on the
-  /// first `add_to_lp`).  Such a flow is never folded by `lp_reduction`:
-  /// the turbine's conversion row needs the column.
-  std::optional<bool> m_feeds_turbine_ {};
+  /// What the flow-mode Turbines that convert this flow need from it.
+  enum class TurbineUse : std::uint8_t
+  {
+    none,  ///< no turbine converts this flow
+    constant,  ///< the discharge is enough: the flow can be folded
+    needs_column,  ///< a head curve rewrites the coefficient of the column
+  };
+  [[nodiscard]] TurbineUse find_turbine_use(const SystemContext& sc) const;
+  /// Resolved once, on the first `add_to_lp`.
+  std::optional<TurbineUse> m_turbine_use_ {};
   /// Resolved per-(stage, block) flow penalty schedule.  Empty when
   /// ``Flow.fcost`` is unset — the LP then keeps the legacy hard
   /// ``lowb = uppb = discharge`` semantics.  When populated, the LP

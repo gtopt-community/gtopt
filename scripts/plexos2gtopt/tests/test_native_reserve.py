@@ -473,6 +473,10 @@ class TestParsing:
         assert _inertia_ref_power(0.0) == 1.0
         assert _inertia_ref_power(0.4) == pytest.approx(0.4)
         assert _inertia_ref_power(50.0) == 50.0
+        # A unit smaller than the 1 MW reference counts all its H·S.
+        assert _inertia_ref_power(0.0, 0.8) == pytest.approx(0.8)
+        assert _inertia_ref_power(0.0, 30.0) == 1.0
+        assert _inertia_ref_power(50.0, 200.0) == 50.0
 
 
 # ── the transform ──────────────────────────────────────────────────────────

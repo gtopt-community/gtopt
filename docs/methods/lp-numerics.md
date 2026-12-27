@@ -546,6 +546,22 @@ The ratio threshold is `lp_matrix_options.lp_coeff_ratio_threshold`
 `LP_QUALITY: nnz=... max=... min=... ratio=...` line is printed for every
 cell even when healthy.  Section 5.3 lists the other warnings.
 
+**Ranges of the LP (one line, always).**  After the build the log shows
+the smallest and largest magnitude of the matrix, the costs, the
+right-hand sides and the column bounds, with the entry that has each one.
+The values are the ones the solver receives (scaled); cut rows added later
+are not in them.  With several LPs (SDDP) there is one line for all, and
+each extreme names its scene and phase:
+
+```text
+LP ranges (scaled, as solved): matrix 3.6e-03 (Generator[2].generation in
+  Reservoir[4].volume) to 8.0e+00 (Line[7].flowp in Bus[3].balance);
+  cost 4.0e-02 (...) to 9.0e+01 (...); rhs ...; bounds ...
+```
+
+Zeros and infinite bounds do not count, nor does the cost of a fixed
+column, which cannot move the optimum.
+
 ### 4.5.1 Cost and contention of the tracking today
 
 Audit of the hot path (SDDP forward, backward, apertures, cascade):
@@ -782,7 +798,7 @@ values are visible as `LP_QUALITY` bound warnings.
 | Cost epsilons | `loss_thermal_cost` keeps the loss cost above the dual tolerance (the opt-in `loss_flow_abs_cost` prices the \|f\| proxy when set) | `planning_options_lp.hpp` defaults |
 | Objective scale | `scale_objective`, section 4.2 | `LinearProblem::flatten` |
 | Matrix eps | coefficients with $`|v|\le`$ `lp_matrix_options.eps` are not stored (default 0, i.e. only exact zeros); the sparse-row builder reports non-trivial drops | `SparseRow::to_flat`; `LinearInterface::add_row` (`note_filtered`) |
-| Stats floor | `stats_eps` (default $`10^{-10}`$) keeps noise out of the min/max statistics | `LinearProblem::flatten` (`eff_stats_eps`) |
+| Tiny entries | $`0<\|a\|<`$ `validation.coeff_warn_min` ($`10^{-10}`$) after scaling: counted in the minimum and reported in one warning; they stay in the matrix | `LinearProblem::flatten` (`stats_tiny`) |
 | Data sanity | impedance X/R and p.u. ceilings, profile ranges, phantom rewards | `source/validate_planning_sanity.cpp:check_model_sanity` |
 
 Not present today (see [Proposed](#a-proposed-indicators)): an automatic
@@ -956,7 +972,7 @@ described in the [monitor](../numerical-stability.md).
 | Worst cut rows of an offending cell | yes | `SDDPMethod::diagnose_kappa` |
 | Matrix range with extreme names | yes | `LP_QUALITY`, `LinearProblem::flatten` |
 | Per row-family ranges | yes | `compute_row_type_stats`; sidecar `row_types` |
-| Cost / bound / RHS ranges | yes | `--lp-scales` `numerics` block (`source/lp_scales.cpp`) |
+| Cost / bound / RHS ranges | yes | "LP ranges" line of the log (`format_lp_ranges`); `--lp-scales` `numerics` block (`source/lp_scales.cpp`) |
 | Free and very large bounds | yes | `LP_QUALITY` bound envelope, `scan_bound_envelope` |
 | Negative bus duals (share of bus-hours, top buses, magnitude) | yes | `gtopt_check_output` `negative_duals` check, OK/WARN line in the `run_gtopt` final validation |
 | Mean, median, percentiles of $`\kappa`$ | no | see A.1 |
@@ -999,7 +1015,14 @@ the matrix ratio and maximum (section 4.5) and on bounds:
 LP_QUALITY: 3 FREE column(s) [both bounds infinite] -- first Bus[4].theta (col 17)
 LP_QUALITY: 2 column(s) with |bound| >= 1e+07 -- first Reservoir[7].efin (col 902)
 LP_QUALITY: 1 row(s) with |bound| >= 1e+07 -- first ...
+LP_QUALITY tiny matrix entries |a| < 1e-10 at build: 4 in 1 cell(s) [build]
+  -- first: Line[1].flowp in Bus[1].balance = 1.1e-20, ...; smallest
+  1.1e-20, smallest of the others 6.3e-06
 ```
+
+A free column that is in no row and has no cost is not reported; with a
+cost it is, because the LP is then unbounded.  A tiny entry is usually a
+rounding difference that should be 0: find the element and fix its data.
 
 The bound threshold is the constant $`10^{7}`$ (`kLargeBound`), not an
 option.  Data-level checks run earlier, on the case rather than on the

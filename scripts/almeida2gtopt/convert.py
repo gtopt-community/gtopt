@@ -534,6 +534,7 @@ def convert(  # pylint: disable=too-many-locals,too-many-statements
         "output_format": opts.output_format,
         "model_options": model_options,
         "sddp_options": {
+            "cut_sharing_mode": "none",
             "max_iterations": opts.sddp_max_iterations,
             "convergence_tol": opts.sddp_convergence_tol,
         },

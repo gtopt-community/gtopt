@@ -255,7 +255,7 @@ class TestBuildOptions:
             use_line_losses=True,
         )
         opts = build_options(args)
-        # Explicit --cut-sharing-mode wins over the multicut default.
+        # Explicit --cut-sharing-mode wins over the default.
         assert opts["cut_sharing_mode"] == "none"
         assert opts["boundary_cuts_mode"] == "forward"
         assert opts["boundary_max_iterations"] == 100
@@ -360,7 +360,7 @@ class TestBuildOptions:
         opts = build_options(args)
         assert "lp_reduction" not in opts["model_options"]
         assert "sddp_options" not in opts
-        # monolithic must NOT get the multicut cut-sharing default.
+        # monolithic must NOT get a cut-sharing default.
         assert "cut_sharing_mode" not in opts
 
     def test_sddp_fast_path_invariant(self):
@@ -391,20 +391,14 @@ class TestBuildOptions:
         assert "forward_solver_options" not in opts["sddp_options"]
         assert "low_memory_mode" not in opts["sddp_options"]
 
-    def test_sddp_method_defaults_cut_sharing_multicut(self):
-        # PLP-faithful sharing: sddp defaults cut_sharing_mode to multicut.
-        args = self._make_args(method="sddp")
-        opts = build_options(args)
-        assert opts["cut_sharing_mode"] == "multicut"
-
-    def test_cascade_method_defaults_cut_sharing_multicut(self):
-        # cascade inherits the same multicut default on the top-level opts.
-        args = self._make_args(method="cascade")
-        opts = build_options(args)
-        assert opts["cut_sharing_mode"] == "multicut"
+    def test_cut_sharing_default_is_left_to_the_writer(self):
+        # none or multicut: the writer knows the apertures.
+        for method in ("sddp", "cascade"):
+            opts = build_options(self._make_args(method=method))
+            assert "cut_sharing_mode" not in opts
 
     def test_cut_sharing_default_overridable(self):
-        # An explicit --cut-sharing-mode wins over the multicut default.
+        # An explicit --cut-sharing-mode wins over the default.
         args = self._make_args(method="sddp", cut_sharing_mode="none")
         opts = build_options(args)
         assert opts["cut_sharing_mode"] == "none"

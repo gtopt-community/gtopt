@@ -306,7 +306,8 @@ def _undominated(rows: list[Row], known: SystemBounds) -> list[Row]:
     return kept
 
 
-def _format(terms: Terms) -> str:
+def format_terms(terms: Terms) -> str:
+    """``Σ terms`` in the user constraint grammar."""
     parts = []
     for (kind, name, attr), coef in terms.items():
         sign = "-" if coef < 0.0 else "+"
@@ -325,7 +326,7 @@ def _entry(row: Row, name: str, uid: int, aux: str) -> dict[str, Any]:
     out: dict[str, Any] = {
         "uid": uid,
         "name": name,
-        "expression": f"{_format(terms)} {op} {rhs[0] + 0.0:.15g}",
+        "expression": f"{format_terms(terms)} {op} {rhs[0] + 0.0:.15g}",
     }
     note = f"auxiliary variable {aux} eliminated"
     text = str(source.get("description") or "")
@@ -488,6 +489,7 @@ __all__ = [
     "SystemBounds",
     "drop_redundant_rows",
     "eliminate_auxiliary_variables",
+    "format_terms",
     "project_out",
     "read_row",
     "simplify_user_constraints",

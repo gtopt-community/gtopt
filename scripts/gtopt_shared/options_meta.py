@@ -2079,7 +2079,7 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     (
         "lp_reduction",
         "[model] Drop provably-zero LP columns/rows at assembly (e.g. units with pmax = pmin = "
-        "0); default false",
+        "0); default true",
         None,
     ),
     (

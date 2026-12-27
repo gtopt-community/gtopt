@@ -1584,14 +1584,21 @@ def _compute_energy_indicators(
             # Unserved-demand cost = unserved energy × VoLL.  Demands carry a
             # uniform fcost ($/MWh), so a representative VoLL × shed energy is
             # exact when uniform and a faithful estimate otherwise.
-            fcosts = [
-                float(d["fcost"])
+            # A demand with ``fcost`` 0 is shed for free: its energy counts as
+            # shed, not in the cost.
+            fcosts = {
+                d["uid"]: float(d["fcost"])
                 for d in data.get("system", {}).get("demand_array", [])
-                if isinstance(d, dict) and isinstance(d.get("fcost"), (int, float))
-            ]
-            if shed > 1e-9 and fcosts:
-                voll = float(np.median(fcosts))
-                indicators["unserved_cost"] = shed * 1e6 * voll
+                if isinstance(d, dict)
+                and "uid" in d
+                and isinstance(d.get("fcost"), (int, float))
+            }
+            free = [uid for uid, cost in fcosts.items() if cost == 0.0]
+            priced = [cost for cost in fcosts.values() if cost != 0.0]
+            if shed > 1e-9 and priced:
+                if free and "uid" in fail_df.columns:
+                    shed = _energy_twh(fail_df[~fail_df["uid"].isin(free)])
+                indicators["unserved_cost"] = shed * 1e6 * float(np.median(priced))
 
         # Total losses.  Prefer the explicit Line/loss_sol (transmission
         # losses, emitted under ``--write-out extras``); otherwise fall back

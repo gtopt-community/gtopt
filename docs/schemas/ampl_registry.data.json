@@ -77,7 +77,9 @@
     "firewood_supply",
     "flow",
     "flow_right",
+    "flowgate",
     "fuel",
+    "fuel_group",
     "fuel_oil_demand",
     "fuel_oil_generator_link",
     "fuel_oil_node",
@@ -347,15 +349,25 @@
       "target",
       "uvalue"
     ],
+    "flowgate": [
+      "max_flow",
+      "min_flow"
+    ],
     "fuel": [
       "combustion_emission_factor",
       "heat_content",
       "max_offtake",
       "max_offtake_cost",
+      "max_offtake_day",
+      "max_offtake_day_cost",
       "min_offtake",
       "min_offtake_cost",
       "price",
       "upstream_emission_factor"
+    ],
+    "fuel_group": [
+      "max_offtake_day",
+      "max_offtake_day_cost"
     ],
     "fuel_oil_demand": [
       "fail_cost",
@@ -786,16 +798,30 @@
       "target",
       "uvalue"
     ],
+    "flowgate": [
+      "flow",
+      "max_flow",
+      "min_flow",
+      "slack_neg",
+      "slack_pos"
+    ],
     "fuel": [
       "combustion_emission_factor",
       "heat_content",
       "max_offtake",
       "max_offtake_cost",
+      "max_offtake_day",
+      "max_offtake_day_cost",
       "min_offtake",
       "min_offtake_cost",
       "offtake",
       "price",
       "upstream_emission_factor"
+    ],
+    "fuel_group": [
+      "max_offtake_day",
+      "max_offtake_day_cost",
+      "offtake"
     ],
     "fuel_oil_demand": [
       "fail_cost",

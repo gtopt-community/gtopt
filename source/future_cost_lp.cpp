@@ -135,21 +135,34 @@ bool FutureCostLP::add_to_output(OutputContext& out) const
     return true;
   }
   const auto last_block = last_blocks.back().uid();
-  const bool multi = acols.size() > 1;
+  // A scene with several scenarios and boundary cuts has one α set per
+  // scenario on the last phase, laid out scenario by scenario; every other
+  // cell has one set, reported under each scenario of the scene.
+  const auto& scenarios = scene.scenarios();
+  const bool terminal = phase.index() == sim.last_phase_index();
+  const auto n_sets_wanted =
+      terminal ? sim.terminal_alpha_scenarios(scene.index()) : std::size_t {1};
+  const auto n_sets =
+      n_sets_wanted == scenarios.size() && acols.size() % n_sets_wanted == 0
+      ? n_sets_wanted
+      : std::size_t {1};
+  const auto n_source = acols.size() / n_sets;
+  const bool multi = n_source > 1;
 
   // One α stream per registered column.  `add_col_sol` reads
   // `col_sol[α_col]` at the holder's terminal coords, so the α column's own
   // scene-phase context is irrelevant on the read side — we just place the
   // single terminal-block entry under every scenario of this scene.
-  for (std::size_t s = 0; s < acols.size(); ++s) {
+  for (std::size_t s = 0; s < n_source; ++s) {
     // Static-storage names only: the OutputContext field map keys hold
     // string_views until the deferred flush (see alpha_stream_name).
     const std::string_view name = multi ? alpha_stream_name(s) : AlphaName;
     STBIndexHolder<ColIndex> cols;
-    map_reserve(cols, scene.scenarios().size());
-    for (const auto& scenario : scene.scenarios()) {
+    map_reserve(cols, scenarios.size());
+    for (auto&& [k, scenario] : enumerate(scenarios)) {
+      const auto set = n_sets > 1 ? static_cast<std::size_t>(k) : 0;
       cols[std::tuple {scenario.uid(), last_stage.uid()}][last_block] =
-          acols[s].first;
+          acols[(set * n_source) + s].first;
     }
     out.add_col_sol(cname, name, id(), cols);
   }
@@ -159,9 +172,17 @@ bool FutureCostLP::add_to_output(OutputContext& out) const
   const double c_bar = sim.alpha_offset(scene.index());
   if (c_bar != 0.0) {
     STBIndexHolder<double> rebase;
-    map_reserve(rebase, scene.scenarios().size());
-    for (const auto& scenario : scene.scenarios()) {
-      rebase[std::tuple {scenario.uid(), last_stage.uid()}][last_block] = c_bar;
+    map_reserve(rebase, scenarios.size());
+    // With one cost-1 α per scenario the loader split c̄ by the scenario
+    // shares (`load_boundary_cuts_csv`): report each scenario's part.
+    // Under `phi_expectation` / multicut every α was shifted by c̄.
+    const bool phi = future_cost().mode == BoundaryCutsMode::phi_expectation;
+    const bool split = n_sets > 1
+        && !terminal_alpha_priced_by_probability(n_source, phi ? n_source : 0);
+    const auto shares = scenario_shares(scene);
+    for (auto&& [k, scenario] : enumerate(scenarios)) {
+      rebase[std::tuple {scenario.uid(), last_stage.uid()}][last_block] =
+          split ? c_bar * shares[static_cast<std::size_t>(k)] : c_bar;
     }
     out.add_col_sol_values(cname, RebaseName, id(), rebase);
   }

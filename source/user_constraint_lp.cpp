@@ -11,6 +11,8 @@
 #include <array>
 #include <cmath>
 #include <format>
+#include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -45,9 +47,11 @@
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
+#include <gtopt/time_windows.hpp>
 #include <gtopt/user_constraint.hpp>
 #include <gtopt/user_constraint_lp.hpp>
 #include <gtopt/user_param.hpp>
+#include <gtopt/warn_once.hpp>
 
 namespace gtopt
 {
@@ -73,6 +77,14 @@ template<typename T>
     return true;
   }
   return std::ranges::contains(range.values, value_of(value));
+}
+
+/// Whether @p stage is of @p kind (no kind = every stage).
+[[nodiscard]] bool is_stage_kind(std::optional<StageKind> kind,
+                                 const StageLP& stage) noexcept
+{
+  return !kind.has_value()
+      || *kind == stage_kind_of(stage.is_chronological(), stage.is_periodic());
 }
 
 // ── User-parameter index ─────────────────────────────────────────────────────
@@ -270,6 +282,105 @@ void apply_constraint_bounds(SparseRow& row, const RowBounds& b)
 
 // ── Row-building helper with F5/F7/F8 support ──────────────────────────────
 
+/// The stages of the simulation as the time windows see them (only built
+/// for a constraint with a `rolling`, `week` or `month` window).
+struct UcTimeline
+{
+  std::vector<WindowStage> stages {};
+  std::vector<const StageLP*> stage_lps {};  ///< Same positions
+  std::size_t current {0};  ///< Position of the stage of the row
+};
+
+[[nodiscard]] UcTimeline make_uc_timeline(const SystemContext& sc,
+                                          const StageLP& current)
+{
+  UcTimeline line;
+  int phase_number = 0;
+  for (const auto& phase : sc.simulation().phases()) {
+    for (const auto& stage : phase.stages()) {
+      if (stage.uid() == current.uid()) {
+        line.current = line.stages.size();
+      }
+      WindowStage ws {
+          .uid = static_cast<int>(value_of(stage.uid())),
+          .phase = phase_number,
+          .kind = stage_kind_of(stage.is_chronological(), stage.is_periodic()),
+          .point_sampling = stage.point_sampling(),
+          .in_cycle_group = stage.cycle_group().has_value(),
+          .start_hour = stage.start_hour(),
+          .start_date = stage.stage().start_date.and_then(
+              [](const Name& date) { return parse_iso_date(date); }),
+          .month = stage.month(),
+          .repetitions = stage.repetitions(),
+      };
+      ws.hours.reserve(stage.blocks().size());
+      for (const auto& block : stage.blocks()) {
+        ws.hours.push_back(stage.real_duration(block));
+      }
+      line.stages.push_back(std::move(ws));
+      line.stage_lps.push_back(&stage);
+    }
+    ++phase_number;
+  }
+  return line;
+}
+
+[[nodiscard]] BlockWindow uc_window_or_throw(
+    const UserConstraint& uc, std::expected<BlockWindow, std::string> window)
+{
+  if (!window) {
+    throw std::runtime_error(
+        std::format("user_constraint '{}': {}", uc.name, window.error()));
+  }
+  return *std::move(window);
+}
+
+/// Windows (`week` / `month`) whose row is written in the current stage, by
+/// the position of the block that holds the row: the last one of the
+/// window.  @p in_domain tells whether the constraint holds at a (stage,
+/// block) of the timeline; a clause that leaves the last block out would
+/// drop the row, so it is an error.
+[[nodiscard]] std::map<std::size_t, BlockWindow> uc_calendar_rows(
+    const UcTimeline& line,
+    const UserConstraint& uc,
+    TimeWindow unit,
+    const std::function<bool(std::size_t, std::size_t)>& in_domain)
+{
+  std::map<std::size_t, BlockWindow> rows;
+  std::vector<bool> seen(line.stages[line.current].hours.size(), false);
+  for (std::size_t k = 0; k < seen.size(); ++k) {
+    if (seen[k] || !in_domain(line.current, k)) {
+      continue;
+    }
+    auto window = uc_window_or_throw(
+        uc,
+        calendar_window(
+            line.stages, line.current, k, unit, TimeAggWeight::Mean));
+    for (const auto& b : window.blocks) {
+      if (b.stage == line.current) {
+        seen[b.block] = true;
+      }
+    }
+    const auto last = window.blocks.back();
+    if (!in_domain(last.stage, last.block)) {
+      throw std::runtime_error(std::format(
+          "user_constraint '{}': the constraint holds on a part of a `{}` "
+          "window only; its row is written at the last block of the window "
+          "(stage uid={}, block uid={}), which the for(...) clause or the "
+          "active stages leave out.  Include that block, or select whole "
+          "windows",
+          uc.name,
+          time_window_name(unit),
+          line.stages[last.stage].uid,
+          line.stage_lps[last.stage]->blocks()[last.block].uid()));
+    }
+    if (last.stage == line.current) {
+      rows.emplace(last.block, std::move(window));
+    }
+  }
+  return rows;
+}
+
 // LowerCtx bundles the ambient (scenario, stage, block) references and
 // the LP the row-builder writes into.  The const-ref members are
 // intentional: this struct is a strictly scoped, stack-allocated
@@ -316,6 +427,8 @@ struct LowerCtx
   /// Geometry cache of `interp()` tables (owned by the UserConstraintLP;
   /// null => built per use).
   UcInterpCache* interp_cache {nullptr};
+  /// Stages of the time windows; null without such a window.
+  const UcTimeline* timeline {nullptr};
 };
 // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 
@@ -510,6 +623,9 @@ struct BuildResult
   /// 0 there turned `gen − gen_prev ≤ R` into `gen ≤ R`, infeasible for
   /// a must-run unit whose floor exceeds R.
   bool missing_prev {false};
+  /// A `rolling` / `week` / `month` window goes beyond the known hours and
+  /// the row needs them (see `lower_time_window`): it is not emitted.
+  bool missing_hours {false};
   /// `operation_table('t').output` terms: (`t.output`, coefficient).  Their
   /// values change between solves, so they are kept apart from
   /// `param_shift` and the `OperationRunner` moves the row's bounds.
@@ -596,6 +712,9 @@ void reject_operation_terms(const LowerCtx& ctx,
 [[nodiscard]] bool eval_if_atom(const LowerCtx& ctx,
                                 const IfCondAtom& atom) noexcept
 {
+  if (atom.stage_kind.has_value()) {
+    return is_stage_kind(atom.stage_kind, ctx.stage);
+  }
   uid_t coord_val = 0;
   switch (atom.coord) {
     case IfCondAtom::Coord::Scenario:
@@ -1327,6 +1446,185 @@ struct ElementFactors
   return out;
 }
 
+BuildResult build_row_from_terms(LowerCtx& ctx,
+                                 const std::vector<ConstraintTerm>& terms,
+                                 double outer_coef,
+                                 SparseRow& row);
+
+/// Add a `rolling(H)`, `week` or `month` aggregate to @p row.
+///
+/// Hours before or after the known ones count as 0.  That only relaxes a
+/// limit from above of columns that cannot be negative; in any other row
+/// (a minimum, an equality, a signed column) it could cut feasible
+/// solutions, and `BuildResult::missing_hours` tells the caller not to
+/// write it.  A `mean` over a week or a month is the mean over the known
+/// hours, always valid.
+void lower_time_window(LowerCtx& ctx,
+                       const TimeAggRef& agg,
+                       double coef,
+                       SparseRow& row,
+                       BuildResult& out)
+{
+  if (ctx.timeline == nullptr) {
+    throw std::runtime_error(
+        std::format("user_constraint '{}': a `{}` window needs scope block",
+                    ctx.uc.name,
+                    time_window_name(agg.window)));
+  }
+  const auto& line = *ctx.timeline;
+  const bool calendar = is_calendar_window(agg.window);
+  const auto window =
+      uc_window_or_throw(ctx.uc,
+                         calendar ? calendar_window(line.stages,
+                                                    line.current,
+                                                    ctx.block_ordinal,
+                                                    agg.window,
+                                                    agg.weight)
+                                  : rolling_window(line.stages,
+                                                   line.current,
+                                                   ctx.block_ordinal,
+                                                   agg.window_hours,
+                                                   agg.weight));
+  const bool mean = agg.weight == TimeAggWeight::Mean;
+
+  // Apart from the row, to see the signs of the columns of the window.
+  SparseRow part;
+  part.class_name = row.class_name;
+  part.constraint_name = row.constraint_name;
+  part.variable_uid = row.variable_uid;
+  part.context = row.context;
+
+  for (const auto& b : window.blocks) {
+    const auto& stage = *line.stage_lps[b.stage];
+    const bool own_stage = b.stage == line.current;
+    LowerCtx inner_ctx {
+        .sc = ctx.sc,
+        .scenario = ctx.scenario,
+        .stage = stage,
+        .block = stage.blocks()[b.block],
+        .param_map = ctx.param_map,
+        .uc = ctx.uc,
+        .ctype = ctx.ctype,
+        .is_debug = ctx.is_debug,
+        .is_strict = ctx.is_strict,
+        .lp = ctx.lp,
+        .block_ordinal = b.block,
+        .aux_counter = ctx.aux_counter,
+        // The cache holds the columns of the stage of the row.
+        .resolve_cache = own_stage ? ctx.resolve_cache : nullptr,
+        .warned_unreachable = ctx.warned_unreachable,
+        .interp_cache = ctx.interp_cache,
+    };
+    const double weight = mean ? b.weight / window.hours : b.weight;
+    const auto inner =
+        build_row_from_terms(inner_ctx, agg.inner, coef * weight, part);
+    ctx.aux_counter = inner_ctx.aux_counter;
+    if (!own_stage && !inner.operation_terms.empty()) {
+      throw std::runtime_error(std::format(
+          "user_constraint '{}': an operation_table output cannot be inside "
+          "a `{}` window that spans several stages: its value belongs to one "
+          "stage",
+          ctx.uc.name,
+          time_window_name(agg.window)));
+    }
+    out.has_vars = out.has_vars || inner.has_vars;
+    out.missing_prev = out.missing_prev || inner.missing_prev;
+    out.param_shift += inner.param_shift;
+    out.add_operation_terms(inner);
+  }
+
+  if (!window.complete && !(mean && calendar)) {
+    const auto relaxes = [&](ColIndex col, double value)
+    {
+      const bool from_above =
+          (ctx.ctype == ConstraintType::LESS_EQUAL && value >= 0.0)
+          || (ctx.ctype == ConstraintType::GREATER_EQUAL && value <= 0.0);
+      return from_above && ctx.lp.get_col_lowb(col) >= 0.0;
+    };
+    for (const auto& [col, value] : part.cmap) {
+      out.missing_hours = out.missing_hours || !relaxes(col, value);
+    }
+  }
+  if (!window.complete && !out.missing_hours && !ctx.sc.silent_flatten_pass()
+      && first_time_key(
+          std::format("user_constraint:window_cut:{}", ctx.uc.name)))
+  {
+    SPDLOG_INFO(
+        "user_constraint '{}': at stage {} block {} the `{}` window is cut "
+        "by the horizon; its row has the known hours only",
+        ctx.uc.name,
+        ctx.stage.uid(),
+        ctx.block.uid(),
+        time_window_name(agg.window));
+  }
+  for (const auto& [col, value] : part.cmap) {
+    row.cmap[col] += value;
+  }
+}
+
+/// A `week` / `month` row reads the terms outside its windows at one block:
+/// they must have the same value in every block of the window.
+void check_calendar_row_terms(const LowerCtx& ctx,
+                              const ConstraintExpr& expr,
+                              const BlockWindow& window)
+{
+  std::vector<ConstraintTerm> outside;
+  for (const auto& t : expr.terms) {
+    if (t.abs_expr || t.minmax_expr || t.if_expr) {
+      throw std::runtime_error(std::format(
+          "user_constraint '{}': abs / min / max / if cannot be in a "
+          "constraint with a `week` or `month` window",
+          ctx.uc.name));
+    }
+    if (!t.time_agg) {
+      outside.push_back(t);
+    }
+  }
+  if (outside.empty()) {
+    return;
+  }
+  std::optional<std::pair<SparseRow, double>> first;
+  for (const auto& b : window.blocks) {
+    const auto& stage = *ctx.timeline->stage_lps[b.stage];
+    LowerCtx block_ctx {
+        .sc = ctx.sc,
+        .scenario = ctx.scenario,
+        .stage = stage,
+        .block = stage.blocks()[b.block],
+        .param_map = ctx.param_map,
+        .uc = ctx.uc,
+        .ctype = ctx.ctype,
+        .is_debug = ctx.is_debug,
+        .is_strict = ctx.is_strict,
+        .lp = ctx.lp,
+        .block_ordinal = b.block,
+        .resolve_cache =
+            b.stage == ctx.timeline->current ? ctx.resolve_cache : nullptr,
+        .warned_unreachable = ctx.warned_unreachable,
+        .interp_cache = ctx.interp_cache,
+    };
+    SparseRow row;
+    const auto res = build_row_from_terms(block_ctx, outside, 1.0, row);
+    if (!first) {
+      first.emplace(std::move(row), res.param_shift);
+      continue;
+    }
+    const auto& [row0, shift0] = *first;
+    constexpr double tol = 1e-12;
+    if (!std::ranges::equal(row0.cmap, row.cmap)
+        || std::abs(shift0 - res.param_shift) > tol * (1.0 + std::abs(shift0)))
+    {
+      throw std::runtime_error(std::format(
+          "user_constraint '{}': a term outside the `{}` window changes from "
+          "block to block, and the constraint has one row per window.  Put "
+          "it inside a `sum{{...}}` or `mean{{...}}` over the same window",
+          ctx.uc.name,
+          time_window_name(
+              expr_calendar_window(expr).value_or(TimeWindow::Month))));
+    }
+  }
+}
+
 // Recursive row-builder.  Handles element / sum / param terms directly
 // and lowers `abs`, `min`/`max`, `if` wrappers into auxiliary columns
 // and helper rows on the fly.
@@ -1555,11 +1853,13 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
         ref.attribute = sum_ref.attribute;
         handle_dropped_term(ctx, ref, suppressed);
       }
-      if (row.size() > before) {
+      // Fold the per-element offset sum (Option C demand, values that
+      // `lp_reduction` made constant) onto the RHS via the existing
+      // param_shift mechanism.  A member can have only a constant, and a
+      // column can be in the row already: neither adds an entry to it.
+      out.param_shift += sum_offset_shift;
+      if (row.size() > before || sum_offset_shift != 0.0) {
         out.has_vars = true;
-        // Fold the per-element offset sum (Option C demand etc.)
-        // onto the RHS via the existing param_shift mechanism.
-        out.param_shift += sum_offset_shift;
         if (ctx.is_debug) {
           SPDLOG_INFO(
               "  user_constraint '{}' block {}: "
@@ -1581,6 +1881,10 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
       // at ONE block; this sums over TIME.  Over RATE vars the `Duration`
       // weight applies Δt_b so the time-sum is energy (feedback_stage_avg).
       const auto& agg = *term.time_agg;
+      if (is_multi_stage_window(agg.window)) {
+        lower_time_window(ctx, agg, coef, row, out);
+        continue;
+      }
       const std::size_t before = row.size();
 
       // Collect the window's blocks (chronological), each paired with its
@@ -1623,9 +1927,19 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
         }
       }
 
+      // `mean{...}`: hours of the window (not read by the sums).
+      const double window_hours =
+          std::ranges::fold_left(window_blocks,
+                                 0.0,
+                                 [](double hours, const auto& b)
+                                 { return hours + b.first->duration(); });
       for (const auto& [blk_ptr, ord] : window_blocks) {
-        const double weight =
-            (agg.weight == TimeAggWeight::Duration) ? blk_ptr->duration() : 1.0;
+        double weight = 1.0;
+        if (agg.weight == TimeAggWeight::Duration) {
+          weight = blk_ptr->duration();
+        } else if (agg.weight == TimeAggWeight::Mean && window_hours > 0.0) {
+          weight = blk_ptr->duration() / window_hours;
+        }
         LowerCtx inner_ctx {
             .sc = ctx.sc,
             .scenario = ctx.scenario,
@@ -1664,7 +1978,9 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
             agg.window == TimeWindow::Stage ? "stage" : "day",
             row.size() - before,
             window_blocks.size(),
-            agg.weight == TimeAggWeight::Duration ? "duration" : "count");
+            agg.weight == TimeAggWeight::Duration   ? "duration"
+                : agg.weight == TimeAggWeight::Mean ? "mean"
+                                                    : "count");
       }
       continue;
     }
@@ -1925,6 +2241,25 @@ namespace
                                 stage.discount_factor());
 }
 
+/// Objective coefficient of the slack of a `week` / `month` row.
+[[nodiscard]] double calendar_slack_cost(const ConstraintExpr& expr,
+                                         const BlockWindow& window,
+                                         Real penalty,
+                                         PenaltyClass penalty_class,
+                                         const ScenarioLP& scenario,
+                                         const StageLP& stage)
+{
+  const bool rate =
+      penalty_class == PenaltyClass::Raw
+      && std::ranges::all_of(
+          expr.terms,
+          [](const ConstraintTerm& t)
+          { return !t.time_agg || t.time_agg->weight == TimeAggWeight::Mean; });
+  return span_soft_slack_cost(
+             penalty, penalty_class, window.hours, scenario, stage)
+      * (rate ? window.hours : 1.0) * window.occurrences;
+}
+
 }  // namespace
 
 namespace
@@ -2119,6 +2454,22 @@ UserConstraintLP::UserConstraintLP(const UserConstraint& uc, InputContext& ic)
   m_references_commitment_ =
       m_expr_ != nullptr && expr_references_class(*m_expr_, "commitment");
 
+  // `rolling`, `week` and `month` choose their own rows: one per block, or
+  // one per window.  A coarse scope or `daily_sum` would add a second rule.
+  if (m_expr_ != nullptr && expr_has_multi_stage_window(*m_expr_)) {
+    const bool daily = uc.daily_sum.value_or(false)
+        || (uc.directive.has_value() && uc.directive->implies_daily_sum());
+    if (m_scope_ != ConstraintScope::Block || daily) {
+      throw std::runtime_error(std::format(
+          "user_constraint '{}': a rolling / week / month window cannot be "
+          "combined with {}; remove it (`week` and `month` already write one "
+          "row per window)",
+          uc.name,
+          daily ? std::string {"daily_sum"}
+                : std::format("scope {}", scope_name(m_scope_))));
+    }
+  }
+
   // ── G11 no-silent-collapse guard ──────────────────────────────────────────
   // A coarse scope (`stage`/`phase`/`global`) builds ONE representative LP row
   // (see `build_coarse_row`), so a `sum{...}` time-aggregation window FINER
@@ -2212,7 +2563,9 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
   if (!in_range(domain.scenarios, scenario.uid())) {
     return true;
   }
-  if (!in_range(domain.stages, stage.uid())) {
+  if (!in_range(domain.stages, stage.uid())
+      || !is_stage_kind(domain.stage_kind, stage))
+  {
     return true;
   }
 
@@ -2565,6 +2918,25 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
     return true;
   }
 
+  // Time windows: the stages they may span, and for `week` / `month` the
+  // blocks of this stage that hold a row.
+  std::optional<UcTimeline> timeline;
+  std::map<std::size_t, BlockWindow> calendar_rows;
+  const auto calendar = expr_calendar_window(expr);
+  if (expr_has_multi_stage_window(expr)) {
+    timeline = make_uc_timeline(sc, stage);
+    if (calendar) {
+      const auto in_domain = [&](std::size_t s, std::size_t b)
+      {
+        const auto& st = *timeline->stage_lps[s];
+        return is_stage_active(st) && in_range(domain.stages, st.uid())
+            && is_stage_kind(domain.stage_kind, st)
+            && in_range(domain.blocks, st.blocks()[b].uid());
+      };
+      calendar_rows = uc_calendar_rows(*timeline, uc, *calendar, in_domain);
+    }
+  }
+
   // 0-based ordinal of the current block within the stage's full block
   // list (incremented for every block, not just in-domain ones) so a
   // per-block `coeff_profile` indexes consistently with the stage's
@@ -2575,6 +2947,10 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
     const std::size_t this_ordinal = block_ordinal++;
     if (!in_range(domain.blocks, block.uid())) {
       continue;
+    }
+    const auto calendar_row = calendar_rows.find(this_ordinal);
+    if (calendar && calendar_row == calendar_rows.end()) {
+      continue;  // not the last block of a week / month
     }
 
     SparseRow row;
@@ -2605,7 +2981,11 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
         .resolve_cache = &resolve_cache,
         .warned_unreachable = &m_warned_unreachable_,
         .interp_cache = m_interp_cache_.get(),
+        .timeline = timeline ? &*timeline : nullptr,
     };
+    if (calendar) {
+      check_calendar_row_terms(lctx, expr, calendar_row->second);
+    }
 
     const auto build_res = build_row_from_terms(lctx, expr.terms, 1.0, row);
     const bool has_vars = build_res.has_vars;
@@ -2617,6 +2997,22 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
           "at block {} (first block of a later phase) — row not emitted",
           uc.name,
           block.uid());
+      continue;
+    }
+
+    if (build_res.missing_hours) {
+      if (!sc.silent_flatten_pass()) {
+        warn_once_per_key(
+            std::format("user_constraint:window:{}", uc.name),
+            "user_constraint '{}': no row at stage {} block {} (and other "
+            "windows cut by the horizon): the window has hours before or "
+            "after the known ones, and only a limit from above of "
+            "non-negative variables holds without them.  `mean{{b in week}}` "
+            "and `mean{{b in month}}` are valid on a cut window",
+            uc.name,
+            stage.uid(),
+            block.uid());
+      }
       continue;
     }
 
@@ -2648,12 +3044,24 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
     // because `PenaltyClass::HydroFlow` converts $/m³ → $/(m³/s) via
     // `× duration[h] × 3600`, and block duration is per-block.
     if (is_soft) {
-      const auto block_penalty = block_soft_slack_cost(
-          penalty, m_penalty_class_, scenario, stage, block);
+      // One slack per week / month: a total of the window, like a day row.
+      // The slack of a `mean` is a rate and costs over its hours.
+      const auto block_penalty = calendar
+          ? calendar_slack_cost(expr,
+                                calendar_row->second,
+                                penalty,
+                                m_penalty_class_,
+                                scenario,
+                                stage)
+          : block_soft_slack_cost(
+                penalty, m_penalty_class_, scenario, stage, block);
+      const auto cost_scale =
+          calendar ? ConstraintScaleType::Energy : ConstraintScaleType::Power;
       const auto block_ctx =
           make_block_context(scenario.uid(), stage.uid(), block.uid());
       const auto slack_col = lp.add_col(SparseCol {
           .cost = block_penalty,
+          .cost_scale_type = cost_scale,
           .class_name = Element::class_name.full_name(),
           .variable_name = soft_needs_neg ? slack_pos_col_name : slack_col_name,
           .variable_uid = uid(),
@@ -2681,6 +3089,7 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
       if (soft_needs_neg) {
         const auto slack_neg_col = lp.add_col(SparseCol {
             .cost = block_penalty,
+            .cost_scale_type = cost_scale,
             .class_name = Element::class_name.full_name(),
             .variable_name = slack_neg_col_name,
             .variable_uid = uid(),
@@ -2995,7 +3404,9 @@ bool UserConstraintLP::build_phase_cell_row(const SystemContext& sc,
   }
   // Last in-domain stage with at least one in-domain block.
   for (const auto& stage : std::ranges::reverse_view(stages)) {
-    if (!is_stage_active(stage) || !in_range(domain.stages, stage.uid())) {
+    if (!is_stage_active(stage) || !in_range(domain.stages, stage.uid())
+        || !is_stage_kind(domain.stage_kind, stage))
+    {
       continue;
     }
     const BlockLP* rep_block = nullptr;

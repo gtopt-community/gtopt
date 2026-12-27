@@ -755,6 +755,7 @@ class TestLajaWriter:
 
         cfg = dict(laja_config)
         cfg["q_hoya_inter"] = [60.0, 80.0]
+        cfg["irrigation_options"] = {"laja_mixed_generation": "riego_cap"}
         writer = LajaWriter(cfg, stage_parser=_Stages())
 
         carrier = next(
@@ -808,7 +809,12 @@ class TestLajaWriter:
         cfg = dict(laja_config)
         cfg["q_hoya_inter"] = [60.0, 80.0, 60.0, 60.0]
         cfg["hoya_flow_refs"] = ["HoyaA", "HoyaB"]
-        cfg["irrigation_options"] = {"laja_qdefm_inflow": "hydrology"}
+        # One cap row for every month, and the rule instead of the table.
+        cfg["irrigation_options"] = {
+            "laja_qdefm_inflow": "hydrology",
+            "laja_mixed_generation": "riego_cap",
+            "operation_tables": "rules",
+        }
         if seepage:
             cfg["filtration_segments"] = [
                 {"volume": 0.0, "slope": 0.0, "constant": 10.0},
@@ -1224,9 +1230,16 @@ class TestLajaWriter:
     def test_usage_cost_elec(self, laja_config):
         """Electric usage cost is a NEGATIVE uvalue (PLP charges qde flow).
 
-        Only under ``rules_mode = legacy``: hard_first drops it.
+        Only with ``laja_electric_cost = plp`` under ``rules_mode = legacy``:
+        the agreement model and hard_first drop it.
         """
-        writer = LajaWriter({**laja_config, "rules_mode": "legacy"})
+        writer = LajaWriter(
+            {
+                **laja_config,
+                "rules_mode": "legacy",
+                "irrigation_options": {"laja_electric_cost": "plp"},
+            }
+        )
         elec = next(
             fr for fr in writer.flow_rights if fr["name"] == "laja_der_electrico"
         )

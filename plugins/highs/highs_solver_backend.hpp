@@ -176,6 +176,9 @@ public:
   /// True when the loaded model has an integer / binary column.
   [[nodiscard]] bool model_is_mip() const;
   [[nodiscard]] bool has_mip_incumbent() const override;
+  /// Best bound proven by the last solve (see `SolverBackend::best_bound`).
+  [[nodiscard]] std::optional<SolverBound> best_bound() const override;
+  [[nodiscard]] std::optional<bool> accepted_relaxed_tolerance() const override;
   [[nodiscard]] bool is_abandoned() const override;
   [[nodiscard]] std::pair<int, std::string> raw_status() const override;
   [[nodiscard]] std::optional<SolutionQuality> solution_quality()

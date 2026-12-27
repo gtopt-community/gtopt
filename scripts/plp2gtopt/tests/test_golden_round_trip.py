@@ -19,7 +19,15 @@ from plp2gtopt.plp2gtopt import convert_plp_case
 _CASES_DIR = Path(__file__).parent.parent.parent / "cases"
 _PLP_MIN_1BUS = _CASES_DIR / "plp_min_1bus"
 _GOLDEN_DIR = Path(__file__).parent / "fixtures"
-_GOLDEN = _GOLDEN_DIR / "plp_min_1bus_golden.json"
+
+#: One golden per cut sharing: the mode PLP uses, written out so that a new
+#: default does not move it, and the default of the converter (no option).
+_VARIANTS = [
+    pytest.param(
+        {"cut_sharing_mode": "multicut"}, "plp_min_1bus_golden.json", id="multicut"
+    ),
+    pytest.param({}, "plp_min_1bus_default_golden.json", id="default"),
+]
 
 
 def _canonicalise(path: Path) -> str:
@@ -29,9 +37,11 @@ def _canonicalise(path: Path) -> str:
 
 
 @pytest.mark.integration
-def test_plp_min_1bus_golden_json_round_trip(tmp_path):
+@pytest.mark.parametrize(("extra", "golden_name"), _VARIANTS)
+def test_plp_min_1bus_golden_json_round_trip(tmp_path, extra, golden_name):
     """plp_min_1bus → JSON output is byte-stable against the golden fixture."""
 
+    golden = _GOLDEN_DIR / golden_name
     out_dir = tmp_path / "plp_min_1bus"
     out_dir.mkdir(parents=True, exist_ok=True)
     opts = {
@@ -39,6 +49,7 @@ def test_plp_min_1bus_golden_json_round_trip(tmp_path):
         "output_dir": out_dir,
         "output_file": out_dir / "plp_min_1bus.json",
         "hydrologies": "1",
+        **extra,
     }
 
     convert_plp_case(opts)
@@ -49,20 +60,20 @@ def test_plp_min_1bus_golden_json_round_trip(tmp_path):
 
     if os.environ.get("PYTEST_UPDATE_GOLDEN"):
         _GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
-        _GOLDEN.write_text(canonical, encoding="utf-8")
+        golden.write_text(canonical, encoding="utf-8")
         pytest.skip(
-            f"golden fixture written to {_GOLDEN}; re-run without "
+            f"golden fixture written to {golden}; re-run without "
             "PYTEST_UPDATE_GOLDEN to verify"
         )
 
-    if not _GOLDEN.exists():
+    if not golden.exists():
         pytest.skip(
-            f"golden fixture missing: {_GOLDEN}; create it with "
+            f"golden fixture missing: {golden}; create it with "
             "PYTEST_UPDATE_GOLDEN=1 python -m pytest "
             "plp2gtopt/tests/test_golden_round_trip.py -q"
         )
 
-    expected = _GOLDEN.read_text(encoding="utf-8")
+    expected = golden.read_text(encoding="utf-8")
     assert canonical == expected, (
         "plp_min_1bus.json output changed; if intentional, refresh with "
         "PYTEST_UPDATE_GOLDEN=1 python -m pytest "

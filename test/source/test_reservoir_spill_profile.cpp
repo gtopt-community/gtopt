@@ -139,7 +139,9 @@ enum class SpillPath : uint8_t
   ProfileResult r {.obj = li.get_obj_value(), .rows = li.get_numrows()};
   const auto sol = li.get_col_sol();
   for (const auto& block : t.blocks()) {
-    r.spill.push_back(sol[cols->at(block.uid())]);
+    // `lp_reduction`: a closed block has no column.
+    const auto it = cols->find(block.uid());
+    r.spill.push_back(it != cols->end() ? sol[it->second] : 0.0);
   }
   return r;
 }

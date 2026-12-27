@@ -55,6 +55,18 @@
 #ifndef CUOPT_CROSSOVER_BACKEND
 #  define CUOPT_CROSSOVER_BACKEND "crossover_backend"
 #endif
+// Barrier tolerances (cuOpt fork); older headers do not define the keys.
+#ifndef CUOPT_BARRIER_FEASIBILITY_TOLERANCE
+#  define CUOPT_BARRIER_FEASIBILITY_TOLERANCE "barrier_feasibility_tolerance"
+#endif
+#ifndef CUOPT_BARRIER_COMPLEMENTARITY_TOLERANCE
+#  define CUOPT_BARRIER_COMPLEMENTARITY_TOLERANCE \
+    "barrier_complementarity_tolerance"
+#endif
+#ifndef CUOPT_BARRIER_OBJECTIVE_GAP_TOLERANCE
+#  define CUOPT_BARRIER_OBJECTIVE_GAP_TOLERANCE \
+    "barrier_objective_gap_tolerance"
+#endif
 #ifndef CUOPT_CROSSOVER_HIGHS_CLEANUP
 #  define CUOPT_CROSSOVER_HIGHS_CLEANUP "crossover_highs_cleanup"
 #endif
@@ -69,10 +81,12 @@
 #include <gtopt/cuopt_mip_defaults.hpp>
 #include <gtopt/cuopt_mip_start.hpp>
 #include <gtopt/cuopt_pdlp_scaling.hpp>
+#include <gtopt/cuopt_point_check.hpp>
 #include <gtopt/cuopt_presolve_default.hpp>
 #include <gtopt/cuopt_remote_guard.hpp>
 #include <gtopt/cuopt_solution_read.hpp>
 #include <gtopt/cuopt_solve_attempt.hpp>
+#include <gtopt/cuopt_stopping_criterion.hpp>
 #include <gtopt/cuopt_tolerances.hpp>
 #include <gtopt/cuopt_version.hpp>
 #include <gtopt/cuopt_vertex_check.hpp>
@@ -461,6 +475,9 @@ static_assert(CUOPT_TERMINATION_STATUS_UNBOUNDED == 3);
 static_assert(CUOPT_TERMINATION_STATUS_ITERATION_LIMIT == 4);
 static_assert(CUOPT_TERMINATION_STATUS_TIME_LIMIT == 5);
 static_assert(CUOPT_TERMINATION_STATUS_PRIMAL_FEASIBLE == 7);
+#ifdef CUOPT_TERMINATION_STATUS_FEASIBLE_FOUND
+static_assert(CUOPT_TERMINATION_STATUS_FEASIBLE_FOUND == 8);
+#endif
 #ifdef CUOPT_TERMINATION_STATUS_INTERRUPTED
 static_assert(CUOPT_TERMINATION_STATUS_INTERRUPTED
               == k_cuopt_termination_interrupted);
@@ -647,6 +664,76 @@ void warn_if_barrier_interior(cuOptSolution solution,
       });
 }
 
+// ---- LP stopping criterion ------------------------------------------------
+
+#ifdef CUOPT_SOLUTION_ATTR_LP_STOPPING_CRITERION
+static_assert(CUOPT_SOLUTION_ATTR_LP_STOPPING_CRITERION
+              == k_cuopt_attr_lp_stopping_criterion);
+static_assert(CUOPT_SOLUTION_ATTR_LP_RELATIVE_OBJECTIVE_GAP
+              == k_cuopt_attr_lp_relative_objective_gap);
+static_assert(CUOPT_LP_STOPPING_CRITERION_NOT_REPORTED
+              == k_cuopt_criterion_not_reported);
+static_assert(CUOPT_LP_STOPPING_CRITERION_REQUESTED
+              == k_cuopt_criterion_requested);
+static_assert(CUOPT_LP_STOPPING_CRITERION_DEFAULT == k_cuopt_criterion_default);
+static_assert(CUOPT_LP_STOPPING_CRITERION_RELAXED == k_cuopt_criterion_relaxed);
+static_assert(CUOPT_LP_STOPPING_CRITERION_VERTEX == k_cuopt_criterion_vertex);
+#endif
+
+/// What the barrier is asked for by @p settings, tuning file included.
+/// Caller holds `g_cuopt_global_mutex`.
+[[nodiscard]] CuOptBarrierTolerances read_barrier_tolerances(
+    cuOptSolverSettings settings)
+{
+  const auto read = [settings](const char* name) -> std::optional<double>
+  {
+    cuopt_float_t value = 0.0;
+    return cuOptGetFloatParameter(settings, name, &value) == CUOPT_SUCCESS
+        ? std::optional<double> {value}
+        : std::nullopt;
+  };
+  return {
+      .feasibility = read(CUOPT_BARRIER_FEASIBILITY_TOLERANCE),
+      .complementarity = read(CUOPT_BARRIER_COMPLEMENTARITY_TOLERANCE),
+      .objective_gap = read(CUOPT_BARRIER_OBJECTIVE_GAP_TOLERANCE),
+  };
+}
+
+/// Whether the Optimal LP @p solution missed the requested tolerances
+/// (cuopt_stopping_criterion.hpp); warns once per process when it only met
+/// the relaxed ones.  Caller holds `g_cuopt_global_mutex`.
+[[nodiscard]] std::optional<bool> read_accepted_relaxed_tolerance(
+    cuOptSolution solution, cuOptSolverSettings settings)
+{
+  cuopt_int_t criterion = k_cuopt_criterion_not_reported;
+  if (cuOptGetSolutionIntAttribute(
+          solution, k_cuopt_attr_lp_stopping_criterion, &criterion)
+      != CUOPT_SUCCESS)
+  {
+    return std::nullopt;
+  }
+  if (criterion == k_cuopt_criterion_relaxed) {
+    static std::once_flag warned;
+    std::call_once(
+        warned,
+        [solution]
+        {
+          cuopt_float_t gap = 0.0;
+          const bool measured =
+              cuOptGetSolutionFloatAttribute(
+                  solution, k_cuopt_attr_lp_relative_objective_gap, &gap)
+              == CUOPT_SUCCESS;
+          SPDLOG_WARN(
+              "{}",
+              cuopt_relaxed_end_warning(measured ? std::optional<double> {gap}
+                                                 : std::nullopt));
+        });
+  }
+  return cuopt_accepted_relaxed_tolerance(
+      static_cast<int>(criterion),
+      cuopt_asked_beyond_default(read_barrier_tolerances(settings)));
+}
+
 /// The vertex-check mode: GTOPT_CUOPT_VERTEX_CHECK, default demote; an
 /// unknown value warns once and keeps the default.
 CuOptVertexCheckMode cuopt_vertex_check_mode()
@@ -699,6 +786,60 @@ bool cuopt_result_passes_vertex_check(const CuOptModel& model,
   const bool keep = cuopt_vertex_check_keeps(mode, r);
   SPDLOG_WARN("{}", cuopt_vertex_check_message(r, !keep));
   return keep;
+}
+
+/// Check the point of a MIP solve against the model
+/// (cuopt_point_check.hpp), at the tolerances @p settings really holds.
+/// Returns false when it must be refused.
+bool cuopt_mip_point_passes_check(const CuOptModel& model,
+                                  const std::vector<double>& x,
+                                  cuOptSolverSettings settings,
+                                  int termination)
+{
+  CuOptPointTolerances tol;
+  const auto read_back = [settings](const char* name, double& value)
+  {
+    cuopt_float_t v = 0.0;
+    if (cuOptGetFloatParameter(settings, name, &v) == CUOPT_SUCCESS
+        && std::isfinite(v) && v >= 0.0)
+    {
+      value = v;
+    }
+  };
+  read_back(CUOPT_MIP_ABSOLUTE_TOLERANCE, tol.absolute);
+  read_back(CUOPT_MIP_RELATIVE_TOLERANCE, tol.relative);
+  read_back(CUOPT_MIP_INTEGRALITY_TOLERANCE, tol.integrality);
+  cuopt_int_t scaling = -1;  // not readable: assume it is on
+  if (cuOptGetIntegerParameter(settings, CUOPT_MIP_SCALING, &scaling)
+          == CUOPT_SUCCESS
+      && scaling == CUOPT_MIP_SCALING_OFF)
+  {
+    tol.row_scale = 1.0;
+  }
+  const auto r = cuopt_check_point(
+      model.col_lb,
+      model.col_ub,
+      model.row_lb,
+      model.row_ub,
+      model.row_entries,
+      [&model](std::size_t j) { return model.col_type[j] == CUOPT_INTEGER; },
+      x,
+      tol);
+  if (!r.ok()) {
+    SPDLOG_ERROR(
+        "cuopt: the MIP solution (termination status {}) violates {}; "
+        "refused, treated as a numerical error",
+        termination,
+        cuopt_point_violation_text(r.refused));
+    return false;
+  }
+  if (r.tolerated.fault != CuOptPointFault::none) {
+    SPDLOG_DEBUG(
+        "cuopt: the MIP solution violates {} in the units of the model; "
+        "accepted, cuOpt checks scaled rows",
+        cuopt_point_violation_text(r.tolerated));
+  }
+  return true;
 }
 
 }  // namespace
@@ -1139,6 +1280,10 @@ void CuOptSolverBackend::solve_()
   const int ncols = m_model_.num_cols;
   const int nrows = m_model_.num_rows;
 
+  // What describes the last solve only (the vectors stay: warm start).
+  m_sol_.bound.reset();
+  m_sol_.relaxed_tolerance.reset();
+
   // 1) Lower the row-major model into cuOpt's CSR ranged-problem arrays.
   const auto lowered = lower_model(m_model_);
 
@@ -1534,7 +1679,9 @@ void CuOptSolverBackend::solve_()
       settings, CUOPT_LOG_TO_CONSOLE, m_options_.log_level > 0 ? 1 : 0);
   if (m_options_.threads > 0) {
     cuOptSetIntegerParameter(
-        settings, CUOPT_NUM_CPU_THREADS, m_options_.threads);
+        settings,
+        CUOPT_NUM_CPU_THREADS,
+        cuopt_cpu_threads(m_options_.threads, is_mip_model));
   }
 
   // File-based logging: when the framework requested ``log_mode=detailed`` it
@@ -1632,6 +1779,32 @@ void CuOptSolverBackend::solve_()
             name,
             value);
       }
+    }
+  }
+
+  // Knapsack cuts left on by the tuning file make the MIP bound invalid:
+  // report none then.  Read back from cuOpt, so a rejected value counts as
+  // what cuOpt really holds.
+  bool mip_bound_trusted = true;
+  if (is_mip_model) {
+    cuopt_int_t knapsack = -1;
+    const bool known =
+        cuOptGetIntegerParameter(settings, CUOPT_MIP_KNAPSACK_CUTS, &knapsack)
+        == CUOPT_SUCCESS;
+    const auto gate = cuopt_gate_version(loaded_cuopt_version());
+    mip_bound_trusted = cuopt_mip_bound_is_trusted(
+        known ? std::optional {static_cast<int>(knapsack)} : std::nullopt,
+        gate.major,
+        gate.minor);
+    if (!mip_bound_trusted) {
+      static std::once_flag warned_knapsack_bound;
+      std::call_once(warned_knapsack_bound,
+                     []
+                     {
+                       SPDLOG_WARN("{}",
+                                   cuopt_mip_bound_untrusted_message(
+                                       loaded_cuopt_version_text()));
+                     });
     }
   }
 
@@ -1752,6 +1925,36 @@ void CuOptSolverBackend::solve_()
         m_sol_.termination = CUOPT_TERMINATION_STATUS_NUMERICAL_ERROR;
         return;
       }
+      if (read_ok && term == CUOPT_TERMINATION_STATUS_OPTIMAL) {
+        m_sol_.relaxed_tolerance =
+            read_accepted_relaxed_tolerance(solution, settings);
+        m_sol_.bound = m_sol_.lp_bound(m_model_.row_entries,
+                                       m_model_.row_lb,
+                                       m_model_.row_ub,
+                                       m_model_.col_lb,
+                                       m_model_.col_ub,
+                                       m_model_.col_obj,
+                                       m_model_.obj_offset);
+      }
+    } else if (read_ok && cuopt_mip_claims_point(term)
+               && !cuopt_mip_point_passes_check(
+                   m_model_, m_sol_.primal, settings, term))
+    {
+      m_sol_ = CuOptSolutionCache {};
+      m_sol_.solved = true;
+      m_sol_.termination = CUOPT_TERMINATION_STATUS_NUMERICAL_ERROR;
+      return;
+    } else if (read_ok && mip_bound_trusted) {
+      // Tree bound, objective offset included; not finite when the solve
+      // ended before the root LP.  Approximate: the root LP may come from
+      // PDLP, and the C API does not say so.
+      cuopt_float_t bound = 0.0;
+      if (cuOptGetSolutionBound(solution, &bound) == CUOPT_SUCCESS
+          && std::isfinite(bound))
+      {
+        m_sol_.bound =
+            SolverBound {.value = bound, .from_mip = true, .approximate = true};
+      }
     }
     m_sol_.solved = true;
     if (!read_ok) {
@@ -1822,6 +2025,16 @@ bool CuOptSolverBackend::is_proven_optimal() const
       && m_sol_.termination == CUOPT_TERMINATION_STATUS_OPTIMAL;
 }
 
+std::optional<SolverBound> CuOptSolverBackend::best_bound() const
+{
+  return m_sol_.solved ? m_sol_.bound : std::nullopt;
+}
+
+std::optional<bool> CuOptSolverBackend::accepted_relaxed_tolerance() const
+{
+  return m_sol_.solved ? m_sol_.relaxed_tolerance : std::nullopt;
+}
+
 bool CuOptSolverBackend::has_mip_incumbent() const
 {
   if (!m_sol_.solved
@@ -1832,11 +2045,7 @@ bool CuOptSolverBackend::has_mip_incumbent() const
   }
   // cuOpt reports an aborted MIP that found an integer-feasible point as
   // FEASIBLE_FOUND (time / iteration limit with an incumbent).
-  return m_sol_.termination == CUOPT_TERMINATION_STATUS_OPTIMAL
-#ifdef CUOPT_TERMINATION_STATUS_FEASIBLE_FOUND
-      || m_sol_.termination == CUOPT_TERMINATION_STATUS_FEASIBLE_FOUND
-#endif
-      ;
+  return cuopt_mip_claims_point(m_sol_.termination);
 }
 
 std::pair<int, std::string> CuOptSolverBackend::raw_status() const

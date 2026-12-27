@@ -4,8 +4,17 @@ gtopt checks a case twice before it builds any LP:
 
 - `validate_planning()` — referential integrity, ranges, option
   consistency, model sanity (about 50 check families);
-- `check_bound_consistency()` — the effective per-(stage, block) bounds
-  of every element, inline and file-backed (`sanity_options.bound_check`).
+- `check_input_data()` — the checks that read the input tables, each
+  table once: `check_bound_consistency()`, the effective per-(stage,
+  block) bounds of every element (`sanity_options.bound_check`), and
+  `check_input_values()`, the sign and size of the values
+  ([value checks](planning-options.md#value-checks)).
+
+`gtopt --check-options` runs both and stops before the LP: exit code 0
+when the input is valid, 2 when it is not.  It loads no solver plugin and
+writes no result.  Three things are left to the run: the element names in
+user constraints (resolved when the LP is built), the case credential and
+run policy, and the tables of a sealed case.
 
 Both run on a small, reusable framework (`include/gtopt/validation/`)
 that other projects building on gtopt's sources (gtopt-stability, …)
@@ -19,6 +28,9 @@ use for their own validators.  It has no dependency on `Planning`.
 | `validation/check_registry.hpp` | `CheckCost`, `CheckFamily<Ctx>`, `CheckRegistry<Ctx>` |
 | `validation/check_runner.hpp` | `run_checks()`, `CheckRunOptions`, `CheckRunReport`, `ValidationExecutor` |
 | `validation/report.hpp` | `log_validation_result()`, `validation_result_to_json()` |
+| `validation/input_table.hpp` | Reads one input table for a check |
+| `validation/input_schedules.hpp` | `Resolver` (a field per stage and block, or its lowest and highest value; each table read once), `Sched`, `StageInfo` |
+| `validation/input_values.hpp` | `check_input_values()` |
 | `json/json_validation.hpp` | daw_json_link contracts of the JSON report |
 
 ### Findings

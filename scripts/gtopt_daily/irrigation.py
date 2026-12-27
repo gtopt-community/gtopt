@@ -260,6 +260,8 @@ def add_daily_drawdown_limits(
         k = _segment_at(segments, volume)
         limit = segments[k]["intercept"] + segments[k]["slope"] * volume
         out.append({"reservoir": name, "volume": volume, "m3s": limit})
+        # plexos2gtopt has the same rule from the PCP rows: the order replaces it
+        rows[:] = [r for r in rows if r.get("name") != f"{name}_descenso_diario"]
         terms = (f"reservoir('{name}').extraction", f"reservoir('{name}').drain")
         uid = 1 + max((int(r.get("uid", 0)) for r in rows), default=0)
         rows.append(

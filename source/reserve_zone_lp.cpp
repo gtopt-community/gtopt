@@ -161,6 +161,7 @@ std::expected<void, Error> add_requirement(const std::string_view cname,
       // Optimum-neutral; the requirement column output reads 0.
       close_row(0.0);
       rr_rows[buid] = lp.add_row(std::move(rr_row));
+      add_zero_cell(rr.zero_cells, scenario, stage, buid);
     } else if (block_rcost) {
       // Priced slack branch (soft requirement): emit the bookkeeping
       // requirement column and the row `Σ pf · prov − rcol ≥ 0`.  The
@@ -669,6 +670,8 @@ bool ReserveZoneLP::add_dynamic_requirements(const SystemContext& sc,
       // rows and the LMP picks up a `demand_coef · lf · μ` term.
       dcol = lp.add_col({
           .lowb = -DblMax,
+          // Free on purpose: the `dsys` row below fixes its value.
+          .structural_free = true,
           .scale = TermColScale,
           .class_name = cname,
           .variable_name = DsysName,
@@ -1307,12 +1310,14 @@ bool ReserveZoneLP::add_to_output(OutputContext& out) const
   // RequirementValues.  The columns stay visible to PAMPL (`up` / `dn`).
   if (ur.plane_evals.empty()) {
     out.add_col_sol(cname, UrequirementName, pid, ur.requirement_cols);
+    out.add_col_sol_zeros(cname, UrequirementName, pid, ur.zero_cells);
   }
   out.add_col_cost(cname, UrequirementName, pid, ur.requirement_cols);
   out.add_row_dual(cname, UrequirementName, pid, ur.requirement_rows);
 
   if (dr.plane_evals.empty()) {
     out.add_col_sol(cname, DrequirementName, pid, dr.requirement_cols);
+    out.add_col_sol_zeros(cname, DrequirementName, pid, dr.zero_cells);
   }
   out.add_col_cost(cname, DrequirementName, pid, dr.requirement_cols);
   out.add_row_dual(cname, DrequirementName, pid, dr.requirement_rows);

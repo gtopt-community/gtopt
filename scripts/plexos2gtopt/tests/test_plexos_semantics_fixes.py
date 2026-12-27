@@ -739,10 +739,19 @@ def test_e2e_merit_order(tmp_path: Path) -> None:
 
 @_NEEDS_GTOPT
 @pytest.mark.parametrize(
-    ("mode", "expected"), [("daily", 163_200.0), ("legacy", 144_000.0)]
+    ("mode", "limits", "expected"),
+    [
+        ("daily", "native", 163_200.0),
+        ("daily", "constraints", 163_200.0),
+        ("legacy", "native", 144_000.0),
+    ],
 )
 def test_e2e_binding_daily_fuel_cap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, expected: float
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    limits: str,
+    expected: float,
 ) -> None:
     """100 MW × 48 h; G1 60 MW @20 on fuel F_G1 with a Day cap of 24000 GJ
     on day 1 and 0 on day 2 (10 GJ/MWh); G2 @40.
@@ -776,10 +785,13 @@ def test_e2e_binding_daily_fuel_cap(
 
     monkeypatch.setattr(conv, "extract_case", _with_cache)
     cost, _out, planning = _convert_and_solve(
-        tmp_path, root, 2, plexos_fuel_day_caps=mode
+        tmp_path, root, 2, plexos_fuel_day_caps=mode, fuel_day_limits=limits
     )
     names = {u["name"] for u in planning["system"].get("user_constraint_array", [])}
-    assert ("FueMaxOffDay_G1" in names) == (mode == "daily")
+    fuels = {f["name"]: f for f in planning["system"]["fuel_array"]}
+    daily = mode == "daily"
+    assert ("FueMaxOffDay_G1" in names) == (daily and limits == "constraints")
+    assert ("max_offtake_day" in fuels["F_G1"]) == (daily and limits == "native")
     assert cost == pytest.approx(expected, rel=1e-6)
 
 
@@ -899,9 +911,19 @@ def _uc_names(planning: dict[str, Any]) -> set[str]:
 def test_fuel_caps_from_res_on_by_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    planning = _convert_mini(tmp_path, monkeypatch, _coal_records())
+    rows = _convert_mini(
+        tmp_path / "rows", monkeypatch, _coal_records(), fuel_day_limits="constraints"
+    )
+    assert _coal(rows)["max_offtake"] == pytest.approx(5000.0)
+    assert "FueMaxOffDay_Coal_A" in _uc_names(rows)
+    assert "max_offtake_day" not in _coal(rows)
+
+    # Default: the daily cap is a field of the fuel, the weekly one stays.
+    planning = _convert_mini(tmp_path / "native", monkeypatch, _coal_records())
     assert _coal(planning)["max_offtake"] == pytest.approx(5000.0)
-    assert "FueMaxOffDay_Coal_A" in _uc_names(planning)
+    assert "max_offtake_day" in _coal(planning)
+    assert _coal(planning)["max_offtake_day_cost"] == pytest.approx(1000.0)
+    assert "FueMaxOffDay_Coal_A" not in _uc_names(planning)
 
 
 def test_fuel_caps_from_res_off(

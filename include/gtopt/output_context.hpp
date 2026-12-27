@@ -441,6 +441,26 @@ public:
                      block_factor_matrix_t {});
   }
 
+  /// The 0 values of the blocks where `lp_reduction` built no column for
+  /// an active element (see `ZeroCells`).  Call it after the emit of the
+  /// columns of the same stream; the two sets of blocks are disjoint.
+  /// @p binary: status / startup / shutdown stream
+  /// (`output_dense_integer`).
+  void add_col_sol_zeros(std::string_view cname,
+                         std::string_view col_name,
+                         const Id& id,
+                         const ZeroCells& cells,
+                         bool binary = false)
+  {
+    if (cells.empty() || !emit_solution(cname)) {
+      return;
+    }
+    add_col_sol_values(cname, col_name, id, cells);
+    if (binary) {
+      mark_last_binary(ClassFieldName {cname, col_name, "sol"});
+    }
+  }
+
   /// Extras-gated variant of `add_col_sol_values`.  Same on-disk
   /// shape (`<col_name>_sol.parquet`) and same encoding; gated on
   /// `OutputFlags::extras` instead of `solution` so the caller can

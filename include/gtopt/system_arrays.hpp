@@ -112,6 +112,8 @@ constexpr void for_each_system_array(SystemT& sys, F&& f)
   f(std::string_view {"simple_commitment_array"}, sys.simple_commitment_array);
   f(std::string_view {"line_commitment_array"}, sys.line_commitment_array);
   f(std::string_view {"contingency_array"}, sys.contingency_array);
+  f(std::string_view {"flowgate_array"}, sys.flowgate_array);
+  f(std::string_view {"fuel_group_array"}, sys.fuel_group_array);
   f(std::string_view {"inertia_zone_array"}, sys.inertia_zone_array);
   f(std::string_view {"inertia_provision_array"}, sys.inertia_provision_array);
   f(std::string_view {"reliability_zone_array"}, sys.reliability_zone_array);
@@ -140,7 +142,7 @@ constexpr void for_each_system_array(SystemT& sys, F&& f)
 }
 
 /// The number of element arrays `for_each_system_array` visits.
-inline constexpr std::size_t system_array_count = 96;
+inline constexpr std::size_t system_array_count = 98;
 
 /// (uid, name) of an element; `unknown_uid` / empty when the class has
 /// no plain `uid` / `name` member.

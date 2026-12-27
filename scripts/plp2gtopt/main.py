@@ -414,6 +414,7 @@ def _apply_plp_legacy_bundle(
       | relocate_centrals   | default (#1031 table)  | none               |
       | fix_battery_bus     | cnfce                  | cenbat             |
       | fix_battery_charge  | on                     | off                |
+      | cut_sharing_mode    | none                   | multicut           |
       | plp_legacy (writer) | false                  | true               |
 
     ``irrigation_model = plp`` selects the PLP form of every Laja /
@@ -705,16 +706,6 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
             sddp_opts,
             invariant=getattr(args, "solver_invariant", False),
         )
-        # PLP-faithful cut sharing: each scene-LP carries N dedicated
-        # future-cost columns (varphi_0..N-1) and scenario-s's backward
-        # cut lands on varphi_s in every scene-LP, priced 1/N — matching
-        # PLP's source-scenario indexing (plp-agrespd.f:94) + 1/N
-        # averaging (defprbpd.f:810).  Replaces the prior `none` default
-        # (no sharing).  An explicit --cut-sharing-mode wins (applied
-        # below, where args.cut_sharing_mode is not None).  Set on the
-        # top-level opts dict (CLI plumbing); the writer threads it into
-        # sddp_options.cut_sharing_mode.
-        opts.setdefault("cut_sharing_mode", "multicut")
     # Per-line tangent count policy for tangent_signed_flow (LineWriter).
     opts["loss_tangents"] = getattr(args, "loss_tangents", DEFAULT_LOSS_TANGENTS)
     opts["single_tramo_segments"] = getattr(

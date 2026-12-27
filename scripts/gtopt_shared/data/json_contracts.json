@@ -1486,6 +1486,7 @@
     "battery",
     "mode",
     "members",
+    "status_sum",
     "startup_cost",
     "shutdown_cost",
     "noload_cost",
@@ -1522,6 +1523,10 @@
     "cold_start_cost",
     "hot_start_time",
     "cold_start_time",
+    "hot_min_up_time",
+    "warm_min_up_time",
+    "cold_min_up_time",
+    "initial_start_type",
     "max_starts",
     "min_starts",
     "starts_scope",
@@ -1539,6 +1544,7 @@
    "kinds": {
     "active": "variant",
     "battery": "variant",
+    "cold_min_up_time": "number",
     "cold_start_cost": "number",
     "cold_start_time": "number",
     "commitment_breaks": "array",
@@ -1550,12 +1556,14 @@
     "fast_start": "bool",
     "fixed_status": "variant",
     "generator": "variant",
+    "hot_min_up_time": "number",
     "hot_start_cost": "number",
     "hot_start_time": "number",
     "ini_hours_down": "number",
     "ini_hours_up": "number",
     "initial_hours": "number",
     "initial_power": "number",
+    "initial_start_type": "string",
     "initial_status": "number",
     "long_transition": "string",
     "long_transition_schedule": "array",
@@ -1572,10 +1580,10 @@
     "pmin": "variant",
     "prohibited_zones": "array",
     "ramp_allowance": "string",
-    "reserve_ramp_minutes": "number",
     "ramp_down": "variant",
     "ramp_up": "variant",
     "relax": "bool",
+    "reserve_ramp_minutes": "number",
     "shutdown_cost": "variant",
     "shutdown_ramp": "variant",
     "shutdown_trajectory": "array",
@@ -1586,19 +1594,22 @@
     "startup_tier_integrality": "string",
     "startup_trajectory": "array",
     "startup_wear_cost": "variant",
+    "status_sum": "array",
     "trajectory_step": "number",
     "transition_integrality": "string",
     "transition_status_rows": "variant",
     "type": "string",
     "uc_formulation": "string",
     "uid": "number",
+    "warm_min_up_time": "number",
     "warm_start_cost": "number",
     "wear_hour_cost": "variant",
     "wear_load_cost": "variant"
    },
    "nested": {
     "members": "CommitmentMember",
-    "prohibited_zones": "ProhibitedZone"
+    "prohibited_zones": "ProhibitedZone",
+    "status_sum": "CommitmentStatusTerm"
    },
    "required": [
     "uid",
@@ -1624,6 +1635,21 @@
    "nested": {},
    "required": [
     "generator"
+   ]
+  },
+  "CommitmentStatusTerm": {
+   "fields": [
+    "commitment",
+    "coefficient"
+   ],
+   "header": "json_commitment.hpp",
+   "kinds": {
+    "coefficient": "number",
+    "commitment": "variant"
+   },
+   "nested": {},
+   "required": [
+    "commitment"
    ]
   },
   "CommodityDemand": {
@@ -2917,6 +2943,38 @@
     "name"
    ]
   },
+  "Flowgate": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "description",
+    "lines",
+    "coefficients",
+    "min_flow",
+    "max_flow",
+    "penalty",
+    "penalty_mode"
+   ],
+   "header": "json_flowgate.hpp",
+   "kinds": {
+    "active": "variant",
+    "coefficients": "array",
+    "description": "string",
+    "lines": "array",
+    "max_flow": "variant",
+    "min_flow": "variant",
+    "name": "string",
+    "penalty": "number",
+    "penalty_mode": "string",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name"
+   ]
+  },
   "Fuel": {
    "fields": [
     "uid",
@@ -2935,7 +2993,10 @@
     "max_offtake_per_block",
     "min_offtake",
     "min_offtake_cost",
-    "min_offtake_per_block"
+    "min_offtake_per_block",
+    "max_offtake_day",
+    "max_offtake_day_cost",
+    "offtake_day_start_hour"
    ],
    "header": "json_fuel.hpp",
    "kinds": {
@@ -2946,11 +3007,14 @@
     "heat_content": "variant",
     "max_offtake": "variant",
     "max_offtake_cost": "variant",
+    "max_offtake_day": "variant",
+    "max_offtake_day_cost": "variant",
     "max_offtake_per_block": "bool",
     "min_offtake": "variant",
     "min_offtake_cost": "variant",
     "min_offtake_per_block": "bool",
     "name": "string",
+    "offtake_day_start_hour": "number",
     "price": "variant",
     "subtype": "string",
     "type": "string",
@@ -2980,6 +3044,36 @@
    "nested": {},
    "required": [
     "emission"
+   ]
+  },
+  "FuelGroup": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "description",
+    "fuels",
+    "coefficients",
+    "max_offtake_day",
+    "max_offtake_day_cost",
+    "offtake_day_start_hour"
+   ],
+   "header": "json_fuel_group.hpp",
+   "kinds": {
+    "active": "variant",
+    "coefficients": "array",
+    "description": "string",
+    "fuels": "array",
+    "max_offtake_day": "variant",
+    "max_offtake_day_cost": "variant",
+    "name": "string",
+    "offtake_day_start_hour": "number",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name"
    ]
   },
   "FuelOilDemand": {
@@ -7111,6 +7205,8 @@
     "drmax",
     "urmin",
     "drmin",
+    "output_min",
+    "output_max",
     "ur_capacity_factor",
     "dr_capacity_factor",
     "ur_provision_factor",
@@ -7173,6 +7269,8 @@
     "generator": "variant",
     "name": "string",
     "offline": "bool",
+    "output_max": "variant",
+    "output_min": "variant",
     "reactive_absorb_max": "variant",
     "reactive_cost": "variant",
     "reactive_factor": "variant",
@@ -7447,6 +7545,7 @@
     "turbine",
     "reservoir",
     "applies_to",
+    "period",
     "segments"
    ],
    "header": "json_reservoir_discharge_limit.hpp",
@@ -7454,6 +7553,7 @@
     "active": "variant",
     "applies_to": "string",
     "name": "string",
+    "period": "string",
     "reservoir": "variant",
     "segments": "array",
     "turbine": "variant",
@@ -8296,6 +8396,7 @@
     "total_scenes",
     "scenes_done",
     "scene_times",
+    "solve_bounds",
     "solver",
     "method",
     "solver_plugins",
@@ -8341,6 +8442,7 @@
     "scene_times": "array",
     "scenes_done": "link",
     "simulation_ub_mismatch": "link",
+    "solve_bounds": "array",
     "solver": "link",
     "solver_plugins": "array",
     "status": "link",
@@ -8405,7 +8507,8 @@
     "sampling",
     "periodic",
     "start_hour",
-    "commitment_breaks"
+    "commitment_breaks",
+    "start_date"
    ],
    "header": "json_stage.hpp",
    "kinds": {
@@ -8423,6 +8526,7 @@
     "period_hours": "number",
     "periodic": "bool",
     "sampling": "string",
+    "start_date": "string",
     "start_hour": "number",
     "uid": "number"
    },
@@ -8794,6 +8898,46 @@
     "stop_rule"
    ]
   },
+  "StatusSolveBound": {
+   "fields": [
+    "scene",
+    "phase",
+    "objective",
+    "best_bound",
+    "gap_abs",
+    "gap",
+    "approximate",
+    "bound_error",
+    "relaxed_tolerance",
+    "mip_skipped"
+   ],
+   "header": "json_solver_status.hpp",
+   "kinds": {
+    "approximate": "link",
+    "best_bound": "link",
+    "bound_error": "link",
+    "gap": "link",
+    "gap_abs": "link",
+    "mip_skipped": "link",
+    "objective": "link",
+    "phase": "link",
+    "relaxed_tolerance": "link",
+    "scene": "link"
+   },
+   "nested": {},
+   "required": [
+    "scene",
+    "phase",
+    "objective",
+    "best_bound",
+    "gap_abs",
+    "gap",
+    "approximate",
+    "bound_error",
+    "relaxed_tolerance",
+    "mip_skipped"
+   ]
+  },
   "System": {
    "fields": [
     "name",
@@ -8871,6 +9015,8 @@
     "simple_commitment_array",
     "line_commitment_array",
     "contingency_array",
+    "flowgate_array",
+    "fuel_group_array",
     "inertia_zone_array",
     "inertia_provision_array",
     "reliability_zone_array",
@@ -8941,7 +9087,9 @@
     "firewood_supply_array": "array",
     "flow_array": "array",
     "flow_right_array": "array",
+    "flowgate_array": "array",
     "fuel_array": "array",
+    "fuel_group_array": "array",
     "fuel_oil_demand_array": "array",
     "fuel_oil_generator_link_array": "array",
     "fuel_oil_node_array": "array",
@@ -9044,7 +9192,9 @@
     "firewood_supply_array": "FirewoodSupply",
     "flow_array": "Flow",
     "flow_right_array": "FlowRight",
+    "flowgate_array": "Flowgate",
     "fuel_array": "Fuel",
+    "fuel_group_array": "FuelGroup",
     "fuel_oil_demand_array": "FuelOilDemand",
     "fuel_oil_generator_link_array": "FuelOilGeneratorLink",
     "fuel_oil_node_array": "FuelOilNode",

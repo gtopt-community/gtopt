@@ -25,23 +25,23 @@ using gtopt::Stage;
 /// Custom constructor: converts JSON month string → MonthType enum.
 struct StageConstructor
 {
-  [[nodiscard]] Stage operator()(
-      Uid uid,
-      OptName name,
-      OptBool active,
-      Size first_block,
-      Size count_block,
-      OptReal discount_factor,
-      OptName month_str,
-      OptBool chronological,
-      OptBool dependent_hydrology,
-      OptInt cycle_group,
-      OptReal cycle_weight,
-      OptReal period_hours,
-      OptName sampling,
-      OptBool periodic,
-      OptReal start_hour,
-      std::vector<gtopt::Real> commitment_breaks) const
+  [[nodiscard]] Stage operator()(Uid uid,
+                                 OptName name,
+                                 OptBool active,
+                                 Size first_block,
+                                 Size count_block,
+                                 OptReal discount_factor,
+                                 OptName month_str,
+                                 OptBool chronological,
+                                 OptBool dependent_hydrology,
+                                 OptInt cycle_group,
+                                 OptReal cycle_weight,
+                                 OptReal period_hours,
+                                 OptName sampling,
+                                 OptBool periodic,
+                                 OptReal start_hour,
+                                 std::vector<gtopt::Real> commitment_breaks,
+                                 OptName start_date) const
   {
     Stage s;
     s.uid = uid;
@@ -62,6 +62,7 @@ struct StageConstructor
     s.periodic = periodic;
     s.start_hour = start_hour;
     s.commitment_breaks = std::move(commitment_breaks);
+    s.start_date = std::move(start_date);
     return s;
   }
 };
@@ -89,7 +90,8 @@ struct json_data_contract<Stage>
                        json_number_null<"start_hour", OptReal>,
                        json_array_null<"commitment_breaks",
                                        std::vector<gtopt::Real>,
-                                       json_number_no_name<gtopt::Real>>>;
+                                       json_number_no_name<gtopt::Real>>,
+                       json_string_null<"start_date", OptName>>;
 
   static auto to_json_data(Stage const& stage)
   {
@@ -108,7 +110,8 @@ struct json_data_contract<Stage>
                              stage.sampling,
                              stage.periodic,
                              stage.start_hour,
-                             stage.commitment_breaks);
+                             stage.commitment_breaks,
+                             stage.start_date);
   }
 };
 }  // namespace daw::json

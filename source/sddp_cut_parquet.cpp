@@ -1139,6 +1139,11 @@ struct CsvCutRow
                                      const CutParquetWriteOptions& extras)
     -> std::expected<void, Error>
 {
+  if (auto err =
+          multi_scenario_cut_save_error(planning_lp.simulation(), filepath))
+  {
+    return std::unexpected(std::move(*err));
+  }
   try {
     const auto parent = std::filesystem::path(filepath).parent_path();
     if (!parent.empty()) {
@@ -1343,6 +1348,11 @@ struct CsvCutRow
                                            const std::string& directory)
     -> std::expected<void, Error>
 {
+  if (auto err =
+          multi_scenario_cut_save_error(planning_lp.simulation(), directory))
+  {
+    return std::unexpected(std::move(*err));
+  }
   try {
     sandbox_create_directories_or_throw(directory);
 
@@ -2746,6 +2756,35 @@ auto cut_transfer_needs_report(const CutLoadResult& result) noexcept -> bool
       || result.key_mismatches > 0 || result.alpha_remapped > 0;
 }
 
+namespace
+{
+
+/// `scene_*.parquet` or the combined `sddp_cuts.parquet`.  The
+/// `*.append-*.parquet` siblings of the combined file are read by
+/// `load_cuts_parquet` together with their primary file.
+[[nodiscard]] bool is_scene_cut_file(std::string_view filename)
+{
+  return filename.ends_with(".parquet") && !filename.contains(".append-")
+      && (filename.starts_with("scene_")
+          || filename == sddp_file::combined_cuts);
+}
+
+}  // namespace
+
+bool has_scene_cut_files(const std::string& directory)
+{
+  std::error_code ec;
+  const std::filesystem::directory_iterator files(directory, ec);
+  return !ec
+      && std::ranges::any_of(
+          files,
+          [](const std::filesystem::directory_entry& entry)
+          {
+            return entry.is_regular_file()
+                && is_scene_cut_file(entry.path().filename().string());
+          });
+}
+
 [[nodiscard]] auto load_scene_cuts_from_directory_parquet(
     PlanningLP& planning_lp,
     const std::string& directory,
@@ -2784,18 +2823,7 @@ auto cut_transfer_needs_report(const CutLoadResult& result) noexcept -> bool
       continue;
     }
 
-    // Only consider `scene_*.parquet` plus the combined `sddp_cuts.parquet`.
-    // `*.append-*.parquet` siblings of the combined file are handled
-    // internally by `load_cuts_parquet`, so we only invoke the loader on
-    // the primary stem here.
-    if (!filename.ends_with(".parquet")) {
-      continue;
-    }
-    if (filename.contains(".append-")) {
-      continue;  // picked up automatically by the primary loader
-    }
-    if (!filename.starts_with("scene_") && filename != sddp_file::combined_cuts)
-    {
+    if (!is_scene_cut_file(filename)) {
       continue;
     }
 

@@ -211,8 +211,10 @@ def test_unknown_reference_fails(tmp_path: Path) -> None:
 #: lines.  The ``physical`` topology must not change it.  2026-12-24: updated
 #: for the agreement rules of 1.5.0 (2025 level-volume curve, ledgers, deficit
 #: cap, savings account, stage rows).  2026-12-26: the Laja district deficit is
-#: measured on the stage average, as PLP.  Only update with an intended change.
-_PLEXOS_MODE_SHA = "010637d9700ea968e83d44e7ef9853fa0d38cb3fbf974369fc9e7cd5d20b288f"
+#: measured on the stage average, as PLP; the priced Canelon intake right of the
+#: Maule is gone (``maule_canelon_cost=none``).  Only update with an intended
+#: change.
+_PLEXOS_MODE_SHA = "3bc3c046e7ae1a88f5d4d4cb26165be11525fe00f91e58f8415f66dbf10d21dc"
 
 
 def _digest(p: dict[str, Any], out: Path) -> str:
@@ -518,7 +520,9 @@ def test_cmna_uses_intermediate_inflow(physical: Any) -> None:
     assert "flow('inflow_Armerillo').flow" in code
     assert "plp_ref_CMNTronco" not in code
     assert "flow_right('plp_ref_BCanelon_gen')" not in code
-    assert "waterway('Canalon').flow" in code
+    # the Canelon intake has no price by default, so it needs no right
+    assert "flow_right('maule_bocatoma_canelon')" not in code
+    assert "Canalon" in {w["name"] for w in s["waterway_array"]}
     # cota 425 closes the direct Colbun intake to the Pretil only
     assert "waterway('COLBUN_extrac_425').flow <= flow_right('maule_cota_425')" in code
 

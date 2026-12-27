@@ -8,7 +8,7 @@ import json
 import logging
 import sys
 from dataclasses import dataclass, field
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -26,13 +26,19 @@ from gtopt_shared.check_options import parse_args_checked
 
 from ._battery_simultaneity import DEFAULT_TOL as DEFAULT_BATTERY_SIMULTANEITY_TOL
 from ._checks import Finding, OutputReport, run_all_checks
-from ._loss_arbitrage import MIGRATION_NOTE, build_overrides
+from ._loss_arbitrage import (
+    MIGRATION_NOTE,
+    LossArbitrageReport,
+    build_overrides,
+)
 from ._negative_duals import (
-    DEFAULT_NEG_DUAL_TOL,
     DEFAULT_NEG_DUAL_TOP_N,
     DEFAULT_NEG_DUAL_WARN_SHARE,
 )
 from . import _sealed
+from ._fictitious_losses import CHECK_ID as LOSSES_CHECK_ID, lossless_cause
+from ._price_split import compute_price_split
+from ._resolve import model_options
 from ._levels import (
     Level,
     check_aperture_repeats,
@@ -40,8 +46,10 @@ from ._levels import (
     compact_entry,
     compact_line,
     discover_levels,
+    intermediate_levels,
     level_planning,
     level_report_path,
+    own_level,
     write_levels_summary,
 )
 from ._reader import load_planning
@@ -83,8 +91,7 @@ def _print_finding(
 
 def summary_dict(report: OutputReport) -> dict:
     """JSON-serialisable summary of *report*: finding counts, the
-    per-check status, and the ``negative_duals`` / ``loss_thermal_cost_exposure`` /
-    ``battery_simultaneity`` indicators."""
+    per-check status, and the indicators of the checks that have them."""
     counts = count_by_severity(
         report.findings, ("CRITICAL", "WARNING", "INFO"), lambda f: f.severity
     )
@@ -92,16 +99,24 @@ def summary_dict(report: OutputReport) -> dict:
     out: dict = {"ok": report.ok, "counts": counts, "checks": checks}
     for key in (
         "negative_duals",
+        "fictitious_losses",
         "loss_thermal_cost_exposure",
         "battery_simultaneity",
         "hydro_negative_lmp",
         "negative_lmp_impacts",
+        "spill_below_vmax",
         "level_bounds",
         "aperture_repeats",
         "sealed_outputs",
     ):
         if key in report.indicators:
             out[key] = report.indicators[key]
+    arbitrage = report.indicators.get("loss_arbitrage")
+    if isinstance(arbitrage, LossArbitrageReport):
+        out["loss_arbitrage"] = arbitrage.summary()
+    losses = report.indicators.get("losses")
+    if isinstance(losses, dict):  # the totals, not the values per line
+        out["losses"] = {k: v for k, v in losses.items() if not isinstance(v, dict)}
     return out
 
 
@@ -143,6 +158,32 @@ def load_run_planning(
     return {}, None, reason
 
 
+def _cause_of_losses(
+    report: OutputReport, planning: dict, results_dir: Path, case_dirs: Iterable[Path]
+) -> None:
+    """Read the cause of the fictitious losses in the last lossless level
+    solved before the one of *results_dir*, when the run has one."""
+    if (report.indicators.get(LOSSES_CHECK_ID) or {}).get("status") != "WARN":
+        return
+    own = own_level(results_dir)
+    out_dir = results_dir if own.final else results_dir.parent
+    for level in reversed(intermediate_levels(out_dir)):
+        plan = level_planning(planning, level, case_dirs)
+        options = model_options(plan)
+        if (
+            (own.final or level.index < own.index)
+            and options.get("lossless")
+            and not options.get("use_single_bus")
+        ):
+            lossless_cause(
+                report.findings,
+                report.indicators,
+                level.name,
+                compute_price_split(level.results_dir, plan),
+            )
+            return
+
+
 def run_analysis(
     results_dir: Path,
     json_paths: Path | list[Path],
@@ -156,8 +197,9 @@ def run_analysis(
     sealed-output context.  Raises :class:`._sealed.KeyFileError` when
     the key file is unusable or is not a recipient of the sealed
     outputs; the message never holds key material.  ``planning_hook``
-    maps the loaded planning before the checks run (a cascade level's
-    model options, :func:`._levels.level_planning`)."""
+    maps the loaded planning before the checks run; by default it gives
+    the planning the options of the cascade level *results_dir* holds
+    (:func:`._levels.level_planning`)."""
     candidates = [json_paths] if isinstance(json_paths, Path) else list(json_paths)
     path_name = _sealed.key_file_from(key_file)
     key = _sealed.load_key(path_name) if path_name else None
@@ -166,15 +208,31 @@ def run_analysis(
         if mismatch:
             raise _sealed.KeyFileError(mismatch)
     planning, json_path, why = load_run_planning(candidates, results_dir, key)
-    if planning_hook is not None and planning:
+    case_dirs = tuple(
+        dict.fromkeys(
+            [
+                *(p.parent for p in candidates),
+                results_dir,
+                results_dir.parent,
+                results_dir.parent.parent,
+            ]
+        )
+    )
+    base = planning
+    if planning and planning_hook is not None:
         planning = planning_hook(planning)
+    elif planning:
+        planning = level_planning(planning, own_level(results_dir), case_dirs)
     ctx = _sealed.SealedContext(
         results_dir=results_dir,
         key=key,
         info=_sealed.detect_confidential(results_dir, planning),
     )
     with _sealed.using(ctx):
-        report = run_all_checks(results_dir, planning, **check_kwargs)
+        report = run_all_checks(
+            results_dir, planning, case_dirs=case_dirs, **check_kwargs
+        )
+        _cause_of_losses(report, base, results_dir, case_dirs)
     if why is not None:
         report.findings.insert(
             0,
@@ -284,7 +342,11 @@ def check_level(
             level.results_dir,
             candidates,
             key_file=key_file,
-            planning_hook=lambda p: level_planning(p, level),
+            planning_hook=lambda p: level_planning(
+                p,
+                level,
+                [*(c.parent for c in candidates), out_dir, out_dir.parent],
+            ),
             **check_kwargs,
         )
     except _sealed.KeyFileError:
@@ -431,10 +493,11 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--neg-dual-tol",
         type=float,
-        default=DEFAULT_NEG_DUAL_TOL,
+        default=None,
         metavar="TOL",
         help=(
-            "a bus dual counts as negative when below -TOL $/MWh (default: %(default)g)"
+            "a bus dual counts as negative when below -TOL $/MWh (default: "
+            "below -0.01 $/MWh and the dual tolerance of the solver)"
         ),
     )
     warn = parser.add_mutually_exclusive_group()

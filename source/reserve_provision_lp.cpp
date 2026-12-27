@@ -117,7 +117,8 @@ std::expected<void, Error> add_provision(
     auto provision_row,
     auto energy_cost_at,
     auto outage_rmax_scale_at,
-    const std::function<double(BlockUid)>& default_rmax_at = {})
+    const std::function<double(BlockUid)>& default_rmax_at = {},
+    bool within_pmax = false)
 {
   // `provision_factor` / `cost` / `capacity_factor` are now
   // per-(stage, block).  An *empty* provision_factor at every block of
@@ -232,6 +233,10 @@ std::expected<void, Error> add_provision(
     //
     const auto gcol_it = generation_cols.find(buid);
     if (gcol_it == generation_cols.end()) {
+      // The unit is active at 0 MW (`lp_reduction`): no reserve.
+      if (sc.options().lp_reduction()) {
+        add_zero_cell(rp.zero_cells, scenario, stage, buid);
+      }
       continue;
     }
     const auto gcol = gcol_it->second;
@@ -324,17 +329,25 @@ std::expected<void, Error> add_provision(
       block_rmin = std::min(block_rmin, *block_rmax);
     }
 
+    // Cold reserve is delivered by starting the unit, so it is at most the
+    // power the unit has in the block: 0 when it is out of service
+    // (pmax = 0), the derated pmax otherwise.
+    if (within_pmax) {
+      block_rmax = std::min(*block_rmax, lp.get_col_uppb(gcol));
+      block_rmin = std::min(block_rmin, *block_rmax);
+    }
+
     // LP-size: when both bounds collapse to zero the provision column is
     // fixed at 0 — the capacity row ``cap_factor · cap − prov ≥ 0``
     // reduces to ``cap ≥ 0`` (always true), the provision-bound row is
     // already implied by the generation column's own bounds, and the
     // ``pf · prov`` coefficient stamped into every zone requirement row
     // is identically 0.  Skip the fixed-zero column and its rows.
-    // Write-out rule: an absent provision column reads 0 (no reserve
-    // provided this block).
+    // Write-out rule: the provision is written as 0.
     if (sc.options().lp_reduction() && block_rmax.value() == 0.0
         && block_rmin == 0.0)
     {
+      add_zero_cell(rp.zero_cells, scenario, stage, buid);
       continue;
     }
 
@@ -536,6 +549,8 @@ ReserveProvisionLP::ReserveProvisionLP(
   const bool signed_cost = rpo.allow_negative_cost.value_or(false);
   up.allow_negative_cost = signed_cost;
   dp.allow_negative_cost = signed_cost;
+  output_min_ = sched(rpo.output_min);
+  output_max_ = sched(rpo.output_max);
   init_ac(ic);
 }
 
@@ -839,7 +854,9 @@ bool ReserveProvisionLP::add_to_lp(const SystemContext& sc,
               { return rz.urequirement_rows(); },
               uprov_row,
               energy_cost_at,
-              outage_rmax_scale_at);
+              outage_rmax_scale_at,
+              /*default_rmax_at=*/ {},
+              /*within_pmax=*/offline_);
           !res)
       {
         fail_lp(*this,
@@ -1121,16 +1138,27 @@ bool ReserveProvisionLP::add_to_output(OutputContext& out) const
 
   add_ac_output(out);
   out.add_col_sol(cname, UprovisionName, pid, up.provision_cols);
+  out.add_col_sol_zeros(cname, UprovisionName, pid, up.zero_cells);
   out.add_col_cost(cname, UprovisionName, pid, up.provision_cols);
   out.add_row_dual(cname, UprovisionName, pid, up.provision_rows);
   out.add_row_dual(cname, UcapacityName, pid, up.capacity_rows);
 
   out.add_col_sol(cname, DprovisionName, pid, dp.provision_cols);
+  out.add_col_sol_zeros(cname, DprovisionName, pid, dp.zero_cells);
   out.add_col_cost(cname, DprovisionName, pid, dp.provision_cols);
   out.add_row_dual(cname, DprovisionName, pid, dp.provision_rows);
   out.add_row_dual(cname, DcapacityName, pid, dp.capacity_rows);
   if (!symmetry_rows_.empty()) {
     out.add_row_dual(cname, SymmetryName, pid, symmetry_rows_);
+  }
+  if (!in_range_cols_.empty()) {
+    out.add_col_sol(cname, InRangeName, pid, in_range_cols_);
+  }
+  if (!range_upper_rows_.empty()) {
+    out.add_row_dual(cname, RangeUpperName, pid, range_upper_rows_);
+  }
+  if (!range_lower_rows_.empty()) {
+    out.add_row_dual(cname, RangeLowerName, pid, range_lower_rows_);
   }
 
   // SSCC known variable costs [$/h] = applied adder × provision, one
@@ -1361,7 +1389,12 @@ void gate_reserve_provisions_by_status(
                   .greater_equal(0);
           urow[up_col] = 1.0;
           urow[ucol] = -urmin;
-          std::ignore = lp.add_row(std::move(urow));
+          rprov.note_min_provision_row(
+              /*upward=*/true,
+              scenario,
+              stage,
+              buid,
+              lp.add_row(std::move(urow)));
           col.lowb = 0.0;
         }
       }
@@ -1383,7 +1416,12 @@ void gate_reserve_provisions_by_status(
                   .greater_equal(0);
           drow[dn_col] = 1.0;
           drow[ucol] = -drmin;
-          std::ignore = lp.add_row(std::move(drow));
+          rprov.note_min_provision_row(
+              /*upward=*/false,
+              scenario,
+              stage,
+              buid,
+              lp.add_row(std::move(drow)));
           col.lowb = 0.0;
         }
       }

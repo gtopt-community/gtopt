@@ -129,6 +129,22 @@ bool CapacityProfileLP::add_to_lp(const SystemContext& sc,
           }
         }
 
+        // `lp_reduction`: the row `g ≤ A` becomes a bound of the
+        // generation column (`GeneratorLP::fold_upper_bound`).
+        const auto fold_bound = [&] -> FoldBound
+        {
+          if constexpr (std::is_same_v<OwnerLP, GeneratorLP>) {
+            if (sc.options().lp_reduction_of_scenario_data()) {
+              return [&](BlockUid buid, double value)
+              {
+                return owner.fold_upper_bound(
+                    sc, scenario, stage, buid, value, lp);
+              };
+            }
+          }
+          return {};
+        }();
+
         return add_profile_to_lp(Traits::output_class_name.full_name(),
                                  scenario,
                                  stage,
@@ -138,7 +154,8 @@ bool CapacityProfileLP::add_to_lp(const SystemContext& sc,
                                  capacity_col,
                                  stage_capacity,
                                  mode,
-                                 fail_cols);
+                                 fail_cols,
+                                 fold_bound);
       });
 }
 

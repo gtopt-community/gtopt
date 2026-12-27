@@ -24,8 +24,12 @@ import csv
 import json
 import logging
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from gtopt_shared.case_files import load_case_planning
+from gtopt_shared.json_input import resolve_json_path
 
 from ._checks import Finding
 
@@ -56,6 +60,9 @@ class Level:
     results_dir: Path
     final: bool
     bounds: dict = field(default_factory=dict, compare=False)
+    #: Name of the ``level_array`` entry the output was solved with, when
+    #: it is not :attr:`name`.
+    solved_as: str = field(default="", compare=False)
 
 
 def _num(value: object) -> float | None:
@@ -146,7 +153,7 @@ def discover_levels(out_dir: Path) -> list[Level]:
     seen = {lv.name for lv in levels}
     if rows:
         last = rows[-1]
-        name = str(last.get("name") or FINAL_LEVEL)
+        name = solved_as = str(last.get("name") or FINAL_LEVEL)
         idx = _num(last.get("level"))
         if name in seen:
             # The last finished level was an intermediate one (the cascade
@@ -159,6 +166,7 @@ def discover_levels(out_dir: Path) -> list[Level]:
                 results_dir=out_dir,
                 final=True,
                 bounds=_bounds_of(last) if name != FINAL_LEVEL else {},
+                solved_as=solved_as,
             )
         )
     else:
@@ -168,8 +176,68 @@ def discover_levels(out_dir: Path) -> list[Level]:
     return levels
 
 
-def level_planning(planning: dict, level: Level) -> dict:
-    """*planning* with the model options *level* was solved with.
+def own_level(results_dir: Path) -> Level:
+    """The level whose output *results_dir* itself holds: an intermediate
+    level (it has a ``level_summary.json``), else the final output."""
+    summary = read_level_summary(results_dir)
+    if summary is None:
+        return discover_levels(results_dir)[-1]
+    idx = summary.get("level")
+    return Level(
+        index=int(idx) if isinstance(idx, int) else 0,
+        name=str(summary.get("name") or results_dir.name),
+        results_dir=results_dir,
+        final=False,
+        bounds=_bounds_of(summary),
+    )
+
+
+def _level_position(planning: dict, level: Level, arr: list[dict]) -> int | None:
+    """Index in ``level_array`` of the entry *level* was solved with."""
+    names = [str(lv.get("name", f"level_{i}")) for i, lv in enumerate(arr)]
+    for name in (level.name, level.solved_as):
+        if name in names:
+            return names.index(name)
+    if level.name != FINAL_LEVEL:
+        return level.index if 0 <= level.index < len(arr) else None
+    # The final output of a cascade is that of its last active level.
+    if str((planning.get("options", {}) or {}).get("method")) != "cascade":
+        return None
+    active = [i for i, lv in enumerate(arr) if lv.get("active") not in (False, 0)]
+    return active[-1] if active else None
+
+
+def _level_system(level_row: dict, case_dirs: Iterable[Path]) -> dict | None:
+    """``system`` of the level's own ``system_file`` (``None`` without one,
+    or when the file is not there any more: a warning says so)."""
+    name = level_row.get("system_file")
+    if not name:
+        return None
+    for path in (d / str(name) for d in case_dirs):
+        found = resolve_json_path(path)
+        if not found.is_file():
+            continue
+        try:
+            system = load_case_planning(found).get("system")
+        except (OSError, ValueError) as exc:
+            log.warning("cannot read %s: %s", found, exc)
+            break
+        return system if isinstance(system, dict) else None
+    log.warning(
+        "level %s was solved with its own system file %s, which is not "
+        "available: its elements are checked with the data of the base case",
+        level_row.get("name"),
+        name,
+    )
+    return None
+
+
+def level_planning(
+    planning: dict, level: Level, case_dirs: Iterable[Path] = ()
+) -> dict:
+    """*planning* with the model options *level* was solved with, and with
+    the elements of the level's own ``system_file`` when it has one that
+    is found in one of *case_dirs*.
 
     The cascade merges ``level_array[k].model_options`` into the base
     options for ``k = 0 .. i`` (cumulative inheritance, the default) or
@@ -178,12 +246,8 @@ def level_planning(planning: dict, level: Level) -> dict:
     opts = planning.get("options", {}) or {}
     cascade = opts.get("cascade_options", {}) or {}
     arr = cascade.get("level_array", []) or []
-    names = [str(lv.get("name", f"level_{i}")) for i, lv in enumerate(arr)]
-    if level.name in names:
-        pos = names.index(level.name)
-    elif 0 <= level.index < len(arr) and level.name != FINAL_LEVEL:
-        pos = level.index
-    else:
+    pos = _level_position(planning, level, arr)
+    if pos is None:
         return planning
     inherit = str(cascade.get("model_options_inherit") or "cumulative")
     chain = arr[pos : pos + 1] if inherit == "base" else arr[: pos + 1]
@@ -194,6 +258,9 @@ def level_planning(planning: dict, level: Level) -> dict:
         mopts.update(lv.get("model_options", {}) or {})
     new_opts["model_options"] = mopts
     out["options"] = new_opts
+    system = _level_system(arr[pos], case_dirs)
+    if system is not None:
+        out["system"] = system
     return out
 
 
@@ -305,8 +372,11 @@ def compact_entry(level: Level, summary: dict) -> dict:
         "negative_duals",
         "hydro_negative_lmp",
         "battery_simultaneity",
+        "fictitious_losses",
         "loss_thermal_cost_exposure",
         "negative_lmp_impacts",
+        "loss_arbitrage",
+        "spill_below_vmax",
         "level_bounds",
         APERTURE_REPEATS_CHECK_ID,
     ):
@@ -318,7 +388,11 @@ def compact_entry(level: Level, summary: dict) -> dict:
                     "status",
                     "message",
                     "neg_cells",
-                    "neg_share_pct",
+                    "pct_hours",
+                    "hits",
+                    "fictitious",
+                    "lines",
+                    "fictitious_mwh",
                     "lower_bound",
                     "upper_bound",
                     "gap",

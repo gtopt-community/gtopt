@@ -219,6 +219,8 @@ class Order:
     pmax: float = PMAX
     #: It depends on the level at the start: the first phase alone has it.
     first_phase: bool = False
+    #: A plant without power in the whole case.
+    out: str = ""
     #: Fields that differ with load blocks.
     blocks: dict[str, Any] = field(default_factory=dict)
 
@@ -308,6 +310,9 @@ ORDERS: dict[str, Order] = {
     "alfalfal_sin_reserva": Order("ALFALFAL", [no_reserve()]),
     "las_lajas_sin_reserva": Order("LAS_LAJAS", [no_reserve()]),
     "sauzal_sin_ctf": Order("SAUZAL", [no_reserve("CTF")], free=("CPF", "CSF")),
+    "sauzal_sin_sauzalito": Order(
+        "SAUZAL", [flow(0, 45), power(0, 45)], out="SAUZALITO"
+    ),
 }
 HISTORY: dict[str, Order] = {
     # Biobio
@@ -498,6 +503,10 @@ def _case(order: Order, lmax: list[list[float]]) -> dict[str, Any]:
             for k, s in enumerate(SERVICES, start=1)
         ],
     }
+    if order.out:
+        system["generator_array"].append(
+            {"uid": 21, "name": order.out, "bus": 1, "gcost": 1.0, "pmax": 0.0}
+        )
     if not order.reserves:
         system["reserve_zone_array"] = []
         system["reserve_provision_array"] = []
@@ -577,7 +586,9 @@ def _simulation(layout: Layout) -> dict[str, Any]:
     return sim
 
 
-def _solve(path: Path, system: dict[str, Any], layout: Layout) -> Run:
+def _solve(
+    path: Path, system: dict[str, Any], layout: Layout, single_bus: bool = True
+) -> Run:
     sim = _simulation(layout)
     case = {
         "options": {
@@ -586,7 +597,10 @@ def _solve(path: Path, system: dict[str, Any], layout: Layout) -> Run:
             "output_format": "csv",
             "output_compression": "uncompressed",
             "output_directory": "out",
-            "model_options": {"use_single_bus": True, "demand_fail_cost": 1000.0},
+            "model_options": {
+                "use_single_bus": single_bus,
+                "demand_fail_cost": 1000.0,
+            },
             "sddp_options": {"max_iterations": 3},
         },
         "simulation": sim,
@@ -610,7 +624,7 @@ def _solve(path: Path, system: dict[str, Any], layout: Layout) -> Run:
         value = sol[sol["uid"] == uid].set_index("block")["value"]
         return value.reindex(range(1, n + 1), fill_value=0.0).set_axis(range(n))
 
-    names = [g["name"] for g in system["generator_array"] if g["name"] != "gas"]
+    names = [g["name"] for g in system["generator_array"] if g["uid"] < 20]
     water = sum(series("Turbine/flow_sol", k + 1) for k in range(len(names)))
     if system.get("reservoir_array"):
         water = water + series("Reservoir/drain_sol", 1)
@@ -636,7 +650,12 @@ def _solve(path: Path, system: dict[str, Any], layout: Layout) -> Run:
     ("source", "orders"), [(DEFAULT_FILE, ORDERS), (HISTORY_FILE, HISTORY)]
 )
 def test_every_instruction_has_a_case(source: Path, orders: dict[str, Order]) -> None:
-    assert set(_blocks(source)) == {name.split(":")[0] for name in orders}
+    text = _blocks(source)
+    # those with units of a row of the PCP: test_instructions_pcp_e2e.py; those
+    # with commitments: test_instructions_uc_e2e.py
+    other = re.compile(r"fila_pcp\(|horas_uc\(|minimo_tecnico\(")
+    mine = {name for name in text if not other.search(text[name])}
+    assert mine == {name.split(":")[0] for name in orders}
 
 
 def _days(source: Path, name: str, start: datetime) -> int:

@@ -417,7 +417,7 @@ def apply_emission_overrides(
         applied["user_constraint_array.penalty"] = f"{n_uc} scaled by 1/SCC"
 
     # 7. Fuel.max_offtake_cost / min_offtake_cost — divide by SCC.
-    n_fmax = n_fmin = 0
+    n_fmax = n_fmin = n_fday = n_fgroup = 0
     for f in sys_.get("fuel_array", []) or []:
         if (
             isinstance(f.get("max_offtake_cost"), (int, float))
@@ -431,6 +431,23 @@ def apply_emission_overrides(
         ):
             f["min_offtake_cost"] = float(f["min_offtake_cost"]) / scc
             n_fmin += 1
+        if (
+            isinstance(f.get("max_offtake_day_cost"), (int, float))
+            and f["max_offtake_day_cost"] > 0
+        ):
+            f["max_offtake_day_cost"] = float(f["max_offtake_day_cost"]) / scc
+            n_fday += 1
+    for g in sys_.get("fuel_group_array", []) or []:
+        if (
+            isinstance(g.get("max_offtake_day_cost"), (int, float))
+            and g["max_offtake_day_cost"] > 0
+        ):
+            g["max_offtake_day_cost"] = float(g["max_offtake_day_cost"]) / scc
+            n_fgroup += 1
+    if n_fgroup:
+        applied["fuel_group_array.max_offtake_day_cost"] = f"{n_fgroup} scaled by 1/SCC"
+    if n_fday:
+        applied["fuel_array.max_offtake_day_cost"] = f"{n_fday} scaled by 1/SCC"
     if n_fmax:
         applied["fuel_array.max_offtake_cost"] = f"{n_fmax} scaled by 1/SCC"
     if n_fmin:

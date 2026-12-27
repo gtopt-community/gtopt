@@ -510,8 +510,8 @@ void apply_options_to_env(cpxenv* env, const SolverOptions& opts)
         // But with NO ``.prm`` we must still set CPLEX's automatic explicitly:
         // this env is frequently REUSED / cloned across solves, so an
         // unconditional skip would let it inherit a residual LPMethod from a
-        // prior solve (a dual/barrier leftover), which shifted a large case's otherwise
-        // deterministic ticks and is non-reproducible.
+        // prior solve (a dual/barrier leftover), which shifted a large case's
+        // otherwise deterministic ticks and is non-reproducible.
         if (!opts.param_file.has_value() || opts.param_file->empty()) {
           CPXsetintparam(env, CPX_PARAM_LPMETHOD, CPX_ALG_AUTOMATIC);
         }
@@ -1240,7 +1240,7 @@ void CplexSolverBackend::add_row(int num_elements,
                                  double rowub)
 {
   leave_fixed_view();
-  invalidate_problem_data();
+  invalidate_row_data();
 
   char sense {};
   double rhs {};
@@ -1280,7 +1280,7 @@ void CplexSolverBackend::add_rows(int num_rows,
                                   const double* rowub)
 {
   leave_fixed_view();
-  invalidate_problem_data();
+  invalidate_row_data();
 
   // Convert lb/ub bounds to CPLEX sense/rhs/range vectors
   std::vector<char> senses(static_cast<size_t>(num_rows));
@@ -2332,6 +2332,11 @@ std::size_t CplexSolverBackend::scratch_bytes() const noexcept
       * sizeof(double);
 }
 
+void CplexSolverBackend::invalidate_row_data() const noexcept
+{
+  m_rowbounds_cached_ = false;
+}
+
 void CplexSolverBackend::invalidate_problem_data() const noexcept
 {
   m_collb_cached_ = false;
@@ -3233,6 +3238,92 @@ bool CplexSolverBackend::has_mip_incumbent() const
   return CPXsolninfo(env, lp, &method, &soln_type, &primal_feas, &dual_feas)
       == 0
       && soln_type != CPX_NO_SOLN && primal_feas != 0;
+}
+
+std::optional<SolverBound> CplexSolverBackend::best_bound() const
+{
+  auto* env = m_env_lp_.env();
+  auto* lp = m_env_lp_.lp();
+  if (env == nullptr || lp == nullptr) {
+    return std::nullopt;
+  }
+  const int type = CPXgetprobtype(env, lp);
+  const int stat = CPXgetstat(env, lp);
+  if (type == CPXPROB_MILP || type == CPXPROB_MIQP) {
+    // Only the ends of a branch and bound on the problem as given: the
+    // infeasible / unbounded ones prove no lower bound, the `*_RELAXED_*`
+    // ones belong to a relaxed problem.
+    switch (stat) {
+      case CPXMIP_OPTIMAL:
+      case CPXMIP_OPTIMAL_TOL:
+      case CPXMIP_OPTIMAL_INFEAS:
+      case CPXMIP_SOL_LIM:
+      case CPXMIP_NODE_LIM_FEAS:
+      case CPXMIP_NODE_LIM_INFEAS:
+      case CPXMIP_TIME_LIM_FEAS:
+      case CPXMIP_TIME_LIM_INFEAS:
+      case CPXMIP_DETTIME_LIM_FEAS:
+      case CPXMIP_DETTIME_LIM_INFEAS:
+      case CPXMIP_FAIL_FEAS:
+      case CPXMIP_FAIL_INFEAS:
+      case CPXMIP_FAIL_FEAS_NO_TREE:
+      case CPXMIP_FAIL_INFEAS_NO_TREE:
+      case CPXMIP_MEM_LIM_FEAS:
+      case CPXMIP_MEM_LIM_INFEAS:
+      case CPXMIP_ABORT_FEAS:
+      case CPXMIP_ABORT_INFEAS:
+      case CPXMIP_FEASIBLE:
+        break;
+      default:
+        return std::nullopt;
+    }
+    double bound = 0.0;
+    if (CPXgetbestobjval(env, lp, &bound) != 0) {
+      return std::nullopt;
+    }
+    return SolverBound {
+        .value = bound,
+        .from_mip = true,
+        .approximate = stat == CPXMIP_OPTIMAL_INFEAS,
+    };
+  }
+  // An LP: a fixed-integer one (`CPXPROB_FIXEDMILP`) included, its bound
+  // is that of the LP solved.  CPX_STAT_OPTIMAL_INFEAS and
+  // CPX_STAT_NUM_BEST prove nothing.
+  if (stat != CPX_STAT_OPTIMAL) {
+    return std::nullopt;
+  }
+  int method = 0;
+  int soln_type = CPX_NO_SOLN;
+  int primal_feas = 0;
+  int dual_feas = 0;
+  double value = 0.0;
+  if (CPXsolninfo(env, lp, &method, &soln_type, &primal_feas, &dual_feas) != 0)
+  {
+    return std::nullopt;
+  }
+  if (soln_type == CPX_BASIC_SOLN) {
+    // An optimal basis: the objective is the dual objective too.
+    if (CPXgetobjval(env, lp, &value) != 0) {
+      return std::nullopt;
+    }
+    return SolverBound {.value = value};
+  }
+  // CPX_DUAL_OBJ exists only for a barrier solution without crossover; it
+  // includes the objective offset, like CPXgetobjval.
+  if (soln_type != CPX_NONBASIC_SOLN
+      || CPXgetdblquality(env, lp, &value, CPX_DUAL_OBJ) != 0)
+  {
+    return std::nullopt;
+  }
+  return SolverBound {.value = value, .from_mip = false, .approximate = true};
+}
+
+std::optional<bool> CplexSolverBackend::accepted_relaxed_tolerance() const
+{
+  return m_env_lp_.lp() != nullptr
+      && CPXgetstat(m_env_lp_.env(), m_env_lp_.lp()) == CPX_STAT_OPTIMAL_INFEAS
+      && is_proven_optimal();
 }
 
 std::pair<int, std::string> CplexSolverBackend::raw_status() const

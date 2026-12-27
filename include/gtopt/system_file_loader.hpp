@@ -67,6 +67,8 @@ struct SystemLoadSummary
   std::size_t constraint_files {};
   /// User constraints those files added to `user_constraint_array`.
   std::size_t user_constraints {};
+  /// `let` statements of those files.
+  std::size_t element_lets {};
 };
 
 /// Options of `finish_loading_system`.

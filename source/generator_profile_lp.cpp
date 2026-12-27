@@ -88,6 +88,16 @@ bool GeneratorProfileLP::add_to_lp(const SystemContext& sc,
     mode.allow_slack_free = false;
   }
 
+  // `lp_reduction`: the row `g ≤ A` becomes a bound of the generation
+  // column (`GeneratorLP::fold_upper_bound`).
+  FoldBound fold_bound;
+  if (sc.options().lp_reduction_of_scenario_data()) {
+    fold_bound = [&](BlockUid buid, double value)
+    {
+      return generator.fold_upper_bound(sc, scenario, stage, buid, value, lp);
+    };
+  }
+
   return add_profile_to_lp(Element::class_name.full_name(),
                            scenario,
                            stage,
@@ -96,7 +106,9 @@ bool GeneratorProfileLP::add_to_lp(const SystemContext& sc,
                            generation_cols,
                            capacity_col,
                            stage_capacity,
-                           mode);
+                           mode,
+                           /*fail_cols=*/nullptr,
+                           fold_bound);
 }
 
 bool GeneratorProfileLP::add_to_output(OutputContext& out) const

@@ -213,8 +213,8 @@ void check_model_sanity_part(ValidationResult& result,
  *
  * NOT called by `validate_planning()`: the file-backed schedules can
  * only be read once `input_directory` is resolved against the planning
- * file, so `gtopt_main` runs it right after that step and before any
- * LP is built (also under `--lp-only`).
+ * file, so `gtopt_main` runs it (in `check_input_data`) right after that
+ * step and before any LP is built (also under `--lp-only`).
  *
  * @return the number of bound inversions found (0 when `off`); the
  *         error / warning lines in `result` are capped, this count is not.
@@ -231,5 +231,13 @@ std::size_t check_bound_consistency(
     const Planning& planning,
     int threads,
     std::size_t min_parallel_size = kDefaultMinParallelSize);
+
+/// The input checks that read the tables: `check_bound_consistency` and
+/// `check_input_values` (validation/input_values.hpp), each table read
+/// once.  `gtopt_main` runs it when `input_directory` is final, before any
+/// LP is built, also under `--check-options`.
+/// @return the number of bound inversions found.
+std::size_t check_input_data(ValidationResult& result,
+                             const Planning& planning);
 
 }  // namespace gtopt

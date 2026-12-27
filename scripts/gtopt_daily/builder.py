@@ -63,6 +63,7 @@ from gtopt_daily.calendar import (
     month_stage,
     month_start,
     month_tail_start,
+    day_order_stages,
     set_periodic_storage,
 )
 from gtopt_daily.day_types import DayTypes, block_demand, classify_days, day_profiles
@@ -160,6 +161,8 @@ from gtopt_shared.cyclic_reservoirs import (
     DEFAULT_DAILY_CYCLE_RESERVOIRS,
     daily_cycle_names,
     drop_volume_state,
+    plain_block_stages,
+    state_reservoirs_warning,
     refresh_auto_bounds,
     reservoir_key,
 )
@@ -296,7 +299,7 @@ class BuildOptions:
     maule_daily_electric: bool = True
     #: Daily maximum of the net drawdown (Ralco) in the PCP week.
     daily_drawdown: bool = True
-    #: Daily instructions of the Coordinador: ``cen`` (the shipped file),
+    #: Daily instructions of the operator: ``cen`` or another shipped name,
     #: ``none`` or a file (``gtopt_daily.instructions``).
     instructions: str = "cen"
     #: Stages with the instructions: ``all`` or ``week`` (the PCP week).
@@ -435,19 +438,68 @@ def set_phase0_cycle_close(
     return n
 
 
+def _plain_stages(base: BaseCase, layout: Layout) -> list[int]:
+    """Stages of the new case whose blocks do not follow a day."""
+    uids = set(plain_block_stages(base.simulation))
+    plain = {
+        k for k, s in enumerate(base.simulation["stage_array"]) if int(s["uid"]) in uids
+    }
+    ordered = day_order_stages(layout, base.hour_stage.tolist(), plain)
+    return [k for k in range(1, len(layout.stages) + 1) if k not in ordered]
+
+
+def _keep_volume_state(
+    system: dict[str, Any], wanted: frozenset[str], plain_stages: Sequence[int]
+) -> None:
+    """The *wanted* reservoirs with a volume state, and the large warning."""
+    ponds = [
+        r
+        for r in system.get("reservoir_array", [])
+        if reservoir_key(str(r["name"])) in wanted
+    ]
+    if not ponds:
+        return
+    remedy = "For the daily cycle: a base converted with --typical-day-volume auto."
+    if any(r.get("daily_cycle") for r in ponds):
+        remedy += (
+            "\n*** The base has them cyclic, without a final volume: for the PLP one "
+            "convert it\n*** with --daily-cycle-reservoirs none."
+        )
+    for res in ponds:
+        if res.pop("daily_cycle", None):
+            res.pop("use_state_variable", None)
+    _LOG.warning(
+        "%s",
+        state_reservoirs_warning([str(r["name"]) for r in ponds], plain_stages, remedy),
+    )
+
+
 def set_cyclic_reservoirs(
-    system: dict[str, Any], n_phase0_stages: int, mode: str | None, names: str
+    system: dict[str, Any],
+    n_phase0_stages: int,
+    mode: str | None,
+    names: str,
+    plain_stages: Sequence[int] = (),
 ) -> list[str]:
     """Reservoirs without a volume state between stages.
 
     The listed reservoirs lose their state also when the base case was
     converted with one.  Every ``daily_cycle`` reservoir is then circular
-    over the PCP week, as the batteries under ``week``.  It has no given
-    start level, so ``none`` / ``le`` (an open end) would give it free
-    water: only ``equal`` (a close per stage) changes the week.  Returns
-    the names of the cyclic reservoirs.
+    over the PCP week, as the batteries under ``week``, but it keeps its
+    initial volume (that of every reservoir of the case: the PCP one when it
+    has it, else the PLP one): the week starts and ends there, and so does
+    every later stage.  ``none`` / ``le`` (an open end) would give it free
+    water: only ``equal`` (a close per stage) changes the week.  Returns the
+    names of the cyclic reservoirs.
+
+    *plain_stages*: stages of load blocks that do not follow a day
+    (:func:`gtopt_shared.cyclic_reservoirs.plain_block_stages`).  With any,
+    the listed reservoirs keep, or take back, their volume state.
     """
     wanted = daily_cycle_names(names)
+    if plain_stages:
+        _keep_volume_state(system, wanted, plain_stages)
+        wanted = frozenset()
     out: list[str] = []
     for res in system.get("reservoir_array", []):
         if reservoir_key(str(res["name"])) in wanted:
@@ -459,12 +511,17 @@ def set_cyclic_reservoirs(
                     res["name"],
                 )
             drop_volume_state(res)
+            if res.get("eini") is None:
+                _LOG.warning(
+                    "cyclic reservoir %s has no initial volume in the base "
+                    "case: its level is free (convert the base again)",
+                    res["name"],
+                )
         elif not res.get("daily_cycle"):
             continue
         out.append(str(res["name"]))
         if mode not in (None, "equal") and n_phase0_stages > 0:
             res[CYCLE_CLOSE_FIELD] = ["none"] * (n_phase0_stages - 1) + ["equal"]
-            res.pop("eini", None)
     return out
 
 
@@ -619,6 +676,9 @@ def make_simulation(
         if st.chronological:
             stage["chronological"] = True
         stage.update(typical_day_fields(st))
+        if st.start.hour == int(stage.get("start_hour", 0)) % 24:
+            # the `week` and `month` windows of the user constraints
+            stage["start_date"] = f"{st.start:%Y-%m-%d}"
         stages.append(stage)
     ap_of_stage = _phase_apertures(base)
     phases = []
@@ -1697,7 +1757,11 @@ def build_case(
     n_p0 = layout.phases[0][1] if layout.phases else 0
     n_cc = set_phase0_cycle_close(system, n_p0, opts.phase0_cycle_close)
     report["cyclic_reservoirs"] = set_cyclic_reservoirs(
-        system, n_p0, opts.phase0_cycle_close, opts.daily_cycle_reservoirs
+        system,
+        n_p0,
+        opts.phase0_cycle_close,
+        opts.daily_cycle_reservoirs,
+        _plain_stages(base, layout),
     )
     report["battery_cycle_close"] = {
         "phase0": opts.phase0_cycle_close or "equal",
@@ -1900,7 +1964,7 @@ def build_case(
     report["instructions"] = instructions
     if instructions:
         notes.append(
-            f"daily instructions of the Coordinador ({instructions['file']}): "
+            f"daily instructions of the operator ({instructions['file']}): "
             + (
                 ", ".join(e["id"] for e in instructions["instructions"] if e["rows"])
                 or "none in force"

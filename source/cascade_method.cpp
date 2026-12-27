@@ -1017,6 +1017,63 @@ auto CascadePlanningMethod::validate_nonanticipative_levels(
   return std::nullopt;
 }
 
+// ─── Scenes with several scenarios vs cascade levels ────────────────────────
+
+auto CascadePlanningMethod::validate_multi_scenario_levels(
+    const SimulationLP& sim,
+    std::size_t first_level,
+    int remaining_budget) const -> std::optional<Error>
+{
+  if (!find_per_scenario_state_scene(sim).has_value()) {
+    return std::nullopt;
+  }
+  const auto& levels = m_cascade_opts_.level_array;
+  bool has_previous = false;
+  for (std::size_t i = 0; i < levels.size(); ++i) {
+    const auto& level = levels[i];
+    if (!level.active.value_or(true)) {
+      continue;
+    }
+    const bool inherits =
+        has_previous && level.transition && inherits_cuts(*level.transition);
+    has_previous = true;
+    if (i < first_level) {
+      continue;
+    }
+    const auto where = std::format("cascade level '{}' (level_array[{}])",
+                                   level.name.value_or(as_label("level", i)),
+                                   i);
+    if (inherits) {
+      auto err = multi_scenario_cut_load_error(
+          sim,
+          std::format("{}: transition.inherit_optimality_cuts = {} / "
+                      "inherit_feasibility_cuts = {}",
+                      where,
+                      inherit_opt_mode(*level.transition),
+                      inherit_feas_mode(*level.transition)));
+      if (err) {
+        err->message += "; or set both to 0 to solve the level without them";
+      }
+      return err;
+    }
+    const auto level_file = level.sddp_options
+        ? level.sddp_options->cuts_input_file.value_or("")
+        : std::string {};
+    if (!level_file.empty()) {
+      return multi_scenario_cut_load_error(
+          sim, std::format("{}: cuts_input_file '{}'", where, level_file));
+    }
+    if (auto err = multi_scenario_hot_start_error(
+            sim,
+            build_level_sddp_opts(level.sddp_options, remaining_budget, i)))
+    {
+      err->message = std::format("{}: {}", where, err->message);
+      return err;
+    }
+  }
+  return std::nullopt;
+}
+
 // ─── Main solve orchestration ───────────────────────────────────────────────
 
 /// `cascade_levels.csv` (one row per finished level) as a `CsvTable`.
@@ -2173,6 +2230,14 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
       prev_level_merged = merge.has_value();
     }
 
+    // Before anything is solved with this level's LP; at the first level
+    // this covers every level of the cascade.
+    if (auto err = validate_multi_scenario_levels(
+            current_lp->simulation(), level_idx, remaining_budget))
+    {
+      return std::unexpected(std::move(*err));
+    }
+
     // Route each level's output to a level-specific subdirectory so
     // per-scene cut files and state files don't collide between levels.
     // Final level keeps the original path for backward compatibility.
@@ -2247,11 +2312,22 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     // supplied one (rare for cascade) and the level's own checkpoint
     // exists on disk.
     bool resumed_from_checkpoint = false;
-    if (recovery_enabled && level_idx == resume_idx
+    const bool has_checkpoint = recovery_enabled && level_idx == resume_idx
         && level_opts.cuts_input_file.empty()
         && !level_opts.cuts_output_file.empty()
-        && std::filesystem::exists(level_opts.cuts_output_file))
-    {
+        && std::filesystem::exists(level_opts.cuts_output_file);
+    // gtopt chose this file, not the user: a refused one is a warning and
+    // the level starts cold.
+    const auto refused = has_checkpoint
+        ? multi_scenario_cut_load_error(
+              current_lp->simulation(),
+              std::format("Cascade [{}]: intra-level checkpoint '{}' ignored",
+                          level_name,
+                          level_opts.cuts_output_file))
+        : std::nullopt;
+    if (refused) {
+      SPDLOG_WARN("{}; the level starts without cuts", refused->message);
+    } else if (has_checkpoint) {
       level_opts.cuts_input_file = level_opts.cuts_output_file;
       resumed_from_checkpoint = true;
       // The iterations the previous run did on this level (the

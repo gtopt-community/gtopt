@@ -16,6 +16,7 @@ import pytest
 
 from plexos2gtopt._bess_reserve import (
     apply_native_bess_reserve,
+    battery_energy_rows,
     sustain_hours_from_bounds,
 )
 from plexos2gtopt.entities import (
@@ -143,6 +144,12 @@ def test_apply_native_rewrites_case() -> None:
     bats = {b.name: b for b in out.batteries}
     assert bats["BAT_X"].reserve_sustain_hours == pytest.approx(1.0)
     assert bats["BAT_Z"].reserve_sustain_hours is None
+    # The energy rows count as not replaced only before the native rewrite.
+    assert battery_energy_rows(case) == {
+        "UPStorageBound_BAT_X",
+        "DOWNStorageBound_BAT_X",
+    }
+    assert not battery_energy_rows(out)
     active = {u.name: u.active for u in out.user_constraints}
     assert active["UPStorageBound_BAT_X"] is False
     assert active["DOWNStorageBound_BAT_X"] is False

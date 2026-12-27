@@ -163,6 +163,12 @@ struct Stage
   /// Empty (default) = the planning default.
   std::vector<Real> commitment_breaks {};
 
+  /// Calendar date of the stage start, ISO `YYYY-MM-DD` (the clock hour is
+  /// `start_hour`).  Only read by the `week` and `month` windows of user
+  /// constraints (`time_windows.hpp`); unset = the date is not known and a
+  /// constraint that needs it is an error.
+  OptName start_date {};
+
   static constexpr std::string_view class_name = "stage";
 
   [[nodiscard]] constexpr auto is_active() const noexcept

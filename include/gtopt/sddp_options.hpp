@@ -107,7 +107,7 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   //                          (any ``scale_X`` is "divisor that keeps the
   //                          LP coefficients of variable X near unity").
   //   * ``*_eps``         -> mirrors ``optimal_eps``, ``feasible_eps``,
-  //                          ``barrier_eps``, ``stats_eps``, ``matrix_eps``
+  //                          ``barrier_eps``, ``matrix_eps``
   //                          (numerical-tolerance parameters).
   //   * ``*_threshold``   -> trigger thresholds on derived metrics
   //                          (e.g. ``lp_coeff_ratio_threshold``,

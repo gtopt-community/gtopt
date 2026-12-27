@@ -13,12 +13,17 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <format>
+#include <limits>
+#include <optional>
 #include <ranges>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 
 #include <gtopt/builtin_defaults.hpp>
@@ -26,6 +31,7 @@
 #include <gtopt/lp_build_parallel.hpp>
 #include <gtopt/lp_equilibration.hpp>
 #include <gtopt/lp_label_check.hpp>
+#include <gtopt/lp_ranges.hpp>
 #include <gtopt/lp_validation.hpp>
 #include <gtopt/map_reserve.hpp>
 #include <gtopt/utils.hpp>
@@ -35,6 +41,82 @@ namespace gtopt
 
 namespace
 {
+
+/// Extremes of the matrix entries and the entries below the tiny limit.
+/// Strict `>` / `<` keep the first extreme in scan order.
+struct MatrixEntryStats
+{
+  struct Entry
+  {
+    double value {0.0};
+    std::optional<ColIndex> col {};
+    std::optional<RowIndex> row {};
+  };
+  static constexpr std::size_t max_named = 3;
+
+  double max {0.0};
+  double min {std::numeric_limits<double>::max()};
+  double regular_min {std::numeric_limits<double>::max()};  ///< Not tiny
+  std::optional<ColIndex> max_col {};
+  std::optional<ColIndex> min_col {};
+  std::optional<RowIndex> max_row {};
+  std::optional<RowIndex> min_row {};
+  std::size_t tiny {0};
+  std::array<Entry, max_named> first_tiny {};
+
+  void add(double abs_v, ColIndex col, RowIndex row, double tiny_limit)
+  {
+    if (abs_v > max) {
+      max = abs_v;
+      max_col = col;
+      max_row = row;
+    }
+    if (abs_v >= tiny_limit) [[likely]] {
+      regular_min = std::min(regular_min, abs_v);
+    } else if (abs_v > 0.0) {
+      note_tiny({
+          .value = abs_v,
+          .col = col,
+          .row = row,
+      });
+    }
+    if (abs_v < min && abs_v > 0.0) {
+      min = abs_v;
+      min_col = col;
+      min_row = row;
+    }
+  }
+
+  /// Add the entries of a later part of the matrix.
+  void merge(const MatrixEntryStats& other)
+  {
+    if (other.max > max) {
+      max = other.max;
+      max_col = other.max_col;
+      max_row = other.max_row;
+    }
+    if (other.min < min) {
+      min = other.min;
+      min_col = other.min_col;
+      min_row = other.min_row;
+    }
+    regular_min = std::min(regular_min, other.regular_min);
+    const auto named = std::min(other.tiny, max_named);
+    for (std::size_t i = 0; i < named; ++i) {
+      note_tiny(other.first_tiny.at(i));
+    }
+    tiny += other.tiny - named;
+  }
+
+private:
+  void note_tiny(const Entry& entry)
+  {
+    if (tiny < max_named) {
+      first_tiny.at(tiny) = entry;
+    }
+    ++tiny;
+  }
+};
 
 // ── Strong-typed std::vector lookup helpers ──────────────────────────
 // `ColIndex` / `RowIndex` are `strong::type<Index, ...>` (Index = int32_t).
@@ -112,6 +194,11 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
   const size_t nrows = get_numrows();
   if (ncols == 0) [[unlikely]] {
     return {};
+  }
+  // Single-variable rows taken as column bounds (`defer_col_uppb`).
+  for (const auto& [index, uppb] : m_deferred_uppb_) {
+    auto& col = cols.at(index);
+    col.uppb = std::min(col.uppb, uppb);
   }
   // ``nrows == 0`` with ``ncols > 0`` is rare in production (every
   // gtopt build adds bus_balance rows), but unit tests exercise it
@@ -284,13 +371,9 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
   const bool do_stats = opts.compute_stats.value_or(
       DefaultRef<Bool> {"lp-matrix", "compute-stats"});
 
-  // Effective minimum for stats min/max tracking:
-  //   max(eps, stats_eps) — applied after the matrix eps filter.
-  // The new requirement states that min/max stats are computed after applying
-  // the eps tolerance for the A-matrix coefficients, so both the matrix eps
-  // (outer if-condition) and the stats_eps floor are respected here.
-  const double eff_stats_eps =
-      (eps >= 0) ? std::max(eps, opts.stats_eps) : opts.stats_eps;
+  // Entries below this are counted and named apart (one warning): they are
+  // in the matrix the solver gets, so they also count for the minimum.
+  const double tiny_limit = opts.validation.effective_coeff_warn_min();
 
   // Non-finite entries: NaN anywhere, ±inf in a coefficient
   // or objective cost.  One `isfinite` per entry on the hot path; the
@@ -325,14 +408,9 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
   /// order, so the merged stats equal the serial ones.
   struct ScanState
   {
-    double stats_max {0.0};
-    double stats_min {std::numeric_limits<double>::max()};
+    MatrixEntryStats entries {};
     size_t stats_nnz {0};
     size_t stats_zeroed {0};
-    std::optional<ColIndex> stats_max_col_idx;
-    std::optional<ColIndex> stats_min_col_idx;
-    std::optional<RowIndex> stats_max_row_idx;
-    std::optional<RowIndex> stats_min_row_idx;
     FlatLinearProblem::NonFinite non_finite;
   };
 
@@ -387,23 +465,8 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
           ++colpos[c];
 
           if (do_stats) [[unlikely]] {
-            const double abs_v = std::abs(v);
             ++st.stats_nnz;
-            // MIN/MAX are computed after applying the effective eps
-            // tolerance.  Values in [0, eff_stats_eps] are in the matrix
-            // but not counted for min, ensuring consistent results with
-            // external LP analysis tools that use LP-file precision
-            // (typically ~1e-10 floor).
-            if (abs_v > st.stats_max) {
-              st.stats_max = abs_v;
-              st.stats_max_col_idx = j;  // j is ColIndex from row.cmap
-              st.stats_max_row_idx = i;
-            }
-            if (abs_v >= eff_stats_eps && abs_v < st.stats_min) {
-              st.stats_min = abs_v;
-              st.stats_min_col_idx = j;
-              st.stats_min_row_idx = i;
-            }
+            st.entries.add(std::abs(v), j, i, tiny_limit);
           }
         } else if (do_stats && eps >= 0 && v != 0.0) [[unlikely]] {
           // Non-zero entry filtered out (set to zero) by the eps tolerance.
@@ -433,25 +496,11 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
     chunk_cursor.shrink_to_fit();
   }
 
-  double stats_max = 0.0;
-  double stats_min = std::numeric_limits<double>::max();
+  MatrixEntryStats entry_stats;
   size_t stats_nnz = 0;
   size_t stats_zeroed = 0;
-  std::optional<ColIndex> stats_max_col_idx;
-  std::optional<ColIndex> stats_min_col_idx;
-  std::optional<RowIndex> stats_max_row_idx;
-  std::optional<RowIndex> stats_min_row_idx;
   for (auto& st : scan) {
-    if (st.stats_max > stats_max) {
-      stats_max = st.stats_max;
-      stats_max_col_idx = st.stats_max_col_idx;
-      stats_max_row_idx = st.stats_max_row_idx;
-    }
-    if (st.stats_min < stats_min) {
-      stats_min = st.stats_min;
-      stats_min_col_idx = st.stats_min_col_idx;
-      stats_min_row_idx = st.stats_min_row_idx;
-    }
+    entry_stats.merge(st.entries);
     stats_nnz += st.stats_nnz;
     stats_zeroed += st.stats_zeroed;
     non_finite.count += st.non_finite.count;
@@ -878,12 +927,7 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
     // reuse the column iteration variable wrapped via the locally-scoped
     // `iota_range<ColIndex>` factory, which hides the size_t→Index
     // construction inside the factory itself.
-    stats_max = 0.0;
-    stats_min = std::numeric_limits<double>::max();
-    stats_max_col_idx.reset();
-    stats_min_col_idx.reset();
-    stats_max_row_idx.reset();
-    stats_min_row_idx.reset();
+    entry_stats = {};
     const auto col_idx_view = iota_range<ColIndex>(0, ncols);
     auto col_iter = col_idx_view.begin();
     for (size_t c = 0; c < ncols; ++c, ++col_iter) {
@@ -891,17 +935,8 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
       const auto beg = static_cast<size_t>(matbeg[c]);
       const auto end = static_cast<size_t>(matbeg[c + 1]);
       for (size_t k = beg; k < end; ++k) {
-        const double abs_v = std::abs(matval[k]);
-        if (abs_v > stats_max) {
-          stats_max = abs_v;
-          stats_max_col_idx = c_strong;
-          stats_max_row_idx = RowIndex {matind[k]};
-        }
-        if (abs_v >= eff_stats_eps && abs_v < stats_min) {
-          stats_min = abs_v;
-          stats_min_col_idx = c_strong;
-          stats_min_row_idx = RowIndex {matind[k]};
-        }
+        entry_stats.add(
+            std::abs(matval[k]), c_strong, RowIndex {matind[k]}, tiny_limit);
       }
     }
     // Stats names stay default-empty by design — the LP_QUALITY emission
@@ -909,6 +944,45 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
     // `row_labels_meta`, which are always populated regardless of
     // `LpNamesLevel`.
   }
+
+  const auto& [stats_max,
+               stats_min,
+               regular_min,
+               stats_max_col_idx,
+               stats_min_col_idx,
+               stats_max_row_idx,
+               stats_min_row_idx,
+               stats_tiny,
+               first_tiny] = entry_stats;
+
+  // Names for the diagnostics, from the always-populated label vectors.
+  const auto col_name = [&](std::size_t c) -> std::string
+  {
+    if (c < col_labels_meta.size() && !col_labels_meta[c].class_name.empty()) {
+      const auto& l = col_labels_meta[c];
+      return std::format(
+          "{}[{}].{}", l.class_name, l.variable_uid, l.variable_name);
+    }
+    return std::format("col#{}", c);
+  };
+  const auto row_name = [&](std::size_t r) -> std::string
+  {
+    if (r < row_labels_meta.size() && !row_labels_meta[r].class_name.empty()) {
+      const auto& l = row_labels_meta[r];
+      return std::format(
+          "{}[{}].{}", l.class_name, l.variable_uid, l.constraint_name);
+    }
+    return std::format("row#{}", r);
+  };
+  const auto entry_name =
+      [&](const std::optional<ColIndex>& c, const std::optional<RowIndex>& r)
+  {
+    return std::format(
+        "{} in {}",
+        col_name(static_cast<std::size_t>(c.value_or(ColIndex {0}).value_of())),
+        row_name(
+            static_cast<std::size_t>(r.value_or(RowIndex {0}).value_of())));
+  };
 
   // ── Per-row-type coefficient statistics ──────────────────────────────
   // Classify rows by constraint type (extracted from row names) and
@@ -931,6 +1005,63 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
     }
   }
 
+  // ── Ranges of the LP as the solver receives it ────────────────────
+  // One pass over the columns and one over the rows; the matrix range is
+  // known already.  A fixed column cannot move the optimum, so its cost
+  // does not count; its bound does.
+  LpRanges ranges;
+  if (do_stats) {
+    MagnitudeScan cost;
+    MagnitudeScan bounds;
+    for (std::size_t c = 0; c < ncols; ++c) {
+      if (collb[c] != colub[c]) {
+        cost.add(objval[c], c);
+      }
+      bounds.add(collb[c], c);
+      bounds.add(colub[c], c);
+    }
+    MagnitudeScan rhs;
+    for (std::size_t r = 0; r < nrows; ++r) {
+      rhs.add(rowlb[r], r);
+      rhs.add(rowub[r], r);
+    }
+    const auto named = [](const MagnitudeScan& found, const auto& name)
+    {
+      if (found.empty()) {
+        return LpRange {};
+      }
+      return LpRange {
+          .min =
+              {
+                  .value = found.min(),
+                  .where = name(found.min_position()),
+              },
+          .max =
+              {
+                  .value = found.max(),
+                  .where = name(found.max_position()),
+              },
+      };
+    };
+    ranges.cost = named(cost, col_name);
+    ranges.bounds = named(bounds, col_name);
+    ranges.rhs = named(rhs, row_name);
+    if (stats_max_col_idx && stats_min_col_idx) {
+      ranges.matrix = {
+          .min =
+              {
+                  .value = stats_min,
+                  .where = entry_name(stats_min_col_idx, stats_min_row_idx),
+              },
+          .max =
+              {
+                  .value = stats_max,
+                  .where = entry_name(stats_max_col_idx, stats_max_row_idx),
+              },
+      };
+    }
+  }
+
   // ── LP_QUALITY verdict (Phase 3) ──────────────────────────────────
   // Once-per-flatten emission of the post-equilibration coefficient
   // envelope.  Reads only the locally-tracked stats_* values populated
@@ -943,7 +1074,11 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
         (stats_min_col_idx && stats_min < std::numeric_limits<double>::max())
         ? stats_min
         : 0.0;
-    const double ratio = stats_max / std::max(effective_min, 1e-30);
+    // Tiny entries have their own warning: the ratio is that of the rest.
+    const double ratio = stats_max
+        / (regular_min < std::numeric_limits<double>::max()
+               ? regular_min
+               : std::max(effective_min, 1e-30));
 
     // Locate the offending col/row from the always-populated label-meta
     // vectors.  Every SparseCol / SparseRow that reaches the LP through
@@ -1158,6 +1293,44 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
     }
   }
 
+  // ── LP_QUALITY: entries far below the solver tolerances ───────────
+  // Usually a rounding difference that should be 0.  One summary line per
+  // run (`aggregate_warnings`), with the count and the first names.
+  if (do_stats && stats_tiny > 0 && opts.validation.effective_enable()) {
+    const std::string ctx_prefix = (opts.flatten_scene_uid.has_value()
+                                    && opts.flatten_phase_uid.has_value())
+        ? std::format("[s{} p{}] ",
+                      opts.flatten_scene_uid->value(),
+                      opts.flatten_phase_uid->value())
+        : std::string {};
+    std::string names;
+    for (const auto& [value, col, row] : first_tiny) {
+      if (col) {
+        names += std::format("{}{} = {:.1e}",
+                             names.empty() ? "" : ", ",
+                             entry_name(col, row),
+                             value);
+      }
+    }
+    const auto example = std::format(
+        "{}{}; smallest {:.1e}, {}",
+        ctx_prefix,
+        names,
+        stats_min,
+        regular_min < std::numeric_limits<double>::max()
+            ? std::format("smallest of the others {:.1e}", regular_min)
+            : std::string {"no other entries"});
+    const auto kind = std::format(
+        "LP_QUALITY tiny matrix entries |a| < {:.0e} at build", tiny_limit);
+    if (opts.validation.effective_aggregate_warnings()) {
+      SPDLOG_DEBUG("{}: {}: {}", kind, stats_tiny, example);
+      LpDiagTally::instance().record(
+          kind, stats_tiny, /*new_cell=*/true, example);
+    } else {
+      SPDLOG_WARN("{}: {}: {}", kind, stats_tiny, example);
+    }
+  }
+
   // ── LP_QUALITY: column / row BOUND envelope (Phase 3b) ────────────────
   // Distinct from the coefficient (matrix-value) checks above — this scans
   // the post-flatten BOUND vectors (collb / colub / rowlb / rowub), not the
@@ -1179,15 +1352,23 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
         opts.validation.effective_warn_structural_free()
         ? std::span<const std::uint8_t> {}
         : std::span<const std::uint8_t> {colfree};
-    const auto envelope = scan_bound_envelope(
-        collb, colub, rowlb, rowub, m_infinity_, kLargeBound, expected_free);
+    const auto envelope = scan_bound_envelope(collb,
+                                              colub,
+                                              rowlb,
+                                              rowub,
+                                              m_infinity_,
+                                              kLargeBound,
+                                              expected_free,
+                                              matbeg,
+                                              objval);
     const auto [free_cols,
                 first_free_col,
                 big_cols,
                 first_big_col,
                 big_rows,
                 first_big_row,
-                structural_free_cols] = envelope;
+                structural_free_cols,
+                unused_free_cols] = envelope;
 
     if (structural_free_cols > 0) {
       SPDLOG_DEBUG(
@@ -1195,6 +1376,12 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
           "rows, e.g. Reservoir.extraction with fmin/fmax unset) not "
           "reported",
           structural_free_cols);
+    }
+    if (unused_free_cols > 0) {
+      SPDLOG_DEBUG(
+          "LP_QUALITY: {} free column(s) without entries and without cost not "
+          "reported",
+          unused_free_cols);
     }
 
     if (envelope.any()) {
@@ -1204,28 +1391,6 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
                         opts.flatten_scene_uid->value(),
                         opts.flatten_phase_uid->value())
           : std::string {};
-      const auto col_name = [&](std::size_t c) -> std::string
-      {
-        if (c < col_labels_meta.size()
-            && !col_labels_meta[c].class_name.empty())
-        {
-          const auto& l = col_labels_meta[c];
-          return std::format(
-              "{}[{}].{}", l.class_name, l.variable_uid, l.variable_name);
-        }
-        return std::format("col#{}", c);
-      };
-      const auto row_name = [&](std::size_t r) -> std::string
-      {
-        if (r < row_labels_meta.size()
-            && !row_labels_meta[r].class_name.empty())
-        {
-          const auto& l = row_labels_meta[r];
-          return std::format(
-              "{}[{}].{}", l.class_name, l.variable_uid, l.constraint_name);
-        }
-        return std::format("row#{}", r);
-      };
 
       // `aggregate_warnings` (default): per-cell line at DEBUG plus one
       // `LpDiagTally` record; the run emits one summary WARN per kind.
@@ -1339,6 +1504,8 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
       .stats_min_col = stats_min_col_idx,
       .stats_max_col_name = std::move(stats_max_col_name),
       .stats_min_col_name = std::move(stats_min_col_name),
+      .stats_tiny = stats_tiny,
+      .stats_ranges = std::move(ranges),
       .row_type_stats = std::move(row_type_stats_vec),
       .variable_scale_map = std::move(m_vsm_),
       .label_maker = effective_lm,
@@ -1443,8 +1610,15 @@ BoundEnvelopeReport scan_bound_envelope(
     std::span<const double> rowub,
     double infinity,
     double large_bound,
-    std::span<const std::uint8_t> expected_free) noexcept
+    std::span<const std::uint8_t> expected_free,
+    std::span<const FlatLinearProblem::index_t> matbeg,
+    std::span<const double> objval) noexcept
 {
+  const auto is_unused = [&](std::size_t c)
+  {
+    return c + 1 < matbeg.size() && matbeg[c] == matbeg[c + 1]
+        && c < objval.size() && objval[c] == 0.0;
+  };
   const auto is_inf = [infinity](double b) { return std::abs(b) >= infinity; };
   const auto is_big = [&](double b)
   { return !is_inf(b) && std::abs(b) >= large_bound; };
@@ -1454,6 +1628,8 @@ BoundEnvelopeReport scan_bound_envelope(
     if (collb[c] <= -infinity && colub[c] >= infinity) {
       if (c < expected_free.size() && expected_free[c] != 0) {
         ++report.structural_free_cols;
+      } else if (is_unused(c)) {
+        ++report.unused_free_cols;
       } else if (report.free_cols++ == 0) {
         report.first_free_col = c;
       }

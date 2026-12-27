@@ -2106,6 +2106,112 @@ bool HighsSolverBackend::has_mip_incumbent() const
       && m_highs_->getInfo().primal_solution_status == kSolutionStatusFeasible;
 }
 
+std::optional<SolverBound> HighsSolverBackend::best_bound() const
+{
+  if (m_highs_ == nullptr || m_run_error_ || m_load_failed_) {
+    return std::nullopt;
+  }
+  const auto& info = m_highs_->getInfo();
+  if (!info.valid) {
+    return std::nullopt;
+  }
+  if (model_is_mip()) {
+    // `mip_dual_bound` includes the objective offset.  It is -inf before
+    // the first bound and +inf (or -inf, from presolve) when infeasible;
+    // LinearInterface refuses both.
+    switch (m_highs_->getModelStatus()) {
+      case HighsModelStatus::kNotset:
+      case HighsModelStatus::kLoadError:
+      case HighsModelStatus::kModelError:
+      case HighsModelStatus::kPresolveError:
+      case HighsModelStatus::kSolveError:
+      case HighsModelStatus::kPostsolveError:
+      case HighsModelStatus::kInfeasible:
+      case HighsModelStatus::kUnboundedOrInfeasible:
+      case HighsModelStatus::kUnbounded:
+        return std::nullopt;
+      default:
+        break;
+    }
+    if (!std::isfinite(info.mip_dual_bound)) {
+      return std::nullopt;
+    }
+    return SolverBound {.value = info.mip_dual_bound, .from_mip = true};
+  }
+  // An LP: only a proven optimum with a dual feasible solution.  kUnknown
+  // (barrier without crossover whose postsolved duals miss the tolerance)
+  // proves nothing.
+  if (!is_proven_optimal()
+      || info.dual_solution_status != kSolutionStatusFeasible)
+  {
+    return std::nullopt;
+  }
+  if (info.basis_validity == kBasisValidityValid) {
+    return SolverBound {.value = info.objective_function_value};
+  }
+  // No basis: weak duality on HiGHS's row duals, with the reduced costs
+  // recomputed from the matrix.  Its own `getDualObjectiveValue` is not
+  // used: it prices each dual at the bound NEAREST to the primal value, so
+  // a dual of the wrong sign adds a term close to the primal one where the
+  // true bound is lower or -infinity; and its reduced costs may be far from
+  // c - A'y after a first-order solve.
+  //
+  // The two conditions above must not be relaxed: on a column with an
+  // infinite side `lp_dual_objective` trusts small wrong-sign reduced costs
+  // and the primal value, i.e. a point HiGHS certified.
+  const auto& lp = m_highs_->getLp();
+  const auto& sol = m_highs_->getSolution();
+  double dual_tol = 0.0;
+  if (lp.sense_ != ObjSense::kMinimize || !sol.dual_valid || !sol.value_valid
+      || m_highs_->getOptionValue("dual_feasibility_tolerance", dual_tol)
+          != HighsStatus::kOk)
+  {
+    return std::nullopt;
+  }
+  const auto& matrix = lp.a_matrix_;
+  const bool by_col = matrix.format_ == MatrixFormat::kColwise;
+  const auto value = lp_dual_objective(
+      LpDualPoint {
+          .row_lb = lp.row_lower_,
+          .row_ub = lp.row_upper_,
+          .col_lb = lp.col_lower_,
+          .col_ub = lp.col_upper_,
+          .cost = lp.col_cost_,
+          .row_dual = sol.row_dual,
+          .primal = sol.col_value,
+          .offset = lp.offset_,
+          .dual_tol = dual_tol,
+      },
+      [&](auto&& visit)
+      {
+        for (std::size_t k = 0; k + 1 < matrix.start_.size(); ++k) {
+          const auto end = static_cast<std::size_t>(matrix.start_[k + 1]);
+          for (auto e = static_cast<std::size_t>(matrix.start_[k]); e < end;
+               ++e) {
+            const auto other = static_cast<std::size_t>(matrix.index_[e]);
+            visit(by_col ? other : k, by_col ? k : other, matrix.value_[e]);
+          }
+        }
+      });
+  if (!value.has_value()) {
+    return std::nullopt;
+  }
+  // Not a vertex: approximate whether or not `value->estimated`.
+  return SolverBound {
+      .value = value->value,
+      .from_mip = false,
+      .approximate = true,
+      .error = value->error,
+  };
+}
+
+std::optional<bool> HighsSolverBackend::accepted_relaxed_tolerance() const
+{
+  // kOptimal means every tolerance is met on the unscaled model; the
+  // looser ends are kUnknown, which gtopt does not accept.
+  return false;
+}
+
 bool HighsSolverBackend::mip_speed_profile_enabled() const
 {
   return m_prep_.options.has_value()

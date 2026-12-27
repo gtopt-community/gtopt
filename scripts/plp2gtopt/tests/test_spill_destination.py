@@ -439,18 +439,34 @@ def test_pehuenche_direct_without_colbun_keeps_plp_target() -> None:
 
 
 def test_daily_cycle_pangue_by_default() -> None:
-    """PANGUE closes its level every stage; the others keep the state."""
+    """PANGUE starts and ends every stage at the PLP initial volume; the
+    others keep the state."""
     pangue = _embalse_in_network("PANGUE", 6, ser_hid=9, ser_ver=9)
     ralco = _embalse_in_network("RALCO", 9, ser_hid=0, ser_ver=0)
     system = _run([pangue, ralco])
     rsv = _rsv(system, "PANGUE")
     assert rsv["daily_cycle"] is True
     assert rsv["use_state_variable"] is False
-    assert not {"eini", "efin", "efin_cost"} & set(rsv)
+    assert rsv["eini"] == pytest.approx(pangue["vol_ini"])
+    assert not {"efin", "efin_cost"} & set(rsv)
     assert rsv["spillway_cost"] == 0.0
     other = _rsv(system, "RALCO")
     assert "daily_cycle" not in other
     assert {"eini", "efin"} <= set(other)
+
+
+@pytest.mark.parametrize(("volume", "used"), [(-3.0, 0.0), (1e6, None)])
+def test_daily_cycle_initial_volume_inside_the_limits(
+    volume: float, used: float | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A PLP volume outside [vmin, vmax] is clipped, with no emin ramp."""
+    pangue = _embalse_in_network("PANGUE", 6, ser_hid=0, ser_ver=0)
+    pangue["vol_ini"] = volume
+    rsv = _rsv(_run([pangue]), "PANGUE")
+    limit = pangue["emax"] if used is None else pangue["emin"]
+    assert rsv["eini"] == pytest.approx(limit)
+    assert "emin_ramp" not in rsv
+    assert "initial volume" in caplog.text
 
 
 @pytest.mark.parametrize(

@@ -598,6 +598,10 @@ def test_carry_on_first_hour_rule() -> None:
     assert not carry_on_first_hour(unset)  # no carry-over without hours
     assert not carry_on_first_hour({**on, "min_up_time": None})
     assert carry_on_first_hour({**on, "initial_hours": -2.0})  # magnitude
+    # by start type: the longest time, or the one of the given type
+    typed = {**on, "initial_hours": 8.0, "cold_min_up_time": 10.0}
+    assert carry_on_first_hour(typed)
+    assert not carry_on_first_hour({**typed, "initial_start_type": "hot"})
 
 
 def test_min_up_carry_over_raises_initial_power(tmp_path: Path) -> None:

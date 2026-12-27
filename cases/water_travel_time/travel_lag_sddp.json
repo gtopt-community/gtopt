@@ -9,6 +9,9 @@
       "demand_fail_cost": 1000,
       "use_water_travel_time": true
     },
+    "sddp_options": {
+      "cut_sharing_mode": "none"
+    },
     "method": "sddp"
   },
   "simulation": {

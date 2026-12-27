@@ -63,9 +63,13 @@ std::expected<void, Error> inertia_add_requirement(const std::string_view cname,
     // LP-size: a zero requirement makes the row ``Σ pf · r_inertia ≥ 0``
     // — trivially satisfied (pf > 0, r_inertia ≥ 0) and never binding.
     // The priced branch would also create a fixed-zero slack column
-    // (uppb = block_rreq = 0).  Skip both.  Write-out rule: the absent
-    // requirement column reads 0 and the absent row dual is 0.
+    // (uppb = block_rreq = 0).  Skip both.  Write-out rule: the
+    // requirement and its dual are written as 0.
     if (sc.options().lp_reduction() && *block_rreq == 0.0) {
+      add_zero_cell(rr.zero_rows, scenario, stage, buid);
+      if (sc.reserve_shortage_cost(stage, block, rr.cost)) {
+        add_zero_cell(rr.zero_cells, scenario, stage, buid);
+      }
       continue;
     }
 
@@ -361,8 +365,10 @@ bool InertiaZoneLP::add_to_output(OutputContext& out) const
   const auto pid = id();
 
   out.add_col_sol(cname, RequirementName, pid, rr.requirement_cols);
+  out.add_col_sol_zeros(cname, RequirementName, pid, rr.zero_cells);
   out.add_col_cost(cname, RequirementName, pid, rr.requirement_cols);
   out.add_row_dual(cname, RequirementName, pid, rr.requirement_rows);
+  out.add_row_dual_values(cname, RequirementName, pid, rr.zero_rows);
   if (!credit_cols_.empty()) {
     out.add_col_sol(cname, CreditName, pid, credit_cols_);
   }

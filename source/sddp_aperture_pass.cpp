@@ -435,7 +435,8 @@ auto SDDPMethod::install_aperture_backward_cut(
     const bool filter_ok = !m_backward_target_resolve_filter_
         || m_backward_target_resolve_filter_(
             scene_index, phase_index, scene_index);
-    if (r.has_value() && tgt_li.is_optimal() && filter_ok
+    if (r.has_value() && tgt_li.is_optimal()
+        && tgt_li.has_finite_reduced_costs() && filter_ok
         && std::isfinite(tgt_li.get_obj_value()))
     {
       Z = tgt_li.get_obj_value();

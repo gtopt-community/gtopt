@@ -288,9 +288,10 @@ def test_ralco_day_with_and_without_flow_ramp(
     assert not apply_flow_ramps(case["system"], [spec])
     flow, thermal = _solve(case, tmp_path / "ramp")
     changes = [abs(b - a) for a, b in itertools.pairwise(flow)]
-    assert max(changes) <= ramp + 1e-6
-    assert max(flow) - min(flow) <= band + 1e-6
-    assert max(changes) == pytest.approx(ramp, abs=1e-6)
+    # 1e-3 m3/s: the row tolerance of the solvers, in flow units.
+    assert max(changes) <= ramp + 1e-3
+    assert max(flow) - min(flow) <= band + 1e-3
+    assert max(changes) == pytest.approx(ramp, abs=1e-3)
     assert thermal > thermal_free + 1.0
 
     case["options"]["model_options"]["use_flow_ramp"] = False

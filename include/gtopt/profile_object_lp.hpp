@@ -24,6 +24,7 @@
 
 #include <gtopt/aperture_data_cache.hpp>
 #include <gtopt/approx_bytes.hpp>
+#include <gtopt/bound_fold.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/logging.hpp>
@@ -108,6 +109,11 @@ public:
   /// Row tying a demand's `fail` column to the load asked for.
   static constexpr std::string_view RequestName {"request"};
 
+  /// Asks the owner to take `x <= value` as a bound of its column in a
+  /// block (`lp_reduction`); nullopt = the profile adds the row.
+  using FoldBound =
+      std::function<std::optional<BoundFold>(BlockUid, double value)>;
+
   /**
    * @brief Construct a new ProfileObjectLP
    *
@@ -156,6 +162,9 @@ public:
    *        `x + fail = min(p·C̄, lmax)` ties the column: load above `lmax`
    *        is not asked for, and with a capacity column (upper bound `C̄`)
    *        serving the full profile pays for the expansion.
+   * @param fold_bound When set, the slack-free row of a fixed capacity,
+   *        `x ≤ A`, becomes an upper bound of the owner column; its dual
+   *        is rebuilt at output time (see bound_fold.hpp).
    * @return true if successful
    */
   bool add_profile_to_lp(std::string_view full_class_name,
@@ -167,7 +176,8 @@ public:
                          const std::optional<ColIndex>& capacity_col,
                          double stage_capacity,
                          ProfileLPMode mode = {},
-                         const BIndexHolder<ColIndex>* fail_cols = nullptr)
+                         const BIndexHolder<ColIndex>* fail_cols = nullptr,
+                         const FoldBound& fold_bound = {})
   {
     if (!is_active(stage)) {
       return true;
@@ -186,10 +196,17 @@ public:
     BIndexHolder<ColIndex> ecols;
     BIndexHolder<double> elem_upps;
     BIndexHolder<double> avails;
+    BIndexHolder<BoundFold> folds;
+    const bool fold_rows =
+        slack_free && !capacity_col && static_cast<bool>(fold_bound);
     if (!slack_free) {
       map_reserve(scols, blocks.size());
     }
-    map_reserve(srows, blocks.size());
+    if (fold_rows) {
+      map_reserve(folds, blocks.size());
+    } else {
+      map_reserve(srows, blocks.size());
+    }
     map_reserve(ecols, blocks.size());
     map_reserve(elem_upps, blocks.size());
     map_reserve(avails, blocks.size());
@@ -228,6 +245,9 @@ public:
 
       const auto ecol_it = element_cols.find(buid);
       if (ecol_it == element_cols.end()) {
+        if (fold_bound && *block_profile == 0.0) {
+          continue;  // `lp_reduction`: the owner built no column for it
+        }
         if (std::exchange(no_owner_col_seen, true)) {
           continue;
         }
@@ -261,6 +281,16 @@ public:
       const double avail = capacity_col
           ? eff_profile
           : std::min(stage_capacity * raw_profile, elem_upp);
+
+      if (fold_rows) {
+        if (const auto fold = fold_bound(buid, avail)) {
+          folds[buid] = *fold;
+          ecols[buid] = ecol;
+          elem_upps[buid] = elem_upp;
+          avails[buid] = avail;
+          continue;
+        }
+      }
 
       const auto block_ctx =
           make_block_context(scenario.uid(), stage.uid(), block.uid());
@@ -371,6 +401,7 @@ public:
         .avail = std::move(avails),
         .request_rows = std::move(requests),
         .request_upp = std::move(request_upps),
+        .folds = std::move(folds),
     };
 
     return true;
@@ -383,7 +414,9 @@ public:
    * `slack = A − x ≥ 0` (or `min(p·C_col, x̄) − x`) from the owner primal
    * and report the slack reduced cost as `−dual` of the `≤` row (the
    * reduced cost of a zero-cost slack in the equivalent equality form),
-   * so `<profile_name>_sol/_cost/_dual` keep their meaning.
+   * so `<profile_name>_sol/_cost/_dual` keep their meaning.  The dual of
+   * a row folded into a column bound comes from the reduced cost of the
+   * owner column (`BoundFold::row_dual`).
    *
    * @param cname Class name prefix for labeling
    * @param out Output context
@@ -398,6 +431,8 @@ public:
 
     const bool any_slack_free = std::ranges::any_of(
         capacity_info, [](const auto& kv) { return kv.second.slack_free; });
+    const bool any_fold = std::ranges::any_of(
+        capacity_info, [](const auto& kv) { return !kv.second.folds.empty(); });
 
     if (!any_slack_free) {
       out.add_col_sol(cname, profile_name, pid, spillover_cols);
@@ -405,6 +440,7 @@ public:
     } else {
       STBIndexHolder<double> sol_values;
       STBIndexHolder<double> cost_values;
+      STBIndexHolder<double> dual_values;
       const bool with_cost = out.has_col_costs() && out.has_row_duals();
       map_reserve(sol_values, capacity_info.size());
       if (with_cost) {
@@ -413,6 +449,7 @@ public:
       for (const auto& [st_key, info] : capacity_info) {
         BIndexHolder<double> sol_block;
         BIndexHolder<double> cost_block;
+        BIndexHolder<double> dual_block;
         if (!info.slack_free) {
           const auto sc_it = spillover_cols.find(st_key);
           if (sc_it == spillover_cols.end()) {
@@ -447,7 +484,25 @@ public:
                 cost_block[buid] = -out.dual(r_it->second);
               }
             }
+            if (with_cost) {
+              const auto f_it = info.folds.find(buid);
+              if (f_it != info.folds.end()) {
+                const double dual =
+                    f_it->second.row_dual(out.primal(ecol), out.cost(ecol));
+                cost_block[buid] = -dual;
+                dual_block[buid] = dual;
+              }
+            }
           }
+        }
+        if (any_fold && with_cost) {
+          const auto row_it = spillover_rows.find(st_key);
+          if (row_it != spillover_rows.end()) {
+            for (const auto& [buid, row] : row_it->second) {
+              dual_block[buid] = out.dual(row);
+            }
+          }
+          dual_values[st_key] = std::move(dual_block);
         }
         sol_values[st_key] = std::move(sol_block);
         if (with_cost) {
@@ -458,6 +513,10 @@ public:
       if (with_cost) {
         out.add_col_cost_values(cname, profile_name, pid, cost_values);
       }
+      if (any_fold) {
+        out.add_row_dual_values(cname, profile_name, pid, dual_values);
+        return true;
+      }
     }
     out.add_row_dual(cname, profile_name, pid, spillover_rows);
     return true;
@@ -467,6 +526,15 @@ public:
   [[nodiscard]] constexpr const auto& profile_rows() const noexcept
   {
     return spillover_rows;
+  }
+
+  /// Rows of a (scenario, stage) taken as column bounds (`lp_reduction`);
+  /// nullptr when the cell was not built — tests / diagnostics.
+  [[nodiscard]] const BIndexHolder<BoundFold>* find_folds(
+      const ScenarioLP& scenario, const StageLP& stage) const noexcept
+  {
+    const auto it = capacity_info.find({scenario.uid(), stage.uid()});
+    return it != capacity_info.end() ? &it->second.folds : nullptr;
   }
 
   /// Slack columns per (scenario, stage, block); empty for slack-free
@@ -638,6 +706,9 @@ private:
     /// Rows `x + fail = min(p·C̄, lmax)` of a demand and their `lmax`.
     BIndexHolder<RowIndex> request_rows {};
     BIndexHolder<double> request_upp {};
+    /// Rows taken as column bounds.  Monolithic method only, so never part
+    /// of the aperture state below.
+    BIndexHolder<BoundFold> folds {};
 
     [[nodiscard]] std::size_t approx_heap_bytes() const noexcept
     {

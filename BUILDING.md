@@ -59,8 +59,8 @@ curl -fsSL https://raw.githubusercontent.com/gtopt-community/gtopt/master/instal
 curl -fsSL .../install.sh | bash -s -- --python          # + Python tools
 curl -fsSL .../install.sh | bash -s -- --system          # /opt/gtopt (sudo)
 curl -fsSL .../install.sh | bash -s -- --no-shell-setup  # rc left alone
-curl -fsSL .../install.sh | bash -s -- --prefix ~/opt/gtopt-1.5.1  # side install: rc left alone
-curl -fsSL .../install.sh | bash -s -- --prefix ~/opt/gtopt-1.5.1 --shell-setup rc  # ... and make it the default
+curl -fsSL .../install.sh | bash -s -- --prefix ~/opt/gtopt-1.5.2  # side install: rc left alone
+curl -fsSL .../install.sh | bash -s -- --prefix ~/opt/gtopt-1.5.2 --shell-setup rc  # ... and make it the default
 curl -fsSL .../install.sh | bash -s -- --all       # every repository, from source
 curl -fsSL .../install.sh | bash -s -- --help      # all options
 curl -fsSL .../install.sh | bash -s -- --dry-run   # show the plan only

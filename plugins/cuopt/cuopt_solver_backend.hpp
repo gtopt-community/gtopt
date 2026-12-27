@@ -240,6 +240,11 @@ public:
   // ---- status ----
   [[nodiscard]] bool is_proven_optimal() const override;
   [[nodiscard]] bool has_mip_incumbent() const override;
+  /// Best bound proven by the last solve (see `SolverBackend::best_bound`).
+  [[nodiscard]] std::optional<SolverBound> best_bound() const override;
+  /// LPs, from cuOpt's stopping criterion; empty for a MIP and for a
+  /// libcuopt that does not report it (cuopt_stopping_criterion.hpp).
+  [[nodiscard]] std::optional<bool> accepted_relaxed_tolerance() const override;
   [[nodiscard]] bool is_abandoned() const override;
   /// cuOpt termination status of the last solve, code and name.
   [[nodiscard]] std::pair<int, std::string> raw_status() const override;

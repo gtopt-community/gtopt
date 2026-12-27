@@ -249,6 +249,24 @@ def test_safe_case_is_not_flagged(tmp_path: Path) -> None:
     assert "OK" in finding.message
 
 
+def test_positive_pair_with_one_negative_end_is_safe(tmp_path: Path) -> None:
+    """-1 and +99 USD/MWh: a fictitious loss costs 49 USD/MWh."""
+    duals = [(1, 1, 1, 1, -1.0), (1, 1, 1, 2, 99.0)]
+    stats = compute_loss_thermal_cost_exposure(
+        _results(tmp_path, duals, flow=_FLOW, loss=_LOSS), _PLANNING
+    )
+    assert stats["status"] == "OK"
+
+
+def test_lossless_run_has_no_exposure(tmp_path: Path) -> None:
+    """``lossless`` wins over the loss mode of the lines."""
+    planning = copy.deepcopy(_PLANNING)
+    planning["options"]["model_options"]["lossless"] = True
+    res = _results(tmp_path, [(1, 1, 1, 1, -30.0)], flow=_FLOW, loss=_LOSS)
+    stats = compute_loss_thermal_cost_exposure(res, planning)
+    assert "no lossy line" in stats["message"]
+
+
 def test_exposed_without_realised_loss(tmp_path: Path) -> None:
     duals = [(1, 1, 2, 3, -50.0)]  # only L2 block 2, clean secant loss
     res = _results(tmp_path, duals, flow=_FLOW, loss=_LOSS)

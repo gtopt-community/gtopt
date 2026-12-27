@@ -120,6 +120,17 @@ public:
   /// Valid after `add_to_lp`.  Read by the MIP-start unserved-energy guard.
   [[nodiscard]] bool fail_penalized() const noexcept { return fail_penalized_; }
 
+  /// True when `lmax − load` is unserved energy, whatever its price: it is
+  /// written to `Demand/fail_sol` and counted in `unserved_demand`.  False
+  /// for a battery's charge demand (`DemandRole::battery_charge`), for the
+  /// unpriced input of a Converter or a Pump (idle capacity), and for a
+  /// sink or forced demand (no failure).  Valid after `add_to_lp`.
+  [[nodiscard]] bool reports_fail() const noexcept
+  {
+    return demand().role != DemandRole::battery_charge
+        && (fail_penalized_ || unpriced_load_);
+  }
+
   /// True when the served load is split into K ≥ 2 tranche columns
   /// (stepwise failure curve active).  Consumers that reference the
   /// demand's load column must then use `load_segment_cols`.
@@ -423,6 +434,8 @@ private:
   /// substitution removed the `fail` LP column.  One entry per
   /// (scenario, stage, block) that participates in the load path.
   STBIndexHolder<double> block_lmax_values_;
+  /// Blocks with lmax = 0 and no load column (`lp_reduction`).
+  ZeroCells zero_cells_;
 
   /// Cached AMPL offset values for Option C blocks.  Only populated
   /// for (scenario, stage, block) cells where the column represents
@@ -439,14 +452,17 @@ private:
 
   /// True once any (scenario, stage, block) cell carries a strictly
   /// positive failure cost (effective `fcost` after the global
-  /// `demand_fail_cost` fallback).  Set in `add_to_lp`.  When it stays
-  /// false the demand's failure is unpenalized — e.g. a battery-charge
-  /// `<name>_dem` pinned to `fcost == 0` by `System::expand_batteries`:
-  /// its reconstructed `fail = lmax − load` is just unused dispatchable
-  /// load capacity, not curtailment, so `add_to_output` skips emitting
-  /// `Demand/fail_sol` for it (avoids e.g. 211 TWh of battery
-  /// non-charging polluting the failure output).
+  /// `demand_fail_cost` fallback).  Set in `add_to_lp`.
   bool fail_penalized_ {false};
+
+  /// True once a cell of a curtailable load has no positive failure cost
+  /// and the demand is not the input of a Converter or a Pump.  Set in
+  /// `add_to_lp`; see `reports_fail`.
+  bool unpriced_load_ {false};
+
+  /// Tranches (>= 2) of the failure curve in the stages with blocks that
+  /// `lp_reduction` left without a column; 0 without them.
+  std::size_t zero_tranches_ {0};
 };
 
 using DemandLPId = ObjectId<DemandLP>;

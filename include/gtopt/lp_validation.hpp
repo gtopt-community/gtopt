@@ -71,8 +71,8 @@ struct LpValidationOptions
   OptReal coeff_warn_max {};
 
   /// |coeff| below this (but > 0) triggers a "tiny coefficient" warning.
-  /// Default 1e-10 — matches lp_stats stats_eps.  These are the values
-  /// that will round to zero in the LP file and silently disappear.
+  /// Default 1e-10; `flatten` counts the entries below it.  These are the
+  /// values that will round to zero in the LP file and silently disappear.
   OptReal coeff_warn_min {};
 
   /// Finite |bound| above this triggers a "huge bound" warning.

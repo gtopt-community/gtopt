@@ -1,0 +1,362 @@
+# instrucciones_ons.tampl -- hydraulic restrictions of the ONS and the ANA (Brazil)
+#
+# Source: public reports of the ANA with the restrictions that the plants ask the
+# ONS for (FSARH forms) and the ANA rules of the basins, https://www.gov.br/ana.
+# The full list of forms is in SINtegre, which needs a login: it was not read.
+#
+# Input of `gtopt-daily build --instructions ons`.  The functions,
+# the kinds of stage and the fields of an instruction are described in
+# `instrucciones_cen.tampl`.  `desde` and `hasta` are the first and the last
+# document of the sample that shows the order; it can be older or end later.
+module instrucciones_ons;
+
+{% call instruccion(
+     id='jupia_min',
+     descripcion='Jupiá entrega aguas abajo al menos 3300 m3/s, en forma permanente.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS del río Paraná, 26/02/2026, FSARH 5777-2024',
+     fecha='2026-02-26',
+     desde='2026-02-26',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param jupia_min >= 0, default 3300;
+
+constraint ons_jupia_min "Jupia: smallest outflow [m3/s]":
+  {{ caudal('JUPIA') }} >= jupia_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='salto_osorio_min',
+     descripcion='Salto Osório entrega aguas abajo al menos 200 m3/s.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS de las cuencas del sur, 12/03/2026, FSARH 747',
+     fecha='2025-08-14',
+     desde='2025-08-14',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param salto_osorio_min >= 0, default 200;
+
+constraint ons_salto_osorio_min "Salto Osorio: smallest outflow [m3/s]":
+  {{ caudal('SALTO_OSORIO') }} >= salto_osorio_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='salto_caxias_min',
+     descripcion='Salto Caxias entrega aguas abajo al menos 200 m3/s.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS de las cuencas del sur, 12/03/2026, FSARH 403',
+     fecha='2025-08-14',
+     desde='2025-08-14',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param salto_caxias_min >= 0, default 200;
+
+constraint ons_salto_caxias_min "Salto Caxias: smallest outflow [m3/s]":
+  {{ caudal('SALTO_CAXIAS') }} >= salto_caxias_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='baixo_iguacu_min',
+     descripcion='Baixo Iguaçu entrega aguas abajo al menos 350 m3/s.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS de las cuencas del sur, 12/03/2026, FSARH 9383',
+     fecha='2025-08-14',
+     desde='2025-08-14',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param baixo_iguacu_min >= 0, default 350;
+
+constraint ons_baixo_iguacu_min "Baixo Iguacu: smallest outflow [m3/s]":
+  {{ caudal('BAIXO_IGUACU') }} >= baixo_iguacu_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='santa_clara_min',
+     descripcion='Santa Clara entrega aguas abajo al menos 6,47 m3/s.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS de las cuencas del sur, 12/03/2026, FSARH 538',
+     fecha='2025-08-14',
+     desde='2025-08-14',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param santa_clara_min >= 0, default 6.47;
+
+constraint ons_santa_clara_min "Santa Clara: smallest outflow [m3/s]":
+  {{ caudal('SANTA_CLARA') }} >= santa_clara_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='sao_roque_min',
+     descripcion='São Roque entrega aguas abajo al menos 13,7 m3/s.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS de las cuencas del sur, 12/03/2026, FSARH 2864',
+     fecha='2025-08-14',
+     desde='2025-08-14',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param sao_roque_min >= 0, default 13.7;
+
+constraint ons_sao_roque_min "Sao Roque: smallest outflow [m3/s]":
+  {{ caudal('SAO_ROQUE') }} >= sao_roque_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='garibaldi_min',
+     descripcion='Garibaldi entrega aguas abajo al menos 13 m3/s.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS de las cuencas del sur, 12/03/2026, FSARH 565',
+     fecha='2025-08-14',
+     desde='2025-08-14',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param garibaldi_min >= 0, default 13;
+
+constraint ons_garibaldi_min "Garibaldi: smallest outflow [m3/s]":
+  {{ caudal('GARIBALDI') }} >= garibaldi_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='machadinho_min',
+     descripcion='Machadinho entrega aguas abajo al menos 120 m3/s.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS de las cuencas del sur, 12/03/2026, FSARH 358',
+     fecha='2025-08-14',
+     desde='2025-08-14',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param machadinho_min >= 0, default 120;
+
+constraint ons_machadinho_min "Machadinho: smallest outflow [m3/s]":
+  {{ caudal('MACHADINHO') }} >= machadinho_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='ita_min',
+     descripcion='Itá entrega aguas abajo al menos 150 m3/s.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS de las cuencas del sur, 12/03/2026, FSARH 950',
+     fecha='2025-08-14',
+     desde='2025-08-14',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param ita_min >= 0, default 150;
+
+constraint ons_ita_min "Ita: smallest outflow [m3/s]":
+  {{ caudal('ITA') }} >= ita_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='foz_do_chapeco_min',
+     descripcion='Foz do Chapecó entrega aguas abajo al menos 200 m3/s.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS de las cuencas del sur, 12/03/2026, FSARH 988',
+     fecha='2025-08-14',
+     desde='2025-08-14',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param foz_do_chapeco_min >= 0, default 200;
+
+constraint ons_foz_do_chapeco_min "Foz Do Chapeco: smallest outflow [m3/s]":
+  {{ caudal('FOZ_DO_CHAPECO') }} >= foz_do_chapeco_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='quebra_queixo_min',
+     descripcion='Quebra Queixo entrega aguas abajo al menos 0,5 m3/s.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS de las cuencas del sur, 12/03/2026, FSARH 107',
+     fecha='2025-08-14',
+     desde='2025-08-14',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param quebra_queixo_min >= 0, default 0.5;
+
+constraint ons_quebra_queixo_min "Quebra Queixo: smallest outflow [m3/s]":
+  {{ caudal('QUEBRA_QUEIXO') }} >= quebra_queixo_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='sao_jose_min',
+     descripcion='São José entrega aguas abajo al menos 43,8 m3/s.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS de las cuencas del sur, 12/03/2026, FSARH 324',
+     fecha='2025-08-14',
+     desde='2025-08-14',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param sao_jose_min >= 0, default 43.8;
+
+constraint ons_sao_jose_min "Sao Jose: smallest outflow [m3/s]":
+  {{ caudal('SAO_JOSE') }} >= sao_jose_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='passo_sao_joao_min',
+     descripcion='Passo São João entrega aguas abajo al menos 50 m3/s.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS de las cuencas del sur, 12/03/2026, FSARH 543',
+     fecha='2025-08-14',
+     desde='2025-08-14',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param passo_sao_joao_min >= 0, default 50;
+
+constraint ons_passo_sao_joao_min "Passo Sao Joao: smallest outflow [m3/s]":
+  {{ caudal('PASSO_SAO_JOAO') }} >= passo_sao_joao_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='dona_francisca_min',
+     descripcion='Dona Francisca entrega aguas abajo al menos 14,8 m3/s.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS de las cuencas del sur, 12/03/2026, FSARH 114',
+     fecha='2025-08-14',
+     desde='2025-08-14',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param dona_francisca_min >= 0, default 14.8;
+
+constraint ons_dona_francisca_min "Dona Francisca: smallest outflow [m3/s]":
+  {{ caudal('DONA_FRANCISCA') }} >= dona_francisca_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='dona_francisca_max',
+     descripcion='Dona Francisca entrega como máximo 1450 m3/s de noviembre a abril, para no inundar los cultivos de arroz.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS de las cuencas del sur, 12/03/2026',
+     fecha='2025-08-14',
+     desde='2025-08-14',
+     temporada='11-01..04-30',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param dona_francisca_max >= 0, default 1450;
+
+constraint ons_dona_francisca_max "Dona Francisca: largest outflow [m3/s]":
+  {{ caudal('DONA_FRANCISCA') }} <= dona_francisca_max, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='serra_da_mesa_min',
+     descripcion='Serra da Mesa entrega al menos 100 m3/s de diciembre a mayo y 300 m3/s de junio a noviembre.',
+     fuente='Resolución ANA 70/2021; ANA, reunión de la cuenca, presentación del ONS del río Tocantins, 20/05/2025',
+     fecha='2025-05-20',
+     desde='2022-01-01',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param serra_da_mesa_min[month] = [100, 100, 100, 100, 100, 300, 300, 300, 300, 300, 300, 100];
+
+constraint ons_serra_da_mesa_min "Serra da Mesa: smallest outflow [m3/s]":
+  {{ caudal('SERRA_DA_MESA') }} >= serra_da_mesa_min[month], {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='estreito_min',
+     descripcion='Estreito entrega al menos 744 m3/s, por exigencia del IBAMA.',
+     fuente='ANA, boletín diario del Tocantins, 23/10/2026',
+     fecha='2026-10-23',
+     desde='2025-05-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param estreito_min >= 0, default 744;
+
+constraint ons_estreito_min "Estreito: smallest outflow [m3/s]":
+  {{ caudal('ESTREITO') }} >= estreito_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='marimbondo_15',
+     descripcion='El embalse Marimbondo mantiene al menos el 15 % de su volumen útil.',
+     fuente='Resolución ANA 193/2024; boletín de los ríos Grande y Paranaíba, 27/01/2025',
+     fecha='2025-01-27',
+     desde='2024-12-01',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+constraint ons_marimbondo_15 "Marimbondo: smallest volume, 15 % of the useful one [hm3]":
+  {{ volumen('MARIMBONDO') }} >= {{ volumen_util('MARIMBONDO', 15) }}, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='agua_vermelha_15',
+     descripcion='El embalse Água Vermelha mantiene al menos el 15 % de su volumen útil.',
+     fuente='Resolución ANA 193/2024; boletín de los ríos Grande y Paranaíba, 27/01/2025',
+     fecha='2025-01-27',
+     desde='2024-12-01',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+constraint ons_agua_vermelha_15 "Agua Vermelha: smallest volume, 15 % of the useful one [hm3]":
+  {{ volumen('AGUA_VERMELHA') }} >= {{ volumen_util('AGUA_VERMELHA', 15) }}, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='porto_primavera_min',
+     descripcion='Porto Primavera entrega un promedio diario de al menos 3900 m3/s.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS del río Paraná, 26/02/2026, FSARH 9101-2025',
+     fecha='2026-02-26',
+     desde='2026-02-26',
+     hasta='2026-10-31',
+     bloques='aproximada: se cumple el promedio de la etapa completa, no el de cada día.') %}
+param porto_primavera_min >= 0, default 3900;
+
+constraint ons_porto_primavera_min "Porto Primavera: smallest daily mean outflow [m3/s x 24 h]":
+  {{ caudal_diario('PORTO_PRIMAVERA') }} >= 24 * porto_primavera_min, {{ dias() }};
+{% endcall %}
+
+{% call instruccion(
+     id='salto_santiago_17000',
+     descripcion='Salto Santiago entrega como máximo 17000 m3/s, para proteger el puente de la carretera BR-158.',
+     fuente='ANA, reunión de las cuencas del sur, presentación del ONS, 12/03/2026 (PAPC)',
+     fecha='2026-03-12',
+     desde='2025-08-14',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param salto_santiago_17000 >= 0, default 17000;
+
+constraint ons_salto_santiago_17000 "SALTO SANTIAGO: largest outflow [m3/s]":
+  {{ caudal('SALTO_SANTIAGO') }} <= salto_santiago_17000, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='passo_real_2400',
+     descripcion='Passo Real entrega como máximo 2400 m3/s, para proteger la casa de máquinas de Jacuí.',
+     fuente='ANA, reunión de las cuencas del sur, presentación del ONS, 12/03/2026 (PAPC)',
+     fecha='2026-03-12',
+     desde='2025-08-14',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param passo_real_2400 >= 0, default 2400;
+
+constraint ons_passo_real_2400 "PASSO REAL: largest outflow [m3/s]":
+  {{ caudal('PASSO_REAL') }} <= passo_real_2400, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='barra_bonita_navegacion',
+     descripcion='El embalse Barra Bonita mantiene al menos la cota 446,50 m, el 47,8 % de su volumen útil, para la navegación en el río Tietê.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS del río Paraná, 26/02/2026, FSARH 75-2018',
+     fecha='2026-02-26',
+     desde='2026-02-26',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+constraint ons_barra_bonita_navegacion "BARRA BONITA: smallest volume, 47.8 % of the useful one [hm3]":
+  {{ volumen('BARRA_BONITA') }} >= {{ volumen_util('BARRA_BONITA', 47.8) }}, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='promissao_navegacion',
+     descripcion='El embalse Promissão mantiene al menos la cota 381 m, el 28,7 % de su volumen útil, para la navegación en el río Tietê.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS del río Paraná, 26/02/2026, FSARH 96-2018',
+     fecha='2026-02-26',
+     desde='2026-02-26',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+constraint ons_promissao_navegacion "PROMISSAO: smallest volume, 28.7 % of the useful one [hm3]":
+  {{ volumen('PROMISSAO') }} >= {{ volumen_util('PROMISSAO', 28.7) }}, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='tres_irmaos_navegacion',
+     descripcion='El embalse Três Irmãos mantiene al menos la cota 325,4 m, el 45,5 % de su volumen útil, para la navegación en el río Tietê.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS del río Paraná, 26/02/2026, FSARH 210-2018',
+     fecha='2026-02-26',
+     desde='2026-02-26',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+constraint ons_tres_irmaos_navegacion "TRES IRMAOS: smallest volume, 45.5 % of the useful one [hm3]":
+  {{ volumen('TRES_IRMAOS') }} >= {{ volumen_util('TRES_IRMAOS', 45.5) }}, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='furnas_franjas',
+     descripcion='Furnas entrega un promedio mensual máximo que depende de su volumen útil al comienzo de la etapa: desde 50 %, sin límite; entre 20 % y 50 %, 500 m3/s de diciembre a abril y 846 m3/s de mayo a noviembre; bajo 20 %, 400 m3/s. Se escribe el promedio de la etapa.',
+     fuente='Resolución ANA 193/2024; franjas de la minuta de la consulta pública de ANA de 2023',
+     fecha='2025-01-27',
+     desde='2024-12-01',
+     bloques='aproximada: la cuenta es la de la etapa completa, con el volumen de su comienzo y no el del primer día del mes.') %}
+{% set maximo = tabla('ons_furnas_franjas', 'FURNAS',
+     'if(util >= 50, 100000, if(util >= 20, if(month >= 5 and month <= 11, 846, 500), 400))') %}
+# The lower limit binds nothing: without it CPLEX loses the upper one.
+constraint ons_furnas_franjas "FURNAS: largest mean outflow by band of volume [m3/s x h]":
+  -100000 * {{ duracion_etapa() }} <= sum{b in stage} dur[b] * ({{ caudal('FURNAS') }}) - {{ duracion_etapa() }} * {{ maximo }} <= 0, {{ dias('domingo', etapas='cronologica') }};
+
+constraint ons_furnas_franjas_bloques "FURNAS: largest mean outflow by band of volume [m3/s x h]":
+  -100000 * {{ duracion_etapa() }} <= sum{b in stage} dur[b] * ({{ caudal('FURNAS') }}) - {{ duracion_etapa() }} * {{ maximo }} <= 0, {{ dias(etapas=('tipica', 'bloques')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='mascarenhas_franjas',
+     descripcion='Mascarenhas de Moraes entrega un promedio mensual máximo que depende de su volumen útil al comienzo de la etapa: desde 70 %, sin límite; entre 30 % y 70 %, 500 m3/s de diciembre a abril y 846 m3/s de mayo a noviembre; bajo 30 %, 400 m3/s. Se escribe el promedio de la etapa.',
+     fuente='Resolución ANA 193/2024; franjas de la minuta de la consulta pública de ANA de 2023',
+     fecha='2025-01-27',
+     desde='2024-12-01',
+     bloques='aproximada: la cuenta es la de la etapa completa, con el volumen de su comienzo y no el del primer día del mes.') %}
+{% set maximo = tabla('ons_mascarenhas_franjas', 'MASCARENHAS_DE_MORAES',
+     'if(util >= 70, 100000, if(util >= 30, if(month >= 5 and month <= 11, 846, 500), 400))') %}
+# The lower limit binds nothing: without it CPLEX loses the upper one.
+constraint ons_mascarenhas_franjas "MASCARENHAS DE MORAES: largest mean outflow by band of volume [m3/s x h]":
+  -100000 * {{ duracion_etapa() }} <= sum{b in stage} dur[b] * ({{ caudal('MASCARENHAS_DE_MORAES') }}) - {{ duracion_etapa() }} * {{ maximo }} <= 0, {{ dias('domingo', etapas='cronologica') }};
+
+constraint ons_mascarenhas_franjas_bloques "MASCARENHAS DE MORAES: largest mean outflow by band of volume [m3/s x h]":
+  -100000 * {{ duracion_etapa() }} <= sum{b in stage} dur[b] * ({{ caudal('MASCARENHAS_DE_MORAES') }}) - {{ duracion_etapa() }} * {{ maximo }} <= 0, {{ dias(etapas=('tipica', 'bloques')) }};
+{% endcall %}

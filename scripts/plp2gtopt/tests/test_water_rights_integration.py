@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from gtopt_shared.testing.external_cases import (
@@ -199,11 +201,12 @@ class TestWaterRightsIntegration:
         )
 
     def test_maule_volume_rights_count(self, converted_case):
-        """Maule: 3 spending + compensation + 2 ordinary-reserve ledgers."""
+        """Maule: 3 spending + compensation + 2 ordinary-reserve ledgers,
+        and the 3 accounts of the savings agreement."""
         vrs = converted_case["system"].get("volume_right_array", [])
         maule_vrs = [vr for vr in vrs if vr["name"].startswith("maule_")]
-        assert len(maule_vrs) == 6, (
-            f"Expected 6 Maule volume rights, got {len(maule_vrs)}: "
+        assert len(maule_vrs) == 9, (
+            f"Expected 9 Maule volume rights, got {len(maule_vrs)}: "
             f"{[vr['name'] for vr in maule_vrs]}"
         )
 
@@ -267,10 +270,11 @@ class TestWaterRightsIntegration:
         assert "constraint dist_anclaje_RieSaltos" in laja
         # The cap is PLP's numeric `qdrh + qdmh + qgah <= qdefm`: the
         # ELTORO seepage flow must NOT enter the row (it would make
-        # the ELTORO water value negative when the cap binds).
+        # the ELTORO water value negative when the cap binds).  The
+        # operation table of qdefm nets the filtration at the start volume.
         assert "scope stage:" in laja
-        assert "+ sum{b in stage} dur[b] * flow_right('laja_qfilt').flow" in laja
-        assert "- sum{b in stage} dur[b] * flow_right('laja_qdefm').flow <= 0;" in laja
+        assert "flow_right('laja_qfilt').flow" not in laja
+        assert "- sum{b in stage} dur[b] * flow_right('laja_qdefm').flow <= 0" in laja
         assert "seepage('ELTORO_seepage_2').flow" not in laja
 
         maule = (out / "maule.pampl").read_text(encoding="utf-8")
@@ -278,7 +282,8 @@ class TestWaterRightsIntegration:
         # LMAULE's generation is a waterway; CIPRESES (La Invernada's
         # central) is a flow-mode turbine.
         assert "= waterway('LMAULE_gen_" in maule
-        assert "= turbine('CIPRESES').flow;" in maule
+        # The controlled release of La Invernada to the river counts too.
+        assert "= turbine('CIPRESES').flow + waterway('CIPRESES_outlet').flow;" in maule
         # No spill arc may appear as an anchor term (charging spilled
         # water to a rights bucket would monetise spills).
         assert "_ver_" not in maule
@@ -385,8 +390,15 @@ class TestWaterRightsIntegration:
         frs = converted_case["system"].get("flow_right_array", [])
         cats = [fr for fr in frs if fr["name"].startswith("RieTucapel_")]
         assert cats, "no RieTucapel categories emitted"
-        for fr in cats:
+        # ``*_exigible`` holds the required delivery: a value, not a withdrawal.
+        withdrawals = [fr for fr in cats if fr["purpose"] != "carrier"]
+        assert withdrawals
+        for fr in withdrawals:
             assert fr.get("junction_a") == "RieTucapel", fr["name"]
+        for fr in cats:
+            if fr["purpose"] == "carrier":
+                assert fr["name"].endswith("_exigible")
+                assert "junction_a" not in fr, fr["name"]
 
     def test_no_economic_value_on_spills(self, converted_case):
         """Spilled water must never acquire economic value — directly or
@@ -508,35 +520,38 @@ class TestWaterRightsIntegration:
                 assert fr.get("consumptive") is False
             else:
                 assert fr.get("consumptive") is True
-        # +2: the `laja_qdefm` netting carrier (fixed column holding the
-        # per-stage net irrigation requirement for the attribution cap)
-        # and the `laja_qfilt` carrier (lake filtration at the
-        # stage-initial volume, subtracted from it).
+        # +1: the `laja_qdefm` netting carrier (fixed column holding the
+        # per-stage net irrigation requirement for the attribution cap;
+        # the operation table already nets the lake filtration).
         # Maule adds qdrah (maule_deficit_riego), the QDefRiego carrier
         # and the Melado district deficit (PLP qrhh), plus the Cota 425
         # carrier (IExtr425 = 2 -> COLBUN_extrac_1_*).
         #
         # The default ``--irrigation-model agreement``
         # (gtopt_expand.irrigation_model, docs/irrigation-agreements.md
-        # §10.6) adds 5 rights over the PLP-flag form of the rules:
+        # §10.6) adds rights over the PLP-flag form of the rules:
         # * ``invernada_rule = always``: the La Invernada release rule
         #   (1947 art. 8) is emitted although plp_2y has RelaxInvern = T
         #   (embalsar / no_embalsar / holgura_superior);
         # * ``invernada_economy = upper_portion``: the economias ledger
         #   extraction (maule_econ_invernada; volume invernada_vol_econ);
-        # * maule_regimen_normal: the stage-start normal-regime gate of
-        #   the reserve_start ledger and the economias (upper portion).
+        # * ``offtake_requirement = available``: one ``*_exigible`` value
+        #   per hard delivery (4 Laja, Res. 105 and the 1947 curve);
+        # * the savings agreement: 8 flows ``maule_ahorro_*``.
+        # The operation tables replace the maule_regimen_normal gate.
         names = {fr["name"] for fr in frs}
-        assert len(frs) == 46, f"Expected 46 total flow rights, got {len(frs)}"
+        assert len(frs) == 62, f"Expected 62 total flow rights, got {len(frs)}"
         assert "maule_cota_425" in names
         agreement_rights = {
             "invernada_embalsar",
             "invernada_no_embalsar",
             "invernada_holgura_superior",
             "maule_econ_invernada",
-            "maule_regimen_normal",
         }
         assert agreement_rights <= names, sorted(agreement_rights - names)
+        assert "maule_regimen_normal" not in names
+        assert sum(n.endswith("_exigible") for n in names) == 6
+        assert sum(n.startswith("maule_ahorro_") for n in names) == 8
 
     def test_no_phantom_rewarded_flow_rights(self, converted_case):
         """Every rewarded (uvalue > 0) FlowRight withdraws at a junction
@@ -568,15 +583,22 @@ class TestWaterRightsIntegration:
         assert not phantoms, f"phantom rewarded FlowRights: {phantoms}"
 
     def test_total_volume_rights(self, converted_case):
-        """Total volume rights = Laja (4) + Maule (7).
+        """Total volume rights = Laja (4) + Maule (10).
 
-        Maule's 7th is the La Invernada economias ledger
-        (``invernada_vol_econ``), emitted by the default ``agreement``
-        model (``invernada_economy = upper_portion``).
+        Maule has 6 of the 1947 agreement, 3 of the savings agreement and
+        the La Invernada economias ledger (``invernada_vol_econ``), emitted
+        by the default ``agreement`` model
+        (``invernada_economy = upper_portion``).
         """
         vrs = converted_case["system"].get("volume_right_array", [])
-        assert len(vrs) == 11, f"Expected 11 total volume rights, got {len(vrs)}"
-        assert "invernada_vol_econ" in {vr["name"] for vr in vrs}
+        assert len(vrs) == 14, f"Expected 14 total volume rights, got {len(vrs)}"
+        names = {vr["name"] for vr in vrs}
+        assert "invernada_vol_econ" in names
+        assert {
+            "maule_vol_ahorro",
+            "maule_vol_ahorro_pehuenche",
+            "maule_vol_lmaule_1sep",
+        } <= names
 
 
 @pytest.mark.integration
@@ -781,3 +803,111 @@ def test_stages_with_a_central_out():
     }
     assert writer._central_out_stages("COLBUN") == [2]
     assert not writer._central_out_stages("OTHER")
+
+
+def test_sources_of_an_offtake():
+    """Inflows above the node, lakes apart, and the plant that feeds it."""
+    writer = HydroMixin()
+    writer.planning = {
+        "system": {
+            "waterway_array": [
+                {"name": "w1", "junction_a": "Up", "junction_b": "Off"},
+                {"name": "w2", "junction_a": "Lake", "junction_b": "Off"},
+                {"name": "w3", "junction_a": "Tail", "junction_b": "Low"},
+                {"name": "back", "junction_a": "Off", "junction_b": "Up"},
+            ],
+            "turbine_array": [
+                {"name": "COLBUN", "junction_a": "Lake", "junction_b": "Tail"},
+                {"name": "sink", "junction_a": "Low"},
+            ],
+            "flow_array": [
+                {"name": "River", "junction": "Up"},
+                {"name": "LakeFlow", "junction": "Lake"},
+            ],
+            "reservoir_array": [{"name": "Lake", "junction": "Lake"}],
+        }
+    }
+    cfg = {"districts": [{"name": "Off"}, {"name": "Low"}, {"name": "Dry"}]}
+    writer._inject_district_sources(cfg, "COLBUN")
+    off, low, dry = cfg["districts"]
+    assert off["upstream_flow_refs"] == ["River"]
+    assert "fed_by_colbun" not in off
+    assert low["fed_by_colbun"] is True
+    assert "upstream_flow_refs" not in low
+    assert dry == {"name": "Dry"}
+
+
+class _Named:
+    """Parser stand-in: one entry by name."""
+
+    def __init__(self, **entries):
+        self._entries = entries
+
+    def _get(self, name):
+        return self._entries.get(name)
+
+    get_central_by_name = get_mance_by_name = get_flow_by_name = _get
+
+
+def _two_stages(**system):
+    writer = HydroMixin()
+    writer.planning = {
+        "system": system,
+        "simulation": {
+            "block_array": [{"uid": u, "duration": 500.0} for u in (1, 2, 3, 4)],
+            "stage_array": [
+                {"first_block": 0, "count_block": 2},
+                {"first_block": 2, "count_block": -1},
+            ],
+        },
+    }
+    return writer
+
+
+def test_flow_capacity_by_stage():
+    """Pmax / Rendi, with the smallest Pmax of each stage."""
+    writer = _two_stages(turbine_array=[{"name": "T", "production_factor": 4.0}])
+
+    class _Parser:
+        parsed_data = {
+            "central_parser": _Named(T={"pmax": 400.0}),
+            "mance_parser": _Named(T={"block": [2], "pmax": [200.0]}),
+        }
+
+    writer.parser = _Parser()
+    assert writer._central_flow_caps("T") == [50.0, 100.0]
+    assert not writer._central_flow_caps("OTHER")
+    _Parser.parsed_data["mance_parser"] = None
+    assert writer._central_flow_caps("T") == [100.0, 100.0]
+
+
+@pytest.mark.parametrize("in_a_file", [False, True])
+def test_volume_the_later_minimums_need(tmp_path, in_a_file):
+    """Backwards: the next minimum plus what seeps, less the inflow."""
+    lake = {"uid": 7, "name": "L", "junction": "L", "emin": 100.0}
+    if in_a_file:
+        lake["emin"] = "emin"
+        (tmp_path / "Reservoir").mkdir()
+        pd.DataFrame(
+            {"block": [1, 2, 3, 4], "uid": 7, "value": [50.0, 50.0, 100.0, 100.0]}
+        ).to_parquet(tmp_path / "Reservoir" / "emin.parquet")
+    writer = _two_stages(
+        reservoir_array=[lake], flow_array=[{"name": "F", "junction": "L"}]
+    )
+    flows = np.array([[1.0, 9.0]] * 2 + [[2.0, 12.0]] * 2)
+
+    class _Parser:
+        parsed_data = {"aflce_parser": _Named(L={"block": [1, 2, 3, 4], "flow": flows})}
+
+    writer.parser = _Parser()
+    cfg = {"filtration_segments": [{"volume": 0.0, "slope": 0.0, "constant": 10.0}]}
+    writer._inject_lake_floor(cfg, "L", tmp_path)
+    assert cfg["inflow_ref_laja"] == "F"
+    # second stage: 10 - 2 m3/s in 1000 h in the driest hydrology
+    assert cfg["laja_floor_stages"] == pytest.approx([100.0 + 8.0 * 3.6, 100.0])
+    # no lake, or a floor that is not a number: nothing is added
+    for name, floor in (("OTHER", 1.0), ("L", [1.0])):
+        lake["emin"] = floor
+        empty = {}
+        writer._inject_lake_floor(empty, name, tmp_path)
+        assert "laja_floor_stages" not in empty

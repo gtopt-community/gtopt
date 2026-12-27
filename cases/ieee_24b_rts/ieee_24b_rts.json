@@ -1,5 +1,8 @@
 {
   "options": {
+    "sddp_options": {
+      "cut_sharing_mode": "none"
+    },
     "method": "cascade",
     "annual_discount_rate": 0.0,
     "output_format": "csv",

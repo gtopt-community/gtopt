@@ -193,6 +193,9 @@ def test_build_without_pcp(base_dir: Path, tmp_path: Path) -> None:
     assert sim["phase_array"][1]["apertures"] == [1, 2]
     assert all(s.get("chronological") for s in sim["stage_array"][:7])
     assert "chronological" not in sim["stage_array"][7]
+    dates = [s["start_date"] for s in sim["stage_array"]]
+    assert dates[:2] == ["2026-01-05", "2026-01-06"]
+    assert dates[7:10] == ["2026-01-12", "2026-01-19", "2026-02-01"]
     assert sum(b["duration"] for b in sim["block_array"]) == 24 * (120 - 4)
     assert case["options"]["method"] == "cascade"
     levels = case["options"]["cascade_options"]["level_array"]
@@ -266,7 +269,7 @@ def test_build_with_pcp_overlay(base_dir: Path, pcp_dir: Path, tmp_path: Path) -
     assert set(pmin[pmin["block"] <= 168]["stage"]) == set(range(1, 8))
     # after the PCP week: no conditional minimum (written, not absent)
     assert set(pmin[pmin["block"] > 168]["value"]) == {0.0}
-    assert ov["counts"]["commitments_unmapped"] == 1
+    assert ov["counts"]["commitments_unmapped"] == 2
     # PCP availability replaces phase-0 pmax of mapped generators
     pmax = _read(out / "Generator" / "pmax.parquet")
     p0 = pmax[(pmax["uid"] == 1) & (pmax["stage"] <= 7)]

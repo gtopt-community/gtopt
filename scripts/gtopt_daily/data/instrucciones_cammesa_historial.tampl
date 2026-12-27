@@ -1,0 +1,404 @@
+# instrucciones_cammesa_historial.tampl -- operating orders of CAMMESA (Argentina) (expired)
+#
+# Expired orders of instrucciones_cammesa.tampl, kept to copy when a similar
+# order comes out: change `desde`, `hasta` and the values.
+#
+# Input of `gtopt-daily build --instructions cammesa_historial`.  The functions,
+# the kinds of stage and the fields of an instruction are described in
+# `instrucciones_cen.tampl`.  `desde` and `hasta` are the first and the last
+# document of the sample that shows the order; it can be older or end later.
+module instrucciones_cammesa_historial;
+
+{% call instruccion(
+     id='arroyito_170',
+     descripcion='Arroyito queda en el caudal mínimo extraordinario de 170 m3/s.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2022-05-05',
+     desde='2022-05-13',
+     hasta='2022-07-28',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param arroyito_170 >= 0, default 170;
+
+constraint cammesa_arroyito_170 "Arroyito: fixed release [m3/s]":
+  {{ caudal('ARROYITO') }} = arroyito_170, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='arroyito_340',
+     descripcion='Arroyito entrega al menos 340 m3/s, el mínimo de la AIC para la época.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2024-11-21',
+     desde='2024-11-21',
+     hasta='2024-12-26',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param arroyito_340 >= 0, default 340;
+
+constraint cammesa_arroyito_340 "Arroyito: smallest release [m3/s]":
+  {{ caudal('ARROYITO') }} >= arroyito_340, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='arroyito_358',
+     descripcion='Arroyito entrega al menos 358 m3/s, el mínimo de la AIC para la época.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2025-01-09',
+     desde='2025-01-09',
+     hasta='2025-01-23',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param arroyito_358 >= 0, default 358;
+
+constraint cammesa_arroyito_358 "Arroyito: smallest release [m3/s]":
+  {{ caudal('ARROYITO') }} >= arroyito_358, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='arroyito_riego_2026',
+     descripcion='Arroyito sube a 400 m3/s del 27 de febrero al 15 de marzo, a pedido de la AIC, para el riego.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2026-02-26',
+     desde='2026-02-27',
+     hasta='2026-03-15',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param arroyito_riego_2026 >= 0, default 400;
+
+constraint cammesa_arroyito_riego_2026 "Arroyito: fixed release [m3/s]":
+  {{ caudal('ARROYITO') }} = arroyito_riego_2026, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='arroyito_212',
+     descripcion='Arroyito baja a 212 m3/s, el mínimo de la AIC.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2026-04-23',
+     desde='2026-04-23',
+     hasta='2026-04-30',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param arroyito_212 >= 0, default 212;
+
+constraint cammesa_arroyito_212 "Arroyito: smallest release [m3/s]":
+  {{ caudal('ARROYITO') }} >= arroyito_212, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='arroyito_336',
+     descripcion='Arroyito entrega al menos 336 m3/s, el mínimo de la AIC, hasta el 30 de septiembre.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2026-09-24',
+     desde='2026-09-24',
+     hasta='2026-09-30',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param arroyito_336 >= 0, default 336;
+
+constraint cammesa_arroyito_336 "Arroyito: smallest release [m3/s]":
+  {{ caudal('ARROYITO') }} >= arroyito_336, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='arroyito_280',
+     descripcion='Arroyito entrega al menos 280 m3/s, el mínimo de la AIC, desde el 1 de octubre.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2026-09-24',
+     desde='2026-10-01',
+     hasta='2026-10-15',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param arroyito_280 >= 0, default 280;
+
+constraint cammesa_arroyito_280 "Arroyito: smallest release [m3/s]":
+  {{ caudal('ARROYITO') }} >= arroyito_280, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='chanar_135',
+     descripcion='El Chañar entrega al menos 135 m3/s, el mínimo de la AIC.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2026-02-26',
+     desde='2026-02-26',
+     hasta='2026-03-12',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param chanar_135 >= 0, default 135;
+
+constraint cammesa_chanar_135 "El Chanar: smallest release [m3/s]":
+  {{ caudal('EL_CHANAR') }} >= chanar_135, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='chanar_46',
+     descripcion='El Chañar entrega al menos 46 m3/s, el mínimo de la AIC.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2026-04-23',
+     desde='2026-04-23',
+     hasta='2026-08-06',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param chanar_46 >= 0, default 46;
+
+constraint cammesa_chanar_46 "El Chanar: smallest release [m3/s]":
+  {{ caudal('EL_CHANAR') }} >= chanar_46, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='ullum_corte_2022',
+     descripcion='Ullum no entrega agua entre el 18 y el 25 de abril (de 08:00 a 08:00) por el corte anual de agua. Se escribe en los días completos.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2022-04-07',
+     desde='2022-04-19',
+     hasta='2022-04-24',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param ullum_corte_2022 >= 0, default 0;
+
+constraint cammesa_ullum_corte_2022 "Ullum: fixed release [m3/s]":
+  {{ caudal('ULLUM') }} = ullum_corte_2022, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='ullum_corte_2026',
+     descripcion='Ullum no entrega agua desde el 1 de septiembre por el corte anual de agua.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2026-08-27',
+     desde='2026-09-01',
+     hasta='2026-09-09',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param ullum_corte_2026 >= 0, default 0;
+
+constraint cammesa_ullum_corte_2026 "Ullum: fixed release [m3/s]":
+  {{ caudal('ULLUM') }} = ullum_corte_2026, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='las_maderas_fin_de_semana',
+     descripcion='Las Maderas entrega agua cinco días por semana y nada el sábado y el domingo.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2023-02-09',
+     desde='2023-02-09',
+     hasta='2023-02-15',
+     bloques='aproximada: vale solo en los bloques cuyas horas son todas de sábado o domingo; los que juntan otros días no la tienen.') %}
+constraint cammesa_las_maderas "Las Maderas: no release on Saturday and Sunday [m3/s]":
+  {{ caudal('LAS_MADERAS') }} <= 0, {{ horas(dia=('sábado', 'domingo')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='punta_negra_una_unidad',
+     descripcion='Punta Negra despacha una sola unidad, excepto el martes y el miércoles, cuando entra la segunda para recuperar la cota de Ullum.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2022-11-24',
+     desde='2022-11-24',
+     hasta='2022-11-30',
+     bloques='no aplica: los bloques simples no tienen el estado (encendida o apagada) de las unidades.',
+     tipica='aproximada: vale solo en los bloques sin horas de martes ni de miércoles; los que juntan esos días no la tienen.') %}
+param punta_negra_unidades >= 0, default 1;
+
+constraint cammesa_punta_negra "Punta Negra: units on, but Tuesday and Wednesday":
+  {{ estado('PUNTA_NEGRA') }} <= punta_negra_unidades, {{ horas(dia=('lunes', 'jueves', 'viernes', 'sábado', 'domingo'), etapas=('cronologica', 'tipica')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='atucha2_400_mw',
+     descripcion='Atucha 2 genera como máximo 400 MW.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2022-09-08',
+     desde='2022-09-08',
+     hasta='2022-10-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param atucha2_400_mw >= 0, default 400;
+
+constraint cammesa_atucha2_400_mw "Atucha 2: largest power [MW]":
+  {{ generacion('ATUCHA2') }} <= atucha2_400_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='puerto_tv07_130_mw',
+     descripcion='La unidad TV07 de Puerto genera como máximo 130 MW para cuidar su caldera.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2024-02-08',
+     desde='2024-02-08',
+     hasta='2024-06-06',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param puerto_tv07_130_mw >= 0, default 130;
+
+constraint cammesa_puerto_tv07_130_mw "Puerto TV07: largest power [MW]":
+  {{ generacion('PUERTO_TV07') }} <= puerto_tv07_130_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='garabi_1650_mw',
+     descripcion='La importación desde Brasil por la conversora Garabí es de 1650 MW como máximo, por trabajos en líneas. En el caso la importación es un generador.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2025-07-10',
+     desde='2025-07-10',
+     hasta='2025-07-24',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param garabi_1650_mw >= 0, default 1650;
+
+constraint cammesa_garabi_1650_mw "Garabi: import from Brazil: largest power [MW]":
+  {{ generacion('GARABI') }} <= garabi_1650_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='banderita_sigue_chanar',
+     descripcion='Planicie Banderita entrega cada día la misma agua que El Chañar, que está aguas abajo y regula el río.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2021-12-22',
+     desde='2021-12-22',
+     hasta='2022-12-06',
+     bloques='aproximada: la cuenta es la del día medio de la etapa.') %}
+constraint cammesa_banderita_sigue_chanar "Planicie Banderita: same water of the day as El Chanar [m3/s x h]":
+  {{ caudal_diario('PLANICIE_BANDERITA') }} - ({{ caudal_diario('EL_CHANAR') }}) = 0, {{ dias() }};
+{% endcall %}
+
+{% call instruccion(
+     id='casa_de_piedra_7_horas',
+     descripcion='Casa de Piedra genera 7 horas por día al comenzar el riego.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2022-08-25',
+     desde='2022-08-25',
+     hasta='2022-08-31',
+     bloques='no aplica: los bloques simples no tienen el estado (encendida o apagada) de las unidades.',
+     tipica='aproximada: el estado vale para el bloque completo, así que las horas van de a un bloque.') %}
+param casa_de_piedra_7_horas >= 0, default 7;
+
+constraint cammesa_casa_de_piedra_7_horas "Casa de Piedra: hours on in a day [h]":
+  sum{b in day} dur[b] * ({{ estado('CASA_DE_PIEDRA') }}) <= casa_de_piedra_7_horas, {{ dias(etapas=('cronologica', 'tipica')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='arroyito_rampa_250',
+     descripcion='Arroyito sube su entrega sin bajar nunca, hasta 250 m3/s el miércoles.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2022-08-11',
+     desde='2022-08-11',
+     hasta='2022-08-17',
+     bloques='aproximada: los bloques simples no tienen orden; solo queda la entrega del miércoles, en los bloques que son todos de ese día.') %}
+param arroyito_rampa_250 >= 0, default 250;
+
+constraint cammesa_arroyito_sin_bajar "Arroyito: the release never goes down [m3/s]":
+  {{ caudal('ARROYITO') }} - ({{ caudal_previo('ARROYITO') }}) >= 0, {{ horas(primera=False, etapas='cronologica') }};
+
+constraint cammesa_arroyito_rampa_250 "Arroyito: release on Wednesday [m3/s]":
+  {{ caudal('ARROYITO') }} >= arroyito_rampa_250, {{ horas(dia='miércoles') }};
+{% endcall %}
+
+{% call instruccion(
+     id='obligado_tg02_gasoil',
+     descripcion='La unidad TG02 de Vuelta de Obligado, solo con gasoil, opera como máximo 8 horas al día a carga base y el resto a su mínimo técnico.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2022-04-07',
+     desde='2022-04-07',
+     hasta='2022-04-13',
+     bloques='no aplica: la regla necesita una variable binaria, y las etapas del SDDP no llevan binarias.') %}
+param obligado_horas_base >= 0, default 8;
+
+var obligado_tg02_base binary;
+constraint cammesa_obligado_tg02 "Vuelta de Obligado TG02: base load or smallest power [MW]":
+  {{ generacion('V_OBLIGADO_TG02') }} - {{ potencia_disponible('V_OBLIGADO_TG02') }} * obligado_tg02_base <= {{ potencia_minima('V_OBLIGADO_TG02') }}, {{ horas_uc() }};
+constraint cammesa_obligado_tg02_horas "Vuelta de Obligado TG02: hours of the day at base load [h]":
+  sum{b in day} dur[b] * obligado_tg02_base <= obligado_horas_base, {{ horas_uc(23, 24) }};
+{% endcall %}
+
+{% call instruccion(
+     id='punta_negra_horario',
+     descripcion='Punta Negra genera 17 MW con una unidad de 09:00 a 24:00, y 17 MW más con la segunda de 18:00 a 24:00.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2024-10-09',
+     desde='2024-10-09',
+     hasta='2024-10-15',
+     bloques='aproximada: el límite se aplica al promedio de los bloques completos dentro del horario; si no cabe ninguno, no se aplica.') %}
+param punta_negra_por_unidad >= 0, default 17;
+
+constraint cammesa_punta_negra_u1 "Punta Negra U1: power, 09:00 to 24:00 [MW]":
+  {{ generacion('PUNTA_NEGRA_U1') }} = punta_negra_por_unidad, {{ horas(9, 24) }};
+
+constraint cammesa_punta_negra_u2 "Punta Negra U2: power, 18:00 to 24:00 [MW]":
+  {{ generacion('PUNTA_NEGRA_U2') }} = punta_negra_por_unidad, {{ horas(18, 24) }};
+{% endcall %}
+
+{% call instruccion(
+     id='san_juan_paquete_6100_mwh',
+     descripcion='Caracoles, Punta Negra y Ullum generan juntas un paquete semanal de 6,1 GWh. En una etapa que no es una semana, en proporción a sus horas.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2024-09-26',
+     desde='2024-09-26',
+     hasta='2024-10-09',
+     bloques='aproximada: la cuenta es la de la etapa completa, en proporción a sus horas.') %}
+param san_juan_paquete_6100_mwh >= 0, default 6100;
+
+constraint cammesa_san_juan_paquete_6100_mwh "Caracoles, Punta Negra and Ullum: energy of the week [MWh]":
+  sum{b in stage} dur[b] * ({{ generacion('CARACOLES') }} + {{ generacion('PUNTA_NEGRA') }} + {{ generacion('ULLUM') }}) - {{ duracion_etapa() }} * san_juan_paquete_6100_mwh / 168 <= 0, {{ dias('domingo', etapas='cronologica') }};
+
+constraint cammesa_san_juan_paquete_6100_mwh_bloques "Caracoles, Punta Negra and Ullum: energy of the week [MWh]":
+  sum{b in stage} dur[b] * ({{ generacion('CARACOLES') }} + {{ generacion('PUNTA_NEGRA') }} + {{ generacion('ULLUM') }}) - {{ duracion_etapa() }} * san_juan_paquete_6100_mwh / 168 <= 0, {{ dias(etapas=('tipica', 'bloques')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='caracoles_9500_mwh',
+     descripcion='Caracoles ofrece una energía semanal de 9,5 GWh. En una etapa que no es una semana, en proporción a sus horas.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2024-10-24',
+     desde='2024-10-24',
+     hasta='2024-10-30',
+     bloques='aproximada: la cuenta es la de la etapa completa, en proporción a sus horas.') %}
+param caracoles_9500_mwh >= 0, default 9500;
+
+constraint cammesa_caracoles_9500_mwh "Caracoles: energy of the week [MWh]":
+  sum{b in stage} dur[b] * ({{ generacion('CARACOLES') }}) - {{ duracion_etapa() }} * caracoles_9500_mwh / 168 <= 0, {{ dias('domingo', etapas='cronologica') }};
+
+constraint cammesa_caracoles_9500_mwh_bloques "Caracoles: energy of the week [MWh]":
+  sum{b in stage} dur[b] * ({{ generacion('CARACOLES') }}) - {{ duracion_etapa() }} * caracoles_9500_mwh / 168 <= 0, {{ dias(etapas=('tipica', 'bloques')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='cuesta_del_viento_106_mwh',
+     descripcion='Cuesta del Viento genera 106 MWh por día.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2026-09-10',
+     desde='2026-09-10',
+     hasta='2026-09-16',
+     bloques='aproximada: la cuenta es la del día medio de la etapa.') %}
+param cuesta_del_viento_106_mwh >= 0, default 106;
+
+constraint cammesa_cuesta_del_viento_106_mwh "Cuesta del Viento: energy of the day [MWh]":
+  {{ energia_diaria('CUESTA_DEL_VIENTO') }} = cuesta_del_viento_106_mwh, {{ dias() }};
+{% endcall %}
+
+{% call instruccion(
+     id='quebrada_ullum_240_mwh',
+     descripcion='Quebrada de Ullum genera 240 MWh por día en forma plana: la misma potencia en todas las horas.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2026-09-10',
+     desde='2026-09-10',
+     hasta='2026-09-16',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param quebrada_ullum_240_mwh >= 0, default 240;
+
+constraint cammesa_quebrada_ullum_240_mwh "Quebrada de Ullum: flat power [MW]":
+  {{ generacion('QUEBRADA_ULLUM') }} = quebrada_ullum_240_mwh / 24, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='nihuil_i_15_50_mw',
+     descripcion='Nihuil I genera entre 15 y 50 MW para evitar vertimiento, con Nihuil II y III indisponibles.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2025-01-23',
+     desde='2025-01-23',
+     hasta='2025-02-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param nihuil_i_min >= 0, default 15;
+param nihuil_i_max >= 0, default 50;
+
+constraint cammesa_nihuil_i_min "Nihuil I: smallest power [MW]":
+  {{ generacion('NIHUIL_I') }} >= nihuil_i_min, {{ horas() }};
+
+constraint cammesa_nihuil_i_max "Nihuil I: largest power [MW]":
+  {{ generacion('NIHUIL_I') }} <= nihuil_i_max, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='yacyreta_plana_fin_de_semana',
+     descripcion='Yacyretá sigue la punta de lunes a viernes y tiene un despacho plano el sábado y el domingo.',
+     fuente='Programación semanal de CAMMESA, comentarios',
+     fecha='2023-08-24',
+     desde='2023-08-24',
+     hasta='2023-08-30',
+     bloques='no aplica: los bloques simples no tienen orden, y la regla compara una hora con la anterior.',
+     tipica='aproximada: vale solo entre bloques cuyas horas son todas de sábado o domingo.') %}
+constraint cammesa_yacyreta_plana_fin_de_semana "Yacyreta: same power as the hour before, Saturday and Sunday [MW]":
+  {{ generacion('YACYRETA') }} - ({{ generacion_previa('YACYRETA') }}) = 0, {{ horas(dia=('sábado', 'domingo'), primera=False, etapas=('cronologica', 'tipica')) }};
+{% endcall %}

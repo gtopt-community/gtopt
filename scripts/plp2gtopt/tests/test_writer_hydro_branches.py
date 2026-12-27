@@ -247,14 +247,14 @@ def test_hoya_means_unavailable() -> None:
 
 def test_hoya_means_single_and_multi_scenario() -> None:
     names = ["ABANICO", "ANTUCO"]
-    # no scenarios: hydrology 1; stage 1 = (1*(4+2) + 3*8) / 4
+    # no scenarios: first column; stage 1 = (1*(4+2) + 3*8) / 4
     w = _hoya_writer([])
     assert w._hoya_inter_stage_means(names) == [  # pylint: disable=protected-access
         pytest.approx(7.5),
         0.0,
     ]
-    # one scenario on hydrology 2; ANTUCO has one column only
-    w = _hoya_writer([{"uid": 1, "hydrology": 2}])
+    # one scenario on the second column (0-based 1); ANTUCO has one column only
+    w = _hoya_writer([{"uid": 1, "hydrology": 1}])
     assert w._hoya_inter_stage_means(names) == [  # pylint: disable=protected-access
         pytest.approx((1 * (8 + 2) + 3 * 16) / 4),
         0.0,
@@ -263,7 +263,7 @@ def test_hoya_means_single_and_multi_scenario() -> None:
     # scenarios read from another directory are not forward scenarios
     w = _hoya_writer(
         [
-            {"uid": 1, "hydrology": 1},
+            {"uid": 1, "hydrology": 0},
             {"uid": 2, "hydrology": 9},
             {"uid": 3},
             {"uid": 4, "hydrology": 1, "input_directory": "other"},

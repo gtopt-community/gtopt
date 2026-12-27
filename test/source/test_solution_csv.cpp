@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
+#include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -47,7 +49,7 @@ TEST_CASE("solution.csv header and row field counts stay in sync")  // NOLINT
   for (const bool with_kappa : {true, false}) {
     CAPTURE(with_kappa);
     const auto cols = solution_csv_columns(with_kappa);
-    CHECK(cols.size() == (with_kappa ? 16U : 14U));
+    CHECK(cols.size() == (with_kappa ? 21U : 19U));
     CHECK(solution_csv_cells(make_row(0), with_kappa).size() == cols.size());
     const auto table =
         solution_csv_table(std::vector {make_row(0)}, with_kappa);
@@ -83,11 +85,13 @@ TEST_CASE("solution.csv bytes: plain header and plain rows")  // NOLINT
   CHECK(text
         == "scene,phase,status,status_name,obj_value,kappa,max_kappa,"
            "gap,gap_change,solve_ticks,solve_time_s,solve_calls,"
-           "infeasible_count,scale_objective,gtopt_version,gtopt_revision\n"
-           "3,7,0,optimal,1234.5,2,9,0.01,0.5,100,0.25,4,0,1000,1.2.0-dev,"
-           "v1.1.0-23-gabc\n"
-           "3,7,-1,unknown,1234.5,2,9,0.01,0.5,100,0.25,4,0,1000,1.2.0-dev,"
-           "v1.1.0-23-gabc\n");
+           "infeasible_count,scale_objective,best_bound,bound_gap_abs,"
+           "bound_gap,bound_kind,relaxed_tolerance,gtopt_version,"
+           "gtopt_revision\n"
+           "3,7,0,optimal,1234.5,2,9,0.01,0.5,100,0.25,4,0,1000,,,,,,"
+           "1.2.0-dev,v1.1.0-23-gabc\n"
+           "3,7,-1,unknown,1234.5,2,9,0.01,0.5,100,0.25,4,0,1000,,,,,,"
+           "1.2.0-dev,v1.1.0-23-gabc\n");
   CHECK(text.starts_with(solution_csv_header()));
   const auto no_kappa = solution_text({make_row(0)}, /*with_kappa=*/false);
   CHECK(no_kappa.starts_with(solution_csv_header(/*with_kappa=*/false)));
@@ -99,7 +103,63 @@ TEST_CASE("solution.csv ends with the gtopt build columns")  // NOLINT
   const auto header = solution_csv_header();
   CHECK(header.ends_with(",gtopt_version,gtopt_revision\n"));
   const auto text = solution_text({make_row(0)});
-  CHECK(text.ends_with(",1000,1.2.0-dev,v1.1.0-23-gabc\n"));
+  CHECK(text.ends_with(",1000,,,,,,1.2.0-dev,v1.1.0-23-gabc\n"));
+}
+
+TEST_CASE("solution.csv publishes the proven bound, empty when none")
+// NOLINT
+{
+  const auto cell = [](const SolutionRow& row,
+                       std::string_view name,
+                       bool omit_objective = false)
+  {
+    const auto cols = solution_csv_columns(/*with_kappa=*/true);
+    const auto cells =
+        solution_csv_cells(row, /*with_kappa=*/true, omit_objective);
+    REQUIRE(cells.size() == cols.size());
+    for (std::size_t i = 0; i < cols.size(); ++i) {
+      if (cols[i].name == name) {
+        return cells[i];
+      }
+    }
+    return std::string {"no such column"};
+  };
+
+  SUBCASE("no bound: empty cells, never 0")
+  {
+    const auto row = make_row(0);
+    for (const auto* name : {"best_bound",
+                             "bound_gap_abs",
+                             "bound_gap",
+                             "bound_kind",
+                             "relaxed_tolerance"})
+    {
+      CAPTURE(name);
+      CHECK(cell(row, name).empty());
+    }
+  }
+  SUBCASE("a bound and its gap")
+  {
+    auto row = make_row(0);
+    row.best_bound = 1200.0;
+    row.bound_gap_abs = 34.5;
+    row.bound_gap = 0.028;
+    row.relaxed_tolerance = false;
+    CHECK(cell(row, "best_bound") == "1200");
+    CHECK(cell(row, "bound_gap_abs") == "34.5");
+    CHECK(cell(row, "bound_gap") == "0.028");
+    CHECK(cell(row, "bound_kind") == "exact");
+    CHECK(cell(row, "relaxed_tolerance") == "0");
+    row.bound_approximate = true;
+    row.relaxed_tolerance = true;
+    CHECK(cell(row, "bound_kind") == "approximate");
+    CHECK(cell(row, "relaxed_tolerance") == "1");
+    // Confidential mode: the bound gives the objective away.
+    CHECK(cell(row, "obj_value", true).empty());
+    CHECK(cell(row, "best_bound", true).empty());
+    CHECK(cell(row, "bound_gap_abs", true).empty());
+    CHECK(cell(row, "bound_gap", true) == "0.028");
+  }
 }
 
 TEST_CASE("solution.csv quotes a revision with a comma or quote")  // NOLINT

@@ -65,7 +65,11 @@ def test_cli_options_reach_the_case(toy_dir: Path) -> None:
     assert opts["method"] == "monolithic"
     assert opts["model_options"]["demand_fail_cost"] == 500.0
     assert opts["model_options"]["spill_om_cost"] == 0.0
-    assert opts["sddp_options"] == {"max_iterations": 7, "convergence_tol": 0.01}
+    assert opts["sddp_options"] == {
+        "cut_sharing_mode": "none",
+        "max_iterations": 7,
+        "convergence_tol": 0.01,
+    }
     assert plan["system"]["name"] == "toy"
     assert len(plan["simulation"]["scenario_array"]) == 1
     assert (

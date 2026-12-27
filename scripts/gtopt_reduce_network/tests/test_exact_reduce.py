@@ -471,6 +471,7 @@ def test_chain_merges_unprotected() -> None:
             ]
         },
         {"contingency_array": [{"uid": 1, "name": "c", "monitored": [2]}]},
+        {"flowgate_array": [{"uid": 1, "name": "f", "lines": ["l1"], "max_flow": 5}]},
         {"battery_array": [{"uid": 1, "name": "bat", "bus": "m"}]},
         {"reserve_zone_array": [{"uid": 1, "name": "z", "buses": ["m"], "flag": True}]},
     ],

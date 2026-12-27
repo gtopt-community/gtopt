@@ -144,6 +144,36 @@ struct json_data_contract<gtopt::StatusRiskMeasure>
 };
 
 template<>
+struct json_data_contract<gtopt::StatusSolveBound>
+{
+  using type =
+      json_member_list<json_link<"scene", std::int64_t>,
+                       json_link<"phase", std::int64_t>,
+                       json_link<"objective", std::optional<double>>,
+                       json_link<"best_bound", std::optional<double>>,
+                       json_link<"gap_abs", std::optional<double>>,
+                       json_link<"gap", std::optional<double>>,
+                       json_link<"approximate", std::optional<bool>>,
+                       json_link<"bound_error", std::optional<double>>,
+                       json_link<"relaxed_tolerance", std::optional<bool>>,
+                       json_link<"mip_skipped", std::optional<bool>>>;
+
+  [[nodiscard]] static auto to_json_data(gtopt::StatusSolveBound const& v)
+  {
+    return std::forward_as_tuple(v.scene,
+                                 v.phase,
+                                 v.objective,
+                                 v.best_bound,
+                                 v.gap_abs,
+                                 v.gap,
+                                 v.approximate,
+                                 v.bound_error,
+                                 v.relaxed_tolerance,
+                                 v.mip_skipped);
+  }
+};
+
+template<>
 struct json_data_contract<gtopt::StatusBoundary>
 {
   using type = json_member_list<
@@ -339,6 +369,8 @@ struct json_data_contract<gtopt::SolverStatusDocument>
       json_link<"total_scenes", std::optional<int>>,
       json_link<"scenes_done", std::optional<int>>,
       json_array_null<"scene_times", std::optional<std::vector<double>>>,
+      json_array_null<"solve_bounds",
+                      std::optional<std::vector<gtopt::StatusSolveBound>>>,
       json_link<"solver", std::optional<std::string>>,
       json_link<"method", std::optional<std::string>>,
       json_array_null<"solver_plugins",
@@ -382,6 +414,7 @@ struct json_data_contract<gtopt::SolverStatusDocument>
                                  v.total_scenes,
                                  v.scenes_done,
                                  v.scene_times,
+                                 v.solve_bounds,
                                  v.solver,
                                  v.method,
                                  v.solver_plugins,

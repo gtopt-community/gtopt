@@ -106,12 +106,10 @@ double DemandLP::fail_sol_at(const ScenarioLP& scenario,
   // the post-substitution LP.  See `add_to_output` for the
   // companion bulk-emit site that produces `Demand/fail_sol.csv`.
   //
-  // Unpenalized demands (fcost=0, e.g. the battery-charge `<name>_dem`)
-  // have no real curtailment — `fail = lmax − load` is just unused
-  // dispatchable load capacity.  Report 0 so the SDDP `unserved_demand`
-  // convergence indicator is not polluted (matches the suppressed
-  // `fail_sol` output in `add_to_output`).
-  if (!fail_penalized_) {
+  // A battery's charge demand has no curtailment: `lmax − load` is idle
+  // charging capacity.  Report 0 so the SDDP `unserved_demand` indicator
+  // counts only load (matches the `fail_sol` output of `add_to_output`).
+  if (!reports_fail()) {
     return 0.0;
   }
   if (const auto fcol = lookup_inner(fail_cols_, scenario, stage, block.uid()))
@@ -126,6 +124,9 @@ double DemandLP::fail_sol_at(const ScenarioLP& scenario,
   const auto lmax_block_it = lmax_it->second.find(block.uid());
   if (lmax_block_it == lmax_it->second.end()) {
     return 0.0;
+  }
+  if (lmax_block_it->second >= LinearProblem::DblMax) {
+    return 0.0;  // uncapped load: nothing is asked for, nothing unserved
   }
   const auto lc_it = load_cols.find(st_key);
   if (lc_it == load_cols.end()) {
@@ -572,6 +573,22 @@ bool DemandLP::add_to_lp(SystemContext& sc,
         qrow.uppb += *q0;
       }
     }
+    if (!has_load) {
+      add_zero_cell(zero_cells_, scenario, stage, buid);
+      // The outputs of the unserved load follow the cost of the load, also
+      // when no block of the phase asks for anything.
+      if (fail_substituted) {
+        fail_penalized_ = fail_penalized_
+            || (stage_tranches.empty()
+                    ? sc.demand_fail_cost(stage, block, fcost) > 0.0
+                    : std::ranges::any_of(stage_tranches,
+                                          [](const FailTranche& t)
+                                          { return t.cost > 0.0; }));
+        if (stage_tranches.size() > 1) {
+          zero_tranches_ = std::max(zero_tranches_, stage_tranches.size());
+        }
+      }
+    }
     if (!has_load && !has_lman) [[unlikely]] {
       continue;
     }
@@ -954,6 +971,14 @@ bool DemandLP::add_to_lp(SystemContext& sc,
   if (!crows.empty()) {
     capacity_rows[st_key] = std::move(crows);
   }
+  // Unpriced failure: the Converter / Pump search runs only here, so a
+  // priced demand does not pay for it.
+  if (fail_substituted && !fail_penalized_ && !unpriced_load_
+      && (!block_lmaxs.empty() || !zero_cells_.empty())
+      && demand().role != DemandRole::battery_charge)
+  {
+    unpriced_load_ = !is_coupled_load(sc);
+  }
   if (!block_lmaxs.empty()) {
     block_lmax_values_[st_key] = std::move(block_lmaxs);
   }
@@ -1244,7 +1269,8 @@ bool DemandLP::add_to_output(OutputContext& out) const
       if (has_offset) {
         load_block[buid] = std::max(0.0, col_primal + offset);
         fail_block[buid] = std::max(0.0, -col_primal);
-      } else {
+      } else if (block_lmax < LinearProblem::DblMax) {
+        // An uncapped load asks for nothing: no unserved energy.
         fail_block[buid] = std::max(0.0, block_lmax - col_primal);
       }
       // Profiled block: the unserved load is a column.
@@ -1266,14 +1292,18 @@ bool DemandLP::add_to_output(OutputContext& out) const
   if (reconstruct_load) {
     out.add_col_sol_values(cname, LoadName, pid, load_sol_values);
   }
-  // Only emit fail_sol when failure is actually penalized.  An unpenalized
-  // demand (fcost == 0, e.g. a battery-charge `<name>_dem`) has
-  // `fail = lmax − load` equal to unused dispatchable load capacity, not
-  // curtailment — emitting it pollutes Demand/fail_sol.
-  if (fail_penalized_) {
+  out.add_col_sol_zeros(cname, LoadName, pid, zero_cells_);
+  // The idle charging capacity of a battery is not curtailment; a load
+  // that is curtailed for free is (see `reports_fail`).
+  if (reports_fail()) {
     out.add_col_sol_values(cname, FailName, pid, fail_sol_values);
+    out.add_col_sol_zeros(cname, FailName, pid, zero_cells_);
+    if (fail_seg_values.size() < zero_tranches_) {
+      fail_seg_values.resize(zero_tranches_);
+    }
     for (std::size_t k = 0; k < fail_seg_values.size(); ++k) {
       out.add_col_sol_values(cname, FailSegNames[k], pid, fail_seg_values[k]);
+      out.add_col_sol_zeros(cname, FailSegNames[k], pid, zero_cells_);
     }
   }
 

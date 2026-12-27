@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 """Tests for the loss-arbitrage detector (synthetic outputs, no solver)."""
 
+import copy
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from gtopt_check_output._checks import check_loss_arbitrage, run_all_checks
 from gtopt_check_output._loss_arbitrage import (
@@ -251,8 +253,8 @@ def test_missing_flow_stream_skips(tmp_path: Path):
 
 
 def test_positive_pair_sum_not_sized(tmp_path: Path):
-    """A flagged line whose worst pair-sum is non-negative gets no
-    loss_thermal_cost override (no negative-LMP driver)."""
+    """A loss above the model where the pair of prices is positive costs
+    money: it is counted in a note, it is not arbitrage."""
     results = tmp_path / "results"
     _write(results / "Line" / "flow_sol.csv", _long([(1, 1, 1, 1, 10.0)]))
     _write(results / "Line" / "loss_sol.csv", _long([(1, 1, 1, 1, 5.0)]))
@@ -261,8 +263,9 @@ def test_positive_pair_sum_not_sized(tmp_path: Path):
         _long([(1, 1, 1, 1, 20.0), (1, 1, 1, 2, 20.0)]),
     )
     report = detect_loss_arbitrage(results, _PLANNING)
-    assert len(report.diagnoses) == 1
-    assert report.diagnoses[0].worst_pair_sum == 40.0
+    assert report.ok
+    (note,) = [n for n in report.notes if "not arbitrage" in n]
+    assert note.startswith("1 line-block(s) on 1 line(s)")
     assert build_overrides(report) == {"line_array": []}
 
 
@@ -305,6 +308,74 @@ def test_check_wrapper_clean(tmp_path: Path):
     assert any("no loss-arbitrage symptoms" in f.message for f in findings)
 
 
+def _one_block(tmp_path: Path, flow: float, loss: float, prices=(-50.0, -30.0)) -> Path:
+    results = tmp_path / "results"
+    _write(results / "Line" / "flow_sol", _long([(1, 1, 1, 1, flow)]))
+    _write(results / "Line" / "loss_sol", _long([(1, 1, 1, 1, loss)]))
+    _write(
+        results / "Bus" / "balance_dual",
+        _long([(1, 1, 1, bus, lam) for bus, lam in enumerate(prices, 1)]),
+    )
+    return results
+
+
+def _with_line(**line) -> dict:
+    plan = copy.deepcopy(_PLANNING)
+    plan["system"]["line_array"][0].update(line)
+    return plan
+
+
+def test_linear_losses_use_their_own_reference(tmp_path: Path) -> None:
+    """2 % of the flow is the model of a linear line, at any price."""
+    plan = _with_line(line_losses_mode="linear", lossfactor=0.02, resistance=0)
+    assert detect_loss_arbitrage(_one_block(tmp_path, 50.0, 1.0), plan).ok
+    (diag,) = detect_loss_arbitrage(_one_block(tmp_path, 50.0, 3.0), plan).diagnoses
+    assert diag.arbitrage_mwh == pytest.approx((3.0 - 1.0) * 2.0)
+
+
+@pytest.mark.parametrize(
+    ("options", "height"),
+    [
+        ({"line_losses_pwl": "secant"}, 1 / 4),
+        ({"line_losses_pwl": "centered"}, 1 / 8),
+        ({"line_losses_pwl": "mean_value"}, 1 / 12),
+        # nodes at 100 (j / 4)^2: the widest piece is 7/16 of the rating
+        (
+            {"line_losses_pwl": "centered", "line_losses_secant_nodes": "quadratic"},
+            (7 / 4) ** 2 / 8,
+        ),
+        ({}, 0.0),
+    ],
+)
+def test_pieces_above_the_curve_are_not_arbitrage(
+    tmp_path: Path, options: dict, height: float
+) -> None:
+    """8 segments on 100 MW: 4 pieces of 25 MW per direction."""
+    plan = _with_line(
+        line_losses_mode="tangent_signed_flow", loss_segments=8, **options
+    )
+    model = 0.01 * (30.0**2 + height * 25.0**2)
+    assert detect_loss_arbitrage(_one_block(tmp_path, 30.0, model), plan).ok
+    above = _one_block(tmp_path, 30.0, model + 0.01)
+    assert not detect_loss_arbitrage(above, plan).ok
+
+
+def test_unknown_line_data_is_not_judged(tmp_path: Path) -> None:
+    results = _one_block(tmp_path, 30.0, 50.0)
+    assert detect_loss_arbitrage(results, _with_line(resistance="nowhere")).ok
+    assert detect_loss_arbitrage(results, _with_line(tmax_ab="nowhere")).ok
+
+
+def test_exact_sos2_pieces(tmp_path: Path) -> None:
+    plan = _with_line(
+        line_losses_mode="tangent_signed_flow",
+        loss_use_sos2=True,
+        loss_secant_segments=2,
+    )
+    model = 0.01 * (25.0**2 + 50.0**2 / 4)
+    assert detect_loss_arbitrage(_one_block(tmp_path, 25.0, model), plan).ok
+
+
 def test_run_all_checks_exposes_report(tmp_path: Path):
     """run_all_checks stores the diagnosis under indicators."""
     results = _make_clean_results(tmp_path)
@@ -316,8 +387,6 @@ def test_run_all_checks_exposes_report(tmp_path: Path):
 def test_main_emit_overrides(tmp_path: Path, capsys):
     """CLI --emit-overrides writes the JSON snippet to a file."""
     import json
-
-    import pytest
 
     from gtopt_check_output.main import main
 

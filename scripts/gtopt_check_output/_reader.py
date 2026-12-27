@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Iterator, cast
+from typing import Any, Iterator, Mapping, cast
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -17,6 +18,7 @@ from gtopt_shared import output_reader
 from gtopt_shared.case_files import load_case_planning
 
 from . import _sealed
+from ._store import SCENARIO_SHIFT, block_of_key
 
 log = logging.getLogger(__name__)
 
@@ -89,7 +91,18 @@ def open_dataset(directory: Path, stem: str) -> pads.Dataset | None:
     of the active :mod:`._sealed` context; without a key (or when they
     cannot be opened) the stream is recorded as SKIPPED and ``None`` is
     returned -- never an error on ciphertext.
+
+    While :func:`._checks.run_all_checks` runs, the stream comes from the
+    shared :class:`._store.StreamStore`: read once for all the checks.
     """
+    store = _sealed.current().store
+    if store is not None and store.results_dir == directory:
+        return cast("pads.Dataset | None", store.open(stem))
+    return open_dataset_direct(directory, stem)
+
+
+def open_dataset_direct(directory: Path, stem: str) -> pads.Dataset | None:
+    """:func:`open_dataset` without the shared store."""
     sealed = _sealed.stream_files(directory, stem)
     if sealed is not None:
         return cast(pads.Dataset, _sealed.open_sealed_stream(directory, stem, sealed))
@@ -141,6 +154,31 @@ def _scan_batches(dataset: pads.Dataset, columns: list[str] | None) -> Iterator:
         return
     scanner = dataset.scanner(columns=columns) if columns else dataset.scanner()
     yield from scanner.to_batches()
+
+
+def map_ints(keys: Any, table: Mapping[int, float], default: float) -> np.ndarray:
+    """``table.get(key, default)`` of an integer column (Arrow, NumPy or
+    pandas; a null key reads as 0), one lookup per distinct key."""
+    if isinstance(keys, (pa.Array, pa.ChunkedArray)):
+        keys = (
+            pc.fill_null(keys, 0).to_numpy(zero_copy_only=False)
+            if isinstance(keys, pa.Array)
+            else pc.fill_null(keys, 0).to_numpy()
+        )
+    uniq, inverse = np.unique(np.asarray(keys), return_inverse=True)
+    values = np.array([table.get(int(k), default) for k in uniq], dtype=np.float64)
+    return values[inverse] if values.size else np.zeros(0)
+
+
+def _sum_by_uid(uids: Any, values: Any) -> dict[int, float]:
+    """Sum of *values* per uid (null uids and sums are dropped)."""
+    grouped = pa.table({"uid": uids, "v": values}).group_by("uid")
+    total = grouped.aggregate([("v", "sum")])
+    return {
+        int(u): float(s)
+        for u, s in zip(total["uid"].to_pylist(), total["v_sum"].to_pylist())
+        if u is not None and s is not None
+    }
 
 
 def streaming_uid_sum(dataset: pads.Dataset | None) -> float:
@@ -320,28 +358,20 @@ def streaming_sol_weighted_sum_per_uid(
         return {}
     if dataset_layout(dataset) == "long":
         out: dict[int, float] = {}
-        for batch in _scan_batches(dataset, ["block", "uid", "value"]):
-            block_arr = batch["block"].to_pylist()
-            dur = [
-                block_durations.get(b if b is not None else 0, 1.0) for b in block_arr
-            ]
-            dur_arr = pa.array(dur, type=pa.float64())
+        for batch in _scan_batches(
+            dataset, [*_weight_cols(dataset, block_durations), "uid", "value"]
+        ):
+            dur_arr = pa.array(row_weights(batch, block_durations))
             weighted = pc.multiply(batch["value"].cast("float64"), dur_arr)
-            tbl = pa.table({"uid": batch["uid"], "weighted": weighted})
-            grouped = tbl.group_by("uid").aggregate([("weighted", "sum")])
-            uids = grouped["uid"].to_pylist()
-            sums = grouped["weighted_sum"].to_pylist()
-            for u, s in zip(uids, sums):
-                if u is None or s is None:
-                    continue
-                out[int(u)] = out.get(int(u), 0.0) + float(s)
+            for uid, total in _sum_by_uid(batch["uid"], weighted).items():
+                out[uid] = out.get(uid, 0.0) + total
         return out
     cols = dataset_uid_cols(dataset)
     out = {int(c.split(":")[1]): 0.0 for c in cols}
-    for batch in _scan_batches(dataset, cols + ["block"]):
-        block_arr = batch["block"].to_pylist()
-        dur = [block_durations.get(b if b is not None else 0, 1.0) for b in block_arr]
-        dur_arr = pa.array(dur, type=pa.float64())
+    for batch in _scan_batches(
+        dataset, [*cols, *_weight_cols(dataset, block_durations)]
+    ):
+        dur_arr = pa.array(row_weights(batch, block_durations))
         for col in cols:
             weighted = pc.multiply(batch[col].cast("float64"), dur_arr)
             s = pc.sum(weighted).as_py()
@@ -426,7 +456,7 @@ def streaming_pairwise_weighted_sum(
             )
             if merged.empty:
                 continue
-            dur = merged["block"].map(lambda b: block_durations.get(int(b), 1.0))
+            dur = row_weights(merged, block_durations)
             total += float((merged["value_a"] * merged["value_b"] * dur).sum())
         return total
 
@@ -460,14 +490,12 @@ def streaming_pairwise_weighted_sum(
         cols_here = sorted(shared_set & names_a & names_b)
         if not cols_here:
             continue
-        columns_to_read = cols_here + ["block"]
+        columns_to_read = [*cols_here, *_weight_cols(dataset_b, block_durations)]
         tbl_a = frag_a.to_table(columns=columns_to_read)
         tbl_b = frag_b.to_table(columns=columns_to_read)
         # The block column is identical between the two tables (both
         # tables share the same prelude rows).
-        block_arr = tbl_b["block"].to_pylist()
-        dur = [block_durations.get(b if b is not None else 0, 1.0) for b in block_arr]
-        dur_arr = pa.array(dur, type=pa.float64())
+        dur_arr = pa.array(row_weights(tbl_b, block_durations))
         for col in cols_here:
             prod = pc.multiply(tbl_a[col].cast("float64"), tbl_b[col].cast("float64"))
             weighted = pc.multiply(prod, dur_arr)
@@ -503,28 +531,15 @@ def streaming_sol_weighted_sum(
         return 0.0
     if dataset_layout(dataset) == "long":
         total = 0.0
-        for batch in _scan_batches(dataset, ["block", "uid", "value"]):
-            block_arr = batch["block"].to_pylist()
-            dur = [
-                block_durations.get(b if b is not None else 0, 1.0) for b in block_arr
-            ]
-            dur_arr = pa.array(dur, type=pa.float64())
-            # Per-row coefficient: if `coef_per_uid` is None, treat
-            # every uid as 1.0 (pure energy / duration weighting).
-            # Otherwise look up the per-uid coef in Python — the per-
-            # batch length is at most a few million rows, well below
-            # any cost-meaningful threshold.
-            uid_arr = batch["uid"].to_pylist()
-            if coef_per_uid is None:
-                coef_arr = pa.array([1.0] * len(uid_arr), type=pa.float64())
-            else:
-                coef_arr = pa.array(
-                    [
-                        coef_per_uid.get(int(u), 0.0) if u is not None else 0.0
-                        for u in uid_arr
-                    ],
-                    type=pa.float64(),
-                )
+        for batch in _scan_batches(
+            dataset, [*_weight_cols(dataset, block_durations), "uid", "value"]
+        ):
+            dur_arr = pa.array(row_weights(batch, block_durations))
+            coef_arr = pa.array(
+                np.ones(batch.num_rows)
+                if coef_per_uid is None
+                else map_ints(batch["uid"], coef_per_uid, 0.0)
+            )
             value_arr = batch["value"].cast("float64")
             if abs_value:
                 value_arr = pc.abs(value_arr)
@@ -538,14 +553,10 @@ def streaming_sol_weighted_sum(
     if not cols:
         return 0.0
     total = 0.0
-    for batch in _scan_batches(dataset, cols + ["block"]):
-        block_arr = batch["block"]
-        # Build a per-row duration vector.
-        dur = [
-            block_durations.get(b if b is not None else 0, 1.0)
-            for b in block_arr.to_pylist()
-        ]
-        dur_arr = pa.array(dur, type=pa.float64())
+    for batch in _scan_batches(
+        dataset, [*cols, *_weight_cols(dataset, block_durations)]
+    ):
+        dur_arr = pa.array(row_weights(batch, block_durations))
         for col in cols:
             uid = int(col.split(":")[1])
             coef = 1.0 if coef_per_uid is None else coef_per_uid.get(uid, 0.0)
@@ -577,35 +588,24 @@ def streaming_sqr_weighted_sum_per_uid(
     if dataset is None:
         return out
     if dataset_layout(dataset) == "long":
-        for batch in _scan_batches(dataset, ["block", "uid", "value"]):
-            block_arr = batch["block"].to_pylist()
-            dur = [
-                block_durations.get(b if b is not None else 0, 1.0) for b in block_arr
-            ]
-            dur_arr = pa.array(dur, type=pa.float64())
-            uid_arr = batch["uid"].to_pylist()
+        for batch in _scan_batches(
+            dataset, [*_weight_cols(dataset, block_durations), "uid", "value"]
+        ):
+            dur_arr = pa.array(row_weights(batch, block_durations))
             value_arr = batch["value"].cast("float64")
-            sqr = pc.multiply(value_arr, value_arr)
-            row_contribution = pc.multiply(sqr, dur_arr).to_pylist()
-            for u, v in zip(uid_arr, row_contribution, strict=False):
-                if u is None or v is None:
-                    continue
-                uid = int(u)
+            work = pc.multiply(pc.multiply(value_arr, value_arr), dur_arr)
+            for uid, total in _sum_by_uid(batch["uid"], work).items():
                 coef = coef_per_uid.get(uid, 0.0)
-                if coef == 0.0:
-                    continue
-                out[uid] = out.get(uid, 0.0) + float(v) * coef
+                if coef != 0.0:
+                    out[uid] = out.get(uid, 0.0) + total * coef
         return out
     cols = dataset_uid_cols(dataset)
     if not cols:
         return out
-    for batch in _scan_batches(dataset, cols + ["block"]):
-        block_arr = batch["block"]
-        dur = [
-            block_durations.get(b if b is not None else 0, 1.0)
-            for b in block_arr.to_pylist()
-        ]
-        dur_arr = pa.array(dur, type=pa.float64())
+    for batch in _scan_batches(
+        dataset, [*cols, *_weight_cols(dataset, block_durations)]
+    ):
+        dur_arr = pa.array(row_weights(batch, block_durations))
         for col in cols:
             uid = int(col.split(":")[1])
             coef = coef_per_uid.get(uid, 0.0)
@@ -634,31 +634,21 @@ def streaming_abs_weighted_sum_per_uid(
     if dataset is None:
         return out
     if dataset_layout(dataset) == "long":
-        for batch in _scan_batches(dataset, ["block", "uid", "value"]):
-            block_arr = batch["block"].to_pylist()
-            dur = [
-                block_durations.get(b if b is not None else 0, 1.0) for b in block_arr
-            ]
-            dur_arr = pa.array(dur, type=pa.float64())
-            uid_arr = batch["uid"].to_pylist()
-            value_arr = batch["value"].cast("float64")
-            absv = pc.abs(value_arr)
-            row_contribution = pc.multiply(absv, dur_arr).to_pylist()
-            for u, v in zip(uid_arr, row_contribution, strict=False):
-                if u is None or v is None:
-                    continue
-                out[int(u)] = out.get(int(u), 0.0) + float(v)
+        for batch in _scan_batches(
+            dataset, [*_weight_cols(dataset, block_durations), "uid", "value"]
+        ):
+            dur_arr = pa.array(row_weights(batch, block_durations))
+            work = pc.multiply(pc.abs(batch["value"].cast("float64")), dur_arr)
+            for uid, total in _sum_by_uid(batch["uid"], work).items():
+                out[uid] = out.get(uid, 0.0) + total
         return out
     cols = dataset_uid_cols(dataset)
     if not cols:
         return out
-    for batch in _scan_batches(dataset, cols + ["block"]):
-        block_arr = batch["block"]
-        dur = [
-            block_durations.get(b if b is not None else 0, 1.0)
-            for b in block_arr.to_pylist()
-        ]
-        dur_arr = pa.array(dur, type=pa.float64())
+    for batch in _scan_batches(
+        dataset, [*cols, *_weight_cols(dataset, block_durations)]
+    ):
+        dur_arr = pa.array(row_weights(batch, block_durations))
         for col in cols:
             uid = int(col.split(":")[1])
             value_arr = batch[col].cast("float64")
@@ -686,6 +676,58 @@ def get_block_durations(planning: dict) -> dict[int, float]:
     return result
 
 
+class BlockWeights(dict[int, float]):
+    """Block durations [h] plus the scenario probabilities: a sum weighted
+    with it is the EXPECTED value over the scenarios (the probabilities are
+    normalised to 1), not the sum of all of them."""
+
+    def __init__(self, planning: dict) -> None:
+        super().__init__(get_block_durations(planning))
+        rows = planning.get("simulation", {}).get("scenario_array", []) or []
+        prob = {
+            int(r.get("uid", i + 1)): float(r.get("probability_factor", 1.0) or 0.0)
+            for i, r in enumerate(rows)
+        }
+        total = sum(prob.values())
+        #: scenario uid -> probability; empty = one scenario, weight 1.
+        self.prob = (
+            {k: v / total for k, v in prob.items()} if len(prob) > 1 and total else {}
+        )
+
+    @property
+    def note(self) -> str:
+        """``", expected value over N scenarios"`` (``""`` for one)."""
+        if not self.prob:
+            return ""
+        return f", expected value over {len(self.prob)} scenarios"
+
+
+def row_weights(rows: Any, weights: Mapping[int, float]) -> np.ndarray:
+    """Weight of each row of *rows* (a record batch or a frame): the hours
+    of its block, times the probability of its scenario when *weights* is
+    a :class:`BlockWeights`."""
+    out = map_ints(rows["block"], weights, 1.0)
+    prob = getattr(weights, "prob", None)
+    names = rows.columns if isinstance(rows, pd.DataFrame) else rows.schema.names
+    if prob and "scenario" in names:
+        out = out * map_ints(rows["scenario"], prob, 0.0)
+    return out
+
+
+def energy_weights(keys: np.ndarray, weights: Mapping[int, float]) -> np.ndarray:
+    """:func:`row_weights` of :func:`._store.time_key` values."""
+    out = map_ints(block_of_key(keys), weights, 1.0)
+    prob = getattr(weights, "prob", None)
+    return out * map_ints(keys >> SCENARIO_SHIFT, prob, 0.0) if prob else out
+
+
+def _weight_cols(dataset: Any, weights: Mapping[int, float]) -> list[str]:
+    """Time columns :func:`row_weights` needs from *dataset*."""
+    prob = getattr(weights, "prob", None)
+    has = "scenario" in dataset.schema.names
+    return ["scenario", "block"] if prob and has else ["block"]
+
+
 def get_stage_durations(planning: dict) -> dict[int, float]:
     """Return {stage_uid: duration_hours}: the sum of the durations of
     the stage's blocks (``first_block`` / ``count_block`` into
@@ -705,23 +747,27 @@ def get_stage_durations(planning: dict) -> dict[int, float]:
 
 
 def streaming_stage_weighted_sum(
-    dataset: pads.Dataset | None, stage_durations: dict[int, float]
+    dataset: pads.Dataset | None,
+    stage_durations: dict[int, float],
+    prob: Mapping[int, float] | None = None,
 ) -> float:
     """Σ over (s,t,uid) of  value(s,t,uid) × duration(t) for a STAGE-level
     stream (one row per stage, e.g. ``<Class>/capacost_sol``, an hourly
     cost rate that the LP charges over the whole stage).  Streaming;
     long and wide layouts.  Stages missing from ``stage_durations``
-    weigh 0."""
+    weigh 0.  With *prob* (scenario probabilities) the sum is the
+    expected value."""
     if dataset is None:
         return 0.0
     long_form = dataset_layout(dataset) == "long"
     cols = ["value"] if long_form else dataset_uid_cols(dataset)
     total = 0.0
-    for batch in _scan_batches(dataset, [*cols, "stage"]):
-        dur = pa.array(
-            [stage_durations.get(t, 0.0) for t in batch["stage"].to_pylist()],
-            type=pa.float64(),
-        )
+    scen = ["scenario"] if prob and "scenario" in dataset.schema.names else []
+    for batch in _scan_batches(dataset, [*cols, "stage", *scen]):
+        weight = map_ints(batch["stage"], stage_durations, 0.0)
+        if scen and prob:
+            weight = weight * map_ints(batch["scenario"], prob, 0.0)
+        dur = pa.array(weight)
         for col in cols:
             s = pc.sum(pc.multiply(batch[col].cast("float64"), dur)).as_py()
             if s is not None:

@@ -243,6 +243,9 @@ public:
   // ---- status ----
   [[nodiscard]] bool is_proven_optimal() const override;
   [[nodiscard]] bool has_mip_incumbent() const override;
+  /// Best bound proven by the last solve (see `SolverBackend::best_bound`).
+  [[nodiscard]] std::optional<SolverBound> best_bound() const override;
+  [[nodiscard]] std::optional<bool> accepted_relaxed_tolerance() const override;
   [[nodiscard]] bool is_abandoned() const override;
   [[nodiscard]] std::pair<int, std::string> raw_status() const override;
   [[nodiscard]] std::optional<SolutionQuality> solution_quality()
@@ -296,6 +299,10 @@ private:
   void fill_obj_if_needed() const;
   void fill_row_bounds_if_needed() const;
   void invalidate_problem_data() const noexcept;
+  /// Rows were added: only the row-bound cache is stale.  The column
+  /// bounds and the objective stay valid; re-reading them for every cut
+  /// row costs (cuts x columns) on a large LP.
+  void invalidate_row_data() const noexcept;
   /// Turn a `CPXPROB_FIXEDMILP` / `FIXEDMIQP` view (left by a successful
   /// `fix_mip_and_resolve_duals`) into the portable frozen-plan LP
   /// (integers + SOS members pinned, integrality relaxed) so the problem

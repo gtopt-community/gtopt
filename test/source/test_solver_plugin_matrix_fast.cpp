@@ -53,6 +53,7 @@
  *               then a clean re-solve after clear_basis; the MIP too.
  */
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -70,6 +71,8 @@
 
 #include <doctest/doctest.h>
 #include <gtopt/basis.hpp>
+#include <gtopt/linear_interface.hpp>
+#include <gtopt/linear_problem.hpp>
 #include <gtopt/lp_file_format.hpp>
 #include <gtopt/signal_manager.hpp>
 #include <gtopt/solver_backend.hpp>
@@ -263,12 +266,7 @@ void pmf_solve_mip(SolverBackend& be, const SolverOptions& opts)
 [[nodiscard]] bool pmf_is(std::string_view solver,
                           std::initializer_list<std::string_view> names)
 {
-  for (const auto name : names) {
-    if (solver == name) {
-      return true;
-    }
-  }
-  return false;
+  return std::ranges::contains(names, solver);
 }
 
 void pmf_check_wolsey_optimum(const SolverBackend& be, double tol = pmf_tol)
@@ -584,12 +582,26 @@ void pmf_area_lp_edits(std::string_view /*solver*/, SolverBackend& be)
   CHECK(be.get_coeff(2, 3) == doctest::Approx(1.0));
   pmf_resolve_expect(be, -36.0);
 
-  // Rows: three non-binding rows, then deleted again.
+  // Rows: three non-binding rows, then deleted again.  Adding rows keeps
+  // the column data readable and right, a bound changed between two row
+  // additions included (the plugins cache these arrays).
+  const auto check_columns = [&be](double upper_of_col2)
+  {
+    CHECK(be.col_lower()[0] == doctest::Approx(0.0));
+    CHECK(be.col_upper()[2] == doctest::Approx(upper_of_col2));
+    CHECK(be.obj_coefficients()[1] == doctest::Approx(-5.0));
+    CHECK(be.obj_coefficients()[3] == doctest::Approx(0.5));
+  };
+  check_columns(10.0);
   {
     const std::vector<int> cols {0, 1};
     const std::vector<double> vals {1.0, 1.0};
     be.add_row(2, cols.data(), vals.data(), -inf, 100.0);
   }
+  check_columns(10.0);
+  CHECK(be.row_upper()[3] == doctest::Approx(100.0));
+  be.set_col_upper(2, 20.0);
+  check_columns(20.0);
   {
     const std::vector<int> rowbeg {0, 1, 3};
     const std::vector<int> rowind {0, 1, 2};
@@ -601,6 +613,9 @@ void pmf_area_lp_edits(std::string_view /*solver*/, SolverBackend& be)
   }
   REQUIRE(be.get_num_rows() == 6);
   CHECK(be.get_coeff(5, 2) == doctest::Approx(1.0));
+  check_columns(20.0);
+  CHECK(be.row_upper()[4] == doctest::Approx(50.0));
+  CHECK(be.row_upper()[5] == doctest::Approx(60.0));
   pmf_resolve_expect(be, -36.0);
   {
     const std::vector<int> drop {3, 4, 5};
@@ -1089,11 +1104,13 @@ void pmf_area_io(std::string_view solver, SolverBackend& be)
   pmf_check_wolsey_optimum(be);
   be.clear_log_filename();
   const auto log_path = (dir / "pmf_file.log").string();
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
   if (std::FILE* f = std::fopen(log_path.c_str(), "w"); f != nullptr) {
     be.open_log(f, 1);
     be.resolve();
     pmf_check_wolsey_optimum(be);
     be.close_log();
+    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
     std::ignore = std::fclose(f);
   }
   pmf_solve(be, pmf_base_options());
@@ -1167,6 +1184,277 @@ void pmf_area_interrupt(std::string_view solver, SolverBackend& be)
   pmf_check_mip_plan(be, pmf_mip_opt);
 }
 
+// ── bound ──────────────────────────────────────────────────────────────────
+
+/// @p be 's bound, when it reports one, is a lower bound of @p optimum.
+void pmf_check_bound_below(const SolverBackend& be, double optimum, double tol)
+{
+  if (const auto bound = be.best_bound(); bound.has_value()) {
+    CHECK(std::isfinite(bound->value));
+    CHECK(bound->value <= optimum + (tol * std::abs(optimum)));
+  }
+}
+
+/// The bound through `LinearInterface`, in physical units:
+///   min 100 u + 50 g + 200 h + 5000  s.t.  g + h = 60,  g <= 100 u,
+/// u binary: optimum 100 + 3000 + 5000 = 8100; its relaxation (u = 0.6)
+/// is 8060.  `scale_objective` 1000 and the constant must cancel out.
+void pmf_check_scaled_bound(std::string_view solver, double tol)
+{
+  LinearProblem lp("pmf_bound");
+  const auto g = lp.add_col(SparseCol {
+      .lowb = 0.0,
+      .uppb = 100.0,
+      .cost = 50.0,
+  });
+  const auto h = lp.add_col(SparseCol {
+      .lowb = 0.0,
+      .uppb = 100.0,
+      .cost = 200.0,
+  });
+  const auto u = lp.add_col(SparseCol {
+      .lowb = 0.0,
+      .uppb = 1.0,
+      .cost = 100.0,
+      .is_integer = true,
+  });
+  SparseRow balance;
+  balance[g] = 1.0;
+  balance[h] = 1.0;
+  balance.equal(60.0);
+  std::ignore = lp.add_row(std::move(balance));
+  SparseRow gate;
+  gate[g] = 1.0;
+  gate[u] = -100.0;
+  gate.less_equal(0.0);
+  std::ignore = lp.add_row(std::move(gate));
+  lp.add_obj_constant(5000.0);
+
+  LinearInterface li(solver,
+                     lp.flatten({
+                         .scale_objective = 1000.0,
+                     }));
+  CHECK_FALSE(li.best_bound().has_value());
+  const auto opts = pmf_base_options();
+  REQUIRE(li.initial_solve(opts).has_value());
+  REQUIRE(li.resolve(opts).has_value());
+  REQUIRE(li.is_optimal());
+  const auto bound = li.best_bound();
+  const auto solved = li.solution_bound();
+  CHECK(solved.objective.value_or(-1.0)
+        == doctest::Approx(8100.0).epsilon(tol));
+  if (!bound.has_value()) {
+    CHECK(pmf_first_order(solver));
+    return;
+  }
+  CHECK(bound->from_mip);
+  CHECK(bound->value <= 8100.0 * (1.0 + tol));
+  CHECK(bound->value >= 8060.0 * (1.0 - tol));
+  REQUIRE(solved.gap.has_value());
+  CHECK(solved.gap.value_or(BoundGap {.abs = -1.0}).abs >= 0.0);
+
+  // The fixed-integer LP after the MIP is a restriction: the bound stays
+  // the MIP's.
+  const auto fixed = li.fix_integers_and_resolve(opts);
+  if (fixed.has_value()) {
+    CHECK(li.best_bound() == bound);
+  }
+}
+
+/// HiGHS barrier without crossover: no basis, so the bound comes from the
+/// interior duals.  It may only lie below the optimum of the simplex.
+/// A MIP with a column of cost 0 in no row and without an upper bound,
+/// solved with a start and without presolve: a solver that leaves the
+/// column at its infinity must not be believed.
+void pmf_check_free_rowless_column(std::string_view solver, double tol)
+{
+  LinearProblem lp("pmf_rowless");
+  const auto b = lp.add_col(SparseCol {
+      .lowb = 0.0,
+      .uppb = 5.0,
+      .cost = 3.0,
+      .is_integer = true,
+  });
+  std::ignore = lp.add_col(SparseCol {
+      .lowb = 0.0,
+      .uppb = LinearProblem::DblMax,
+      .cost = 0.0,
+  });
+  auto need = SparseRow {
+      .lowb = 1.5,
+      .uppb = LinearProblem::DblMax,
+  };
+  need[b] = 1.0;
+  std::ignore = lp.add_row(std::move(need));
+
+  LinearInterface li {
+      solver,
+      lp.flatten({}),
+  };
+  const std::vector<double> start {
+      2.0,
+      0.0,
+  };
+  std::ignore = li.set_mip_start(start, MipStartEffort::check_feasibility);
+  auto opts = pmf_base_options();
+  opts.presolve = false;
+  const auto status = li.resolve(opts);
+  CHECK(status.has_value() == li.is_optimal());
+  if (!li.is_optimal()) {
+    CHECK_FALSE(li.best_bound().has_value());
+    return;
+  }
+  CHECK(li.get_obj_value() == doctest::Approx(6.0).epsilon(tol));
+  for (const double x : li.get_col_sol_raw()) {
+    CHECK(std::abs(x) < 1e20);
+  }
+}
+
+/// x fixed at 1 by its bounds and a row x >= 2, next to a satisfiable row,
+/// all integer: infeasible.  A solver may not say so, but it must not
+/// return a point.
+void pmf_check_violated_fixed_row(SolverBackend& be)
+{
+  const double inf = be.infinity();
+  PmfModel m;
+  m.add_row(2.0, inf);
+  m.add_row(1.0, inf);
+  m.add_col(1.0, 1.0, 1.0, {{0, 1.0}});
+  m.add_col(0.0, 5.0, 1.0, {{1, 1.0}});
+  auto opts = pmf_base_options();
+  opts.presolve = false;
+  be.clear_basis();
+  m.load_into(be);
+  be.set_integer(0);
+  be.set_integer(1);
+  pmf_solve_mip(be, opts);
+  CHECK_FALSE(be.is_proven_optimal());
+  CHECK_FALSE(be.has_mip_incumbent());
+}
+
+/// NVIDIA/cuopt #2382: x binary, -1e6 x <= -7.  cuOpt with presolve ended
+/// optimal at x = 0, which breaks the row by 7: refused or x = 1.  Only for
+/// cuOpt: x = 7e-6 satisfies the row and is integer within the tolerance of
+/// some solvers, so their answer near 0 is no error of gtopt.
+void pmf_check_tiny_integer_bound(SolverBackend& be)
+{
+  PmfModel m;
+  m.add_row(-be.infinity(), -7.0);
+  m.add_col(0.0, 1.0, 1.0, {{0, -1e6}});
+  auto opts = pmf_base_options();
+  opts.presolve = true;
+  be.clear_basis();
+  m.load_into(be);
+  be.set_integer(0);
+  pmf_solve_mip(be, opts);
+  if (be.is_proven_optimal() || be.has_mip_incumbent()) {
+    CHECK(be.col_solution()[0] == doctest::Approx(1.0).epsilon(1e-5));
+  }
+}
+
+void pmf_check_highs_interior_bound(SolverBackend& be)
+{
+  pmf_transport(be.infinity()).load_into(be);
+  pmf_solve(be, pmf_base_options());
+  REQUIRE(be.is_proven_optimal());
+  const double optimum = be.obj_value();
+
+  be.clear_basis();
+  auto opts = pmf_base_options();
+  opts.algorithm = LPAlgo::barrier;
+  opts.crossover = CrossoverMode::none;
+  pmf_solve(be, opts);
+  REQUIRE(be.is_proven_optimal());
+  CHECK_FALSE(be.get_basis().has_value());
+  const auto bound = be.best_bound();
+  REQUIRE(bound.has_value());
+  const auto b = bound.value_or(SolverBound {});
+  CHECK(b.approximate);
+  CHECK_FALSE(b.from_mip);
+  CHECK(b.value <= optimum + (1e-9 * std::abs(optimum)));
+  CHECK(b.value == doctest::Approx(optimum).epsilon(1e-4));
+}
+
+void pmf_area_bound(std::string_view solver, SolverBackend& be)
+{
+  const bool exact = !pmf_first_order(solver);
+  const double tol = exact ? pmf_tol : 1e-3;
+  const auto opts = pmf_base_options();
+
+  // Nothing solved: nothing proven.
+  pmf_wolsey(be.infinity()).load_into(be);
+  CHECK_FALSE(be.best_bound().has_value());
+
+  // Pure LP: the dual objective, equal to the optimum.
+  pmf_solve(be, opts);
+  REQUIRE(be.is_proven_optimal());
+  if (const auto lp = be.best_bound(); lp.has_value()) {
+    CHECK_FALSE(lp->from_mip);
+    CHECK(lp->value == doctest::Approx(-36.0).epsilon(tol));
+  } else {
+    CHECK_FALSE(exact);
+  }
+
+  if (pmf_is(solver, {"highs"})) {
+    pmf_check_highs_interior_bound(be);
+  }
+
+  // An infeasible LP has no optimum to bound.
+  pmf_infeasible(be.infinity()).load_into(be);
+  pmf_solve(be, opts);
+  CHECK_FALSE(be.is_proven_optimal());
+  CHECK_FALSE(be.best_bound().has_value());
+
+  if (!be.supports_mip()) {
+    return;
+  }
+
+  // Solved MIP: between the relaxation and the optimum.
+  pmf_load_mip(be);
+  pmf_solve_mip(be, opts);
+  REQUIRE(be.is_proven_optimal());
+  const auto mip = be.best_bound();
+  if (exact) {
+    REQUIRE(mip.has_value());
+  }
+  if (mip.has_value()) {
+    CHECK(mip->from_mip);
+    CHECK(mip->value >= pmf_mip_relaxed - (tol * -pmf_mip_relaxed));
+  }
+  pmf_check_bound_below(be, pmf_mip_opt, tol);
+
+  // MIP stopped before its root ends: no bound, or a valid one.
+  auto& pc = ProcessControl::instance();
+  pc.reset_for_testing();
+  pmf_load_mip(be);
+  {
+    const ProcessControl::InterruptScope scope;
+    std::ignore = pc.request_stop(StopLevel::fast, "test");
+    pmf_solve_under_stop(solver, [&] { pmf_solve_mip(be, opts); });
+    pmf_check_bound_below(be, pmf_mip_opt, tol);
+  }
+  pc.reset_for_testing();
+
+  // Infeasible MIP.  A backend may still hold a number; LinearInterface
+  // drops it for a proven-infeasible model.
+  be.clear_basis();
+  pmf_infeasible(be.infinity()).load_into(be);
+  be.set_integer(0);
+  be.set_integer(1);
+  pmf_solve_mip(be, opts);
+  CHECK_FALSE(be.is_proven_optimal());
+  if (exact) {
+    CHECK_FALSE(be.best_bound().has_value());
+  }
+
+  pmf_check_scaled_bound(solver, tol);
+  pmf_check_free_rowless_column(solver, tol);
+  pmf_check_violated_fixed_row(be);
+  if (solver == "cuopt") {
+    pmf_check_tiny_integer_bound(be);
+  }
+}
+
 }  // namespace
 
 // One TEST_CASE per (area, solver): `ctest -j` runs them in parallel, a
@@ -1178,42 +1466,42 @@ void pmf_area_interrupt(std::string_view solver, SolverBackend& be)
 TEST_CASE("Plugin matrix - lp_core [solver=highs]"  // NOLINT
           * doctest::test_suite("solver_plugins"))
 {
-  pmf_run("highs", pmf_area_lp_core, true);
+  pmf_run("highs", pmf_area_lp_core, /*first_order_ok=*/true);
 }
 TEST_CASE("Plugin matrix - lp_core [solver=cplex]"  // NOLINT
           * doctest::test_suite("solver_plugins"))
 {
-  pmf_run("cplex", pmf_area_lp_core, true);
+  pmf_run("cplex", pmf_area_lp_core, /*first_order_ok=*/true);
 }
 TEST_CASE("Plugin matrix - lp_core [solver=mindopt]"  // NOLINT
           * doctest::test_suite("solver_plugins"))
 {
-  pmf_run("mindopt", pmf_area_lp_core, true);
+  pmf_run("mindopt", pmf_area_lp_core, /*first_order_ok=*/true);
 }
 TEST_CASE("Plugin matrix - lp_core [solver=clp]"  // NOLINT
           * doctest::test_suite("solver_plugins"))
 {
-  pmf_run("clp", pmf_area_lp_core, true);
+  pmf_run("clp", pmf_area_lp_core, /*first_order_ok=*/true);
 }
 TEST_CASE("Plugin matrix - lp_core [solver=cbc]"  // NOLINT
           * doctest::test_suite("solver_plugins"))
 {
-  pmf_run("cbc", pmf_area_lp_core, true);
+  pmf_run("cbc", pmf_area_lp_core, /*first_order_ok=*/true);
 }
 TEST_CASE("Plugin matrix - lp_core [solver=scip]"  // NOLINT
           * doctest::test_suite("solver_plugins"))
 {
-  pmf_run("scip", pmf_area_lp_core, true);
+  pmf_run("scip", pmf_area_lp_core, /*first_order_ok=*/true);
 }
 TEST_CASE("Plugin matrix - lp_core [solver=gurobi]"  // NOLINT
           * doctest::test_suite("solver_plugins"))
 {
-  pmf_run("gurobi", pmf_area_lp_core, true);
+  pmf_run("gurobi", pmf_area_lp_core, /*first_order_ok=*/true);
 }
 TEST_CASE("Plugin matrix - lp_core [solver=cuopt]"  // NOLINT
           * doctest::test_suite("solver_plugins"))
 {
-  pmf_run("cuopt", pmf_area_lp_core, true);
+  pmf_run("cuopt", pmf_area_lp_core, /*first_order_ok=*/true);
 }
 
 TEST_CASE("Plugin matrix - lp_edits [solver=highs]"  // NOLINT
@@ -1461,4 +1749,52 @@ TEST_CASE("Plugin matrix - interrupt [solver=gurobi]"  // NOLINT
           * doctest::test_suite("solver_plugins"))
 {
   pmf_run("gurobi", pmf_area_interrupt);
+}
+
+TEST_CASE("Plugin matrix - bound [solver=highs]"  // NOLINT
+          * doctest::test_suite("solver_plugins"))
+{
+  pmf_run("highs", pmf_area_bound);
+}
+
+TEST_CASE("Plugin matrix - bound [solver=cplex]"  // NOLINT
+          * doctest::test_suite("solver_plugins"))
+{
+  pmf_run("cplex", pmf_area_bound);
+}
+
+TEST_CASE("Plugin matrix - bound [solver=mindopt]"  // NOLINT
+          * doctest::test_suite("solver_plugins"))
+{
+  pmf_run("mindopt", pmf_area_bound);
+}
+
+TEST_CASE("Plugin matrix - bound [solver=clp]"  // NOLINT
+          * doctest::test_suite("solver_plugins"))
+{
+  pmf_run("clp", pmf_area_bound);
+}
+
+TEST_CASE("Plugin matrix - bound [solver=cbc]"  // NOLINT
+          * doctest::test_suite("solver_plugins"))
+{
+  pmf_run("cbc", pmf_area_bound);
+}
+
+TEST_CASE("Plugin matrix - bound [solver=scip]"  // NOLINT
+          * doctest::test_suite("solver_plugins"))
+{
+  pmf_run("scip", pmf_area_bound);
+}
+
+TEST_CASE("Plugin matrix - bound [solver=gurobi]"  // NOLINT
+          * doctest::test_suite("solver_plugins"))
+{
+  pmf_run("gurobi", pmf_area_bound);
+}
+
+TEST_CASE("Plugin matrix - bound [solver=cuopt]"  // NOLINT
+          * doctest::test_suite("solver_plugins"))
+{
+  pmf_run("cuopt", pmf_area_bound, /*first_order_ok=*/true);
 }

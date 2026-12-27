@@ -175,9 +175,7 @@ struct ArrivalSolved
     PlanningOptions opts;
     opts.model_options.demand_fail_cost = 10'000.0;
     opts.model_options.scale_objective = 1.0;
-    if (lp_reduction) {
-      opts.model_options.lp_reduction = true;
-    }
+    opts.model_options.lp_reduction = lp_reduction;
     return PlanningOptionsLP {opts};
   }
 

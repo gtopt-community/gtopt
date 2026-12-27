@@ -73,7 +73,9 @@ _CODEC = {".zst": "zstd", ".gz": "gzip"}
 VALUE_FREE_USE: dict[str, tuple[str, ...]] = {
     "negative_duals": (
         "ReserveZone/",
+        "ReserveProvision/range_lower_dual",
         "UserConstraint/constraint_dual",
+        "Flowgate/flow_dual",
         "Line/flow_cost",
     ),
 }
@@ -161,6 +163,9 @@ class SealedContext:
     unavailable: dict[str, Unavailable] = field(default_factory=dict)
     #: step -> stems decrypted while it ran.
     decrypted: dict[str, set[str]] = field(default_factory=dict)
+    #: Shared reader of the output set (:class:`._store.StreamStore`),
+    #: set for one ``run_all_checks`` call; never sent to a process.
+    store: Any = field(default=None, repr=False)
 
     @contextlib.contextmanager
     def in_step(self, name: str) -> Iterator[None]:
@@ -183,7 +188,11 @@ class SealedContext:
         """Fresh bookkeeping for one step run in a worker: same results
         dir, key and confidential facts, empty records, step set."""
         return SealedContext(
-            results_dir=self.results_dir, key=self.key, info=self.info, step=step
+            results_dir=self.results_dir,
+            key=self.key,
+            info=self.info,
+            step=step,
+            store=self.store,
         )
 
     def without_key(self) -> SealedContext:
@@ -459,6 +468,11 @@ class MemFragment:
     def to_batches(self, columns: list[str] | None = None) -> list[pa.RecordBatch]:
         return self.to_table(columns).to_batches()
 
+    @property
+    def num_rows(self) -> int:
+        """Rows of the file."""
+        return int(self._table.num_rows)
+
 
 class _MemScanner:  # pylint: disable=too-few-public-methods
     def __init__(self, dataset: MemDataset, columns: list[str] | None) -> None:
@@ -497,9 +511,26 @@ class MemDataset:
     def scanner(self, columns: list[str] | None = None) -> _MemScanner:
         return _MemScanner(self, columns)
 
-    def to_table(self, columns: list[str] | None = None) -> pa.Table:
-        tables = [f.to_table(columns) for f in self._fragments]
-        return pa.concat_tables(tables, promote_options="permissive")
+    def to_table(
+        self,
+        columns: list[str] | None = None,
+        filter: Any = None,  # noqa: A002  # pylint: disable=redefined-builtin
+    ) -> pa.Table:
+        """The rows of every fragment; *filter* (an expression over any
+        column of the dataset) is applied before the column selection, as
+        ``pyarrow.dataset`` does."""
+        wanted = columns if filter is None else None
+        tables = [f.to_table(wanted) for f in self._fragments]
+        table = pa.concat_tables(tables, promote_options="permissive")
+        if filter is not None:
+            table = table.filter(filter)
+            if columns is not None:
+                table = table.select(columns)
+        return table
+
+    def count_rows(self) -> int:
+        """Rows of every fragment."""
+        return sum(f.num_rows for f in self._fragments)
 
     def to_batches(self, columns: list[str] | None = None) -> list[pa.RecordBatch]:
         return self.to_table(columns).to_batches()

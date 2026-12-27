@@ -88,6 +88,7 @@ void redact_confidential_status(SolverStatusDocument& doc) noexcept
   doc.agreement_rewards.reset();
   doc.upper_bound_net.reset();
   doc.gap.reset();
+  doc.solve_bounds.reset();
   if (doc.history) {
     for (auto& e : *doc.history) {
       e.lower_bound.reset();

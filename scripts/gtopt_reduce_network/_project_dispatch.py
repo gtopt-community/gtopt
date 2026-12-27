@@ -7,8 +7,10 @@ or the *aggregated* line uid. To make those results comparable with the
 original nodal model we walk the busmap and aggregator table and rewrite
 the relevant uid columns. For per-unit dispatch (Generator output) the
 projection is a no-op on the *value* — only the bus column changes. For
-load (Demand) and line flows the value is split across the original
-sub-elements.
+load (Demand) the value is split across the original sub-elements.  Line
+flows and losses follow ``line_conversion.csv`` (``_line_conversion``):
+``flow_original = factor * flow_reduced``, with the sign of the original
+line.
 
 Only Parquet output is projected (CSV shards are not read).  Every Parquet
 LEAF FILE under ``{kind}/`` is rewritten on its own and mirrored at the same
@@ -29,26 +31,35 @@ import logging
 from pathlib import Path
 from typing import Iterable
 
+import numpy as np
 import pandas as pd
 
 from gtopt_shared.dataframe import write_parquet
 from gtopt_reduce_network._busmap import (
     AggregatorRow,
     BusmapRow,
-    LinemapRow,
     load_aggregator,
     load_busmap,
-    load_linemap,
+)
+from gtopt_reduce_network._line_conversion import (
+    DROPPED_CORRIDOR,
+    INTRA_CLUSTER,
+    KEPT,
+    LineConversionRow,
+    load_line_conversion,
 )
 
 logger = logging.getLogger(__name__)
+
+#: Line streams that are a flow [MW]
+FLOW_STREAMS = frozenset({"flow_sol", "flowp_sol", "flown_sol"})
 
 
 def project_results(
     reduced_dir: str | Path,
     *,
     busmap: list[BusmapRow] | str | Path,
-    linemap: list[LinemapRow] | str | Path,
+    line_conversion: list[LineConversionRow] | str | Path,
     aggregator: list[AggregatorRow] | str | Path,
     output_dir: str | Path,
 ) -> dict[str, list[Path]]:
@@ -57,7 +68,11 @@ def project_results(
     Returns a dict ``{kind: [output_paths]}``.
     """
     busmap_rows = busmap if isinstance(busmap, list) else load_busmap(busmap)
-    linemap_rows = linemap if isinstance(linemap, list) else load_linemap(linemap)
+    conversion_rows = (
+        line_conversion
+        if isinstance(line_conversion, list)
+        else load_line_conversion(line_conversion)
+    )
     agg_rows = (
         aggregator if isinstance(aggregator, list) else load_aggregator(aggregator)
     )
@@ -72,12 +87,24 @@ def project_results(
     for orig, clu in cluster_of_bus.items():
         bus_members.setdefault(clu, []).append(orig)
 
-    inter_cluster_lines = [r for r in linemap_rows if r.rule == "inter-cluster"]
-    line_members: dict[int, list[int]] = {}
-    for r in inter_cluster_lines:
-        if r.equivalent_line_uid is None:
-            continue
-        line_members.setdefault(r.equivalent_line_uid, []).append(r.original_line_uid)
+    conversion = pd.DataFrame(
+        {
+            "original": [r.original_line_uid for r in conversion_rows],
+            "reduced": pd.array(
+                [r.reduced_line_uid for r in conversion_rows], dtype="Int64"
+            ),
+            "factor": [r.factor for r in conversion_rows],
+            "loss_share": [r.loss_share for r in conversion_rows],
+            "rule": [r.rule for r in conversion_rows],
+        }
+    ).astype({"factor": float, "loss_share": float})
+    n_intra = int((conversion["rule"] == INTRA_CLUSTER).sum())
+    if n_intra:
+        logger.warning(
+            "%d original line(s) lie inside one reduced bus: the reduced "
+            "solution has no flow for them, so they get no row",
+            n_intra,
+        )
 
     component_share: dict[tuple[str, int], list[tuple[int, float]]] = {}
     for ar in agg_rows:
@@ -98,11 +125,10 @@ def project_results(
             write_parquet(df_out, out_path, index=None, compression="snappy")
             out.setdefault(kind, []).append(out_path)
 
-    # Line flows — each aggregated line carries the sum of original flows;
-    # split equally by capacity share for v1 (PTDF-fit split deferred).
+    # Lines — every original line from the reduced line that carries it.
     for src_path in _list_parquets(src / "Line"):
-        df = pd.read_parquet(src_path)
-        df_out = _split_line_column(df, line_members)
+        stem = src_path.relative_to(src / "Line").parts[0].removesuffix(".parquet")
+        df_out = _project_line_stream(src_path, stem, conversion)
         out_path = dst / src_path.relative_to(src)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         write_parquet(df_out, out_path, index=None, compression="snappy")
@@ -167,28 +193,70 @@ def _rewrite_bus_column(
     return pd.DataFrame(rows, columns=df.columns).reset_index(drop=True)
 
 
-def _split_line_column(
-    df: pd.DataFrame, line_members: dict[int, list[int]]
+def _twin_parquet(path: Path, stem: str, twin: str) -> Path:
+    """The leaf of stream *twin* that matches leaf *path* of stream *stem*."""
+    parts = [
+        p.replace(stem, twin, 1) if p.startswith(f"{stem}.") else p for p in path.parts
+    ]
+    return Path(*parts)
+
+
+def _project_line_stream(
+    path: Path, stem: str, conversion: pd.DataFrame
 ) -> pd.DataFrame:
-    if "uid" not in df.columns:
-        return df
-    rows: list[pd.Series] = []
-    for _, row in df.iterrows():
-        line_uid = int(row["uid"])
-        members = line_members.get(line_uid)
-        if not members:
-            rows.append(row)
-            continue
-        share = 1.0 / float(len(members))
-        for orig_uid in members:
-            new_row = row.copy()
-            new_row["uid"] = orig_uid
-            for col in df.select_dtypes(include="number").columns:
-                if col == "uid":
-                    continue
-                new_row[col] = float(row[col]) * share
-            rows.append(new_row)
-    return pd.DataFrame(rows, columns=df.columns).reset_index(drop=True)
+    """One Line leaf file on the original lines.
+
+    Flows and losses follow the line conversion; an original line without a
+    factor has no row.  Any other stream (duals, reduced costs, angles) is
+    defined for the reduced line only, so it is kept for the lines the
+    reduction left as they were.
+    """
+    df = pd.read_parquet(path)
+    if not {"uid", "value"} <= set(df.columns):
+        raise ValueError(f"{path}: a Line stream needs the columns uid and value")
+    unknown = set(df["uid"]) - set(conversion["reduced"].dropna())
+    if unknown:
+        raise ValueError(
+            f"{path}: reduced line(s) {sorted(unknown)[:5]} are not in the line "
+            "conversion; use the one written by the same reduction"
+        )
+    if stem not in FLOW_STREAMS and stem != "loss_sol":
+        kept = conversion.loc[conversion["rule"] == KEPT, "original"]
+        return df[df["uid"].isin(kept)].reset_index(drop=True)
+
+    coeff = "loss_share" if stem == "loss_sol" else "factor"
+    keys = [c for c in df.columns if c not in ("uid", "value")]
+
+    def convert(frame: pd.DataFrame, rows: pd.DataFrame) -> pd.DataFrame:
+        out = frame.merge(rows, left_on="uid", right_on="reduced")
+        out["value"] = out["value"] * out[coeff].abs()
+        if stem == "flow_sol":
+            out["value"] *= np.sign(out[coeff])
+        out["uid"] = out["original"].astype(df["uid"].dtype)
+        return out[df.columns]
+
+    members = conversion[conversion["reduced"].notna()]
+    if stem in ("flowp_sol", "flown_sol"):
+        # A line that runs against its reduced line takes the other direction.
+        twin = "flown_sol" if stem == "flowp_sol" else "flowp_sol"
+        reverse = members[members["factor"] < 0.0]
+        parts = [convert(df, members[members["factor"] >= 0.0])]
+        twin_path = _twin_parquet(path, stem, twin)
+        if not reverse.empty and not twin_path.is_file():
+            raise ValueError(f"{path}: {twin} is needed too ({twin_path})")
+        if not reverse.empty:
+            parts.append(convert(pd.read_parquet(twin_path), reverse))
+    else:
+        parts = [convert(df, members)]
+
+    idle = conversion.loc[conversion["rule"] == DROPPED_CORRIDOR, ["original"]]
+    if not idle.empty and not df.empty:
+        cells = df[keys].drop_duplicates() if keys else pd.DataFrame(index=[0])
+        zeros = cells.merge(idle.rename(columns={"original": "uid"}), how="cross")
+        zeros["value"] = 0.0
+        parts.append(zeros[df.columns].astype(df.dtypes.to_dict()))
+    out = pd.concat(parts, ignore_index=True)
+    return out.sort_values([*keys, "uid"], ignore_index=True)
 
 
 def _broadcast_bus_column(

@@ -1200,7 +1200,8 @@ input reference: [input data §3.14](../input-data.md#314-reservoir-discharge-li
 | `waterway` | integer or string (uid or name) | — | — | Waterway uid or name whose discharge is limited. Exactly one of ``waterway`` / ``turbine`` must be set: ``waterway`` is the legacy reference for the classic Reservoir → Waterway → drain topology; ``turbine`` is the new reference for built-in waterway turbines (``Turbine.junction_a/b``) that own their own flow column instead of going through a Waterway. |
 | `turbine` | integer or string (uid or name) | — | — | Turbine uid or name whose built-in waterway flow is limited. Alternative to ``waterway`` — exactly one of the two must be set. Use this when the cascade plant carries its flow via the Turbine itself (``junction_a/junction_b``) rather than through a separate Waterway element. |
 | `reservoir` | integer or string (uid or name) | — | required | Reservoir uid or name providing the volume reference |
-| `applies_to` | string | — | — | What the cap limits: turbine (default; the per-block flow of waterway / turbine) or net_drawdown (stage-average net storage drawdown = turbine + spill net of inflows, PLP genpdralco qe; no waterway / turbine reference needed). |
+| `applies_to` | string | m³/s | — | What the cap limits: turbine (default; the per-block flow of waterway / turbine), net_drawdown (net storage drawdown [m³/s] = turbine + spill net of inflows, PLP genpdralco qe) or net_rise (the opposite: how fast the reservoir fills [m³/s]); the last two need no waterway / turbine reference. |
+| `period` | string | — | — | Over which time the cap holds: stage (default; the rows of applies_to as they are; the stage mean for net_drawdown and net_rise), day (the mean flow of each day; the stage mean on a stage of load blocks) or block (the flow of each block, e.g. a limit in hm³/h; 1 hm³/h = 277.78 m³/s). |
 | `segments` | JSON array | hm³ | — | Piecewise-linear discharge-limit curve: JSON array of {volume [hm³], slope [m³/s per hm³], intercept [m³/s]} objects. The active segment is selected based on reservoir volume. Example: [{"volume":0,"slope":6.9868e-5,"intercept":15.787},{"volume":757000,"slope":1.3985e-4,"intercept":57.454}] |
 
 <!-- END generated-fields reservoir_discharge_limit_array -->
@@ -1218,6 +1219,21 @@ SDDP iterations):
 \qquad \forall\, b \in \mathcal{B}_t
 ```
 
+With `period = "day"` there is one row per day $w$ on its mean flow,
+with $`v_w`$ the volume at the end of the day (`efin` when the stage is
+not chronological):
+
+```math
+\sum_{b \in w} \frac{\Delta_b}{\sum_{b' \in w} \Delta_{b'}}\,
+\varphi_{s,t,b} - m_{k^*}\, v_{r,s,t,w} \le c_{k^*}
+```
+
+`applies_to = "net_drawdown"` / `"net_rise"` cap how fast the volume
+falls / rises instead of the discharge, and `period = "block"` applies
+the cap to each block: together they are a limit in hm³/h.  The
+[input reference](../input-data.md#314-reservoir-discharge-limit) has the
+recipe for limits per hour, day or week and for limits given in level.
+
 See also:
 [formulation §5.10 ter](../formulation/mathematical-formulation.md#510-ter-reservoir-discharge-limit).
 
@@ -1227,7 +1243,7 @@ Files under `<output_directory>/ReservoirDischargeLimit/`:
 
 | File | Units | Meaning | Written |
 |------|-------|---------|---------|
-| `dvol_dual` | \$/(m³/s)/h | Dual of the per-block discharge cap | default |
+| `dvol_dual` | \$/(m³/s)/h | Dual of the per-block discharge cap; with `period = "day"` \$/(m³/s) of the day's mean flow, on the last block of each day; `net_rise` with `period = "stage"`: \$/(m³/s) of the stage mean, on the last block | default |
 
 **PAMPL attributes**
 

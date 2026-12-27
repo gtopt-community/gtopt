@@ -133,6 +133,7 @@ bool CarrierDemandLP<Demand, NodeLP, NodeRef>::add_to_lp(
     // column pinned at [0, 0] — not built (optimum-neutral; the energy
     // rows skip it, the load output and PAMPL ``load`` read 0).
     if (lo == 0.0 && hi <= 0.0 && sc.options().lp_reduction()) {
+      add_zero_cell(zero_cells_, scenario, stage, buid);
       continue;
     }
     const auto col = lp.add_col(SparseCol {
@@ -209,6 +210,7 @@ bool CarrierDemandLP<Demand, NodeLP, NodeRef>::add_to_output(
   static constexpr std::string_view cname = Element::class_name.full_name();
   const auto pid = this->id();
   out.add_col_sol(cname, LoadName, pid, load_cols_);
+  out.add_col_sol_zeros(cname, LoadName, pid, zero_cells_);
   out.add_col_cost(cname, LoadName, pid, load_cols_);
   if (!min_energy_rows_.empty()) {
     out.add_row_dual(cname, MinEnergyName, pid, min_energy_rows_);

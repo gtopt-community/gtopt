@@ -71,6 +71,8 @@
 #include <gtopt/firewood_supply_lp.hpp>
 #include <gtopt/flow_lp.hpp>
 #include <gtopt/flow_right_lp.hpp>
+#include <gtopt/flowgate_lp.hpp>
+#include <gtopt/fuel_group_lp.hpp>
 #include <gtopt/fuel_lp.hpp>
 #include <gtopt/fuel_oil_demand_lp.hpp>
 #include <gtopt/fuel_oil_generator_link_lp.hpp>
@@ -276,6 +278,8 @@ void register_ampl_param_dispatchers(SimulationLP& sim)
             {"max_offtake_cost", shim<L, &L::param_max_offtake_cost>},
             {"min_offtake", shim<L, &L::param_min_offtake>},
             {"min_offtake_cost", shim<L, &L::param_min_offtake_cost>},
+            {"max_offtake_day", shim<L, &L::param_max_offtake_day>},
+            {"max_offtake_day_cost", shim<L, &L::param_max_offtake_day_cost>},
         });
   }
   {
@@ -326,6 +330,23 @@ void register_ampl_param_dispatchers(SimulationLP& sim)
             {"phase_shift_deg", shim<L, &L::param_phase_shift_deg>},
             {"lossfactor", shim<L, &L::param_lossfactor>},
             {"resistance", shim<L, &L::param_resistance>},
+        });
+  }
+  {
+    using F = FlowgateLP;
+    register_params<F>(sim,
+                       {
+                           {"min_flow", shim<F, &F::param_min_flow>},
+                           {"max_flow", shim<F, &F::param_max_flow>},
+                       });
+  }
+  {
+    using G = FuelGroupLP;
+    register_params<G>(
+        sim,
+        {
+            {"max_offtake_day", shim<G, &G::param_max_offtake_day>},
+            {"max_offtake_day_cost", shim<G, &G::param_max_offtake_day_cost>},
         });
   }
   {
@@ -854,7 +875,9 @@ void register_ampl_variable_attributes(SimulationLP& sim)
       {"emission_source", {"emissions"}},
       {"flow", {"flow"}},
       {"flow_right", {"flow", "bypass"}},
+      {"flowgate", {"flow", "slack_pos", "slack_neg"}},
       {"fuel", {"offtake"}},
+      {"fuel_group", {"offtake"}},
       {"gas_compressor", {"flow", "fuel", "power"}},
       {"gas_demand", {"served", "fail"}},
       {"gas_node", {"pi"}},
@@ -1080,6 +1103,10 @@ void register_ampl_iterator_dispatchers(SimulationLP& sim)
   // `sum(line_commitment(all).status)` resolves.
   sim.register_ampl_iter(LineCommitment::class_name.snake_case(),
                          &iter_class<LineCommitmentLP>);
+  sim.register_ampl_iter(Flowgate::class_name.snake_case(),
+                         &iter_class<FlowgateLP>);
+  sim.register_ampl_iter(FuelGroup::class_name.snake_case(),
+                         &iter_class<FuelGroupLP>);
 
   register_ampl_filter_key_schemas(sim);
 }

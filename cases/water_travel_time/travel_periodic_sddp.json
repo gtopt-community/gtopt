@@ -10,6 +10,9 @@
       "use_water_travel_time": true,
       "periodic_water_travel": true
     },
+    "sddp_options": {
+      "cut_sharing_mode": "none"
+    },
     "method": "sddp"
   },
   "simulation": {

@@ -70,7 +70,14 @@ struct json_data_contract<Fuel>
       json_variant_null<"min_offtake_cost",
                         OptTRealFieldSched,
                         jvtl_TRealFieldSched>,
-      json_bool_null<"min_offtake_per_block", OptBool>>;
+      json_bool_null<"min_offtake_per_block", OptBool>,
+      json_variant_null<"max_offtake_day",
+                        OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>,
+      json_variant_null<"max_offtake_day_cost",
+                        OptTRealFieldSched,
+                        jvtl_TRealFieldSched>,
+      json_number_null<"offtake_day_start_hour", OptReal>>;
 
   constexpr static auto to_json_data(Fuel const& obj)
   {
@@ -90,7 +97,10 @@ struct json_data_contract<Fuel>
                                  obj.max_offtake_per_block,
                                  obj.min_offtake,
                                  obj.min_offtake_cost,
-                                 obj.min_offtake_per_block);
+                                 obj.min_offtake_per_block,
+                                 obj.max_offtake_day,
+                                 obj.max_offtake_day_cost,
+                                 obj.offtake_day_start_hour);
   }
 };
 

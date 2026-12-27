@@ -172,6 +172,58 @@ def test_stage_offtake_keeps_the_weekly_budget() -> None:
     assert "max_offtake" not in free
 
 
+def test_stage_offtake_daily_cap_ends_with_the_week() -> None:
+    """The later blocks get a daily rate that cannot bind."""
+    sysp: dict[str, Any] = {
+        "fuel_array": [
+            {"uid": 1, "name": "gas", "max_offtake_day": 300.0},
+            {"uid": 2, "name": "free"},
+        ],
+        "generator_array": [
+            {"name": "A", "fuel": "gas", "heat_rate": 0.5, "pmax": 100.0},
+        ],
+    }
+    later: dict[tuple[str, str, str], np.ndarray] = {}
+    assert stage_offtake(sysp, later, [168.0, 720.0], 1, hourly, 4) == ["gas"]
+    cap = later[("Fuel", "gas", "max_offtake_day")]
+    assert cap.shape == (4,)
+    assert (cap > 24.0 * 0.5 * 100.0).all()
+    # the cap of the week itself is not touched
+    assert sysp["fuel_array"][0] == {
+        "uid": 1,
+        "name": "gas",
+        "max_offtake_day": 300.0,
+    }
+    assert ("Fuel", "free", "max_offtake_day") not in later
+
+
+def test_stage_offtake_group_cap_ends_with_the_week() -> None:
+    """A fuel group: weighted burn of its fuels, given by name or by uid."""
+    sysp: dict[str, Any] = {
+        "fuel_array": [{"uid": 1, "name": "d1"}, {"uid": 2, "name": "d2"}],
+        "fuel_group_array": [
+            {
+                "uid": 1,
+                "name": "diesel",
+                "fuels": ["d1", 2],
+                "coefficients": [1.0, 3.0],
+                "max_offtake_day": 500.0,
+            },
+            {"uid": 2, "name": "no_cap", "fuels": ["d1"]},
+        ],
+        "generator_array": [
+            {"name": "A", "fuel": "d1", "heat_rate": 0.5, "pmax": 100.0},
+            {"name": "B", "fuel": "d2", "heat_rate": 0.2, "pmax": 100.0},
+        ],
+    }
+    later: dict[tuple[str, str, str], np.ndarray] = {}
+    assert stage_offtake(sysp, later, [168.0, 720.0], 1, hourly, 4) == ["diesel"]
+    cap = later[("FuelGroup", "diesel", "max_offtake_day")]
+    assert cap == pytest.approx(np.full(4, 24.0 * 1.01 * 110.0 + 1.0))
+    assert list(later) == [("FuelGroup", "diesel", "max_offtake_day")]
+    assert sysp["fuel_group_array"][0]["max_offtake_day"] == 500.0
+
+
 def _build(
     tmp_path: Path, tank_unit: str = "G_TH", inertia_term: str = "exogenous", **kw: Any
 ) -> tuple[dict, dict, Path]:
@@ -257,7 +309,7 @@ def test_build_pcp_base_keeps_gas_tanks(
 def test_build_pcp_base_without_commitments(tmp_path: Path) -> None:
     rep, case, out = _build(tmp_path, overlay=OverlayOptions(commitments=False))
     assert not case["system"].get("commitment_array")
-    assert rep["pcp_base"]["counts"]["commitments_dropped"] == 2
+    assert rep["pcp_base"]["counts"]["commitments_dropped"] == 3
     assert rep["pcp_base"]["inertia_zones_dropped"] == ["H"]
     assert "inertia_zone_array" not in case["system"]
     assert "offline" not in case["system"]["reserve_provision_array"][0]

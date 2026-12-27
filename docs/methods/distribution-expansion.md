@@ -1152,7 +1152,7 @@ departure hour):
 - *uncontrolled*: a forced `Demand` at charger power from arrival
   until the daily energy is in;
 - *managed*: a `Demand` with `lmax` = plugged × charger power,
-  `fcost = 0`, `emin` = fleet MWh/day and `emin_period = "day"` (the
+  `sink_price = 0`, `emin` = fleet MWh/day and `emin_period = "day"` (the
   network decides when, the energy is served each day);
 - *V2G*: a `Battery` (`pmax_*` = plugged × charger) with
   `offtake` = driving energy while away and `soft_emin` = the
@@ -1555,7 +1555,7 @@ marginal and two-pass is a heuristic.
 the upstream case. Each head import is `P_t = p_t + u_t - g_t`:
 
 - `p` is the incumbent profile.
-- `u` is a free extra withdrawal (a demand with `fcost = 0`).
+- `u` is a free extra withdrawal (a demand with `sink_price = 0`).
 - `g <= p` is a reduction (a generator).
 
 One value-function variable `alpha_f` per feeder (phase scope, cost 1)

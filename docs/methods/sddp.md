@@ -2721,6 +2721,15 @@ where $\alpha$ is the future-cost variable added to the last phase,
 $x_i$ are the state variables (reservoir volumes, battery SoC), $\rho_i$
 are gradient coefficients, and $\beta_0$ is the intercept (RHS).
 
+A scene with several scenarios gets one $\alpha$ and one copy of the cuts
+per scenario.  Such scenes work with the deterministic backward pass only:
+apertures redraw the first scenario of a scene, so apertures with boundary
+cuts are an error (a warning without boundary cuts), and SDDP cut files
+do not name the scenario of a state: they are not written (a warning), and
+a hot start or a cascade level that would load them is an error (see
+[Section 5.8](#58-hot-start-and-error-file-filtering)).  Use one scene per
+scenario for those.
+
 The boundary cuts are configured on the FutureCost element
 (`system.future_cost_array`; full field list in
 [Input Data — Future Cost](../input-data.md#326-future-cost)), the single
@@ -3752,6 +3761,9 @@ cuts/
 └── ...
 ```
 
+No cut file is written when a scene holds several scenarios with their own
+states (a warning says so): the file could not tell the scenarios apart.
+
 Each per-scene file has the same CSV format as the combined file.  This
 allows concurrent scene processing to write independently without
 locking.  Cut files for infeasible scenes are automatically renamed
@@ -4138,6 +4150,12 @@ gtopt case_with_unit.json -d out_hot --hot-start \
   --set sddp_options.cuts_input_file=$BASE/out/cuts/sddp_cuts.parquet \
   --set sddp_options.cut_recovery_mode=keep
 ```
+
+A scene with several scenarios cannot take cuts from a file: the file does
+not name the scenario of a state.  A requested hot start is then an error
+that names the scene (a `cuts_input_file`, or a cut directory that holds cut
+files; without files the run starts cold as usual).  Use one scene per
+scenario.
 
 The modes differ only in what happens to the output cut file at the end
 (`keep` leaves it, `append` adds the new cuts, `replace` rewrites it with

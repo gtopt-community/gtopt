@@ -363,7 +363,9 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("SDDP, two phases: feasible, bound at the same cost")
   {
-    PlanningLP plp(parse_planning_json(must_run_case({2, 2})));
+    auto planning = parse_planning_json(must_run_case({2, 2}));
+    planning.options.method = MethodType::sddp;
+    PlanningLP plp(std::move(planning));
     SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 5;
     opts.convergence_tol = 1e-6;

@@ -22,12 +22,13 @@ from gtopt_check_output._levels import (
     discover_levels,
     intermediate_levels,
     level_planning,
+    own_level,
     level_report_path,
     read_cascade_levels,
     read_level_summary,
     write_levels_summary,
 )
-from gtopt_check_output.main import check_all_levels, check_level, main
+from gtopt_check_output.main import check_all_levels, check_level, main, run_analysis
 
 _PLANNING: dict = {
     "options": {
@@ -139,6 +140,48 @@ def test_discover_cascade(tmp_path: Path) -> None:
     assert read_level_summary(out / "nothing") is None
 
 
+def test_final_output_of_a_cascade_uses_its_last_active_level(tmp_path: Path) -> None:
+    # No cascade_levels.csv: the level cannot be read from the output.
+    plan = json.loads(json.dumps(_PLANNING))
+    plan["options"]["method"] = "cascade"
+    final = own_level(tmp_path)
+    assert final.name == FINAL_LEVEL and final.final
+    got = level_planning(plan, final)["options"]["model_options"]
+    assert got["use_kirchhoff"] is True
+    plan["options"]["cascade_options"]["level_array"][1]["active"] = False
+    got = level_planning(plan, final)["options"]["model_options"]
+    assert got["use_kirchhoff"] is False
+    # Not a cascade: the base options.
+    plan["options"]["method"] = "monolithic"
+    assert level_planning(plan, final) is plan
+
+
+def test_standalone_analysis_uses_the_level_options(tmp_path: Path) -> None:
+    out = _cascade_run(tmp_path)
+    fine = run_analysis(out, out / "planning.json").planning
+    assert fine["options"]["model_options"]["use_kirchhoff"] is True
+    coarse = run_analysis(out / "coarse", out / "planning.json").planning
+    assert coarse["options"]["model_options"]["use_kirchhoff"] is False
+
+
+def test_level_with_its_own_system_file(tmp_path: Path, caplog) -> None:
+    plan = json.loads(json.dumps(_PLANNING))
+    row = plan["options"]["cascade_options"]["level_array"][0]
+    row["system_file"] = "small.json"
+    level = Level(0, "coarse", tmp_path, False)
+    assert level_planning(plan, level, [tmp_path])["system"] is plan["system"]
+    assert "not available" in caplog.text
+    (tmp_path / "small.json").write_text(
+        json.dumps({"system": {"bus_array": [{"uid": 9, "name": "only"}]}}),
+        encoding="utf-8",
+    )
+    got = level_planning(plan, level, [tmp_path / "no", tmp_path])
+    assert got["system"]["bus_array"][0]["name"] == "only"
+    (tmp_path / "small.json").write_text("{broken", encoding="utf-8")
+    assert level_planning(plan, level, [tmp_path])["system"] is plan["system"]
+    assert "cannot read" in caplog.text
+
+
 def test_discover_stopped_early(tmp_path: Path) -> None:
     out = tmp_path / "out"
     out.mkdir()
@@ -148,6 +191,7 @@ def test_discover_stopped_early(tmp_path: Path) -> None:
     assert [lv.name for lv in levels] == ["coarse", FINAL_LEVEL]
     assert levels[0].index == 0
     assert levels[1].bounds == {}
+    assert levels[1].solved_as == "coarse"
 
 
 def test_read_cascade_levels_unreadable(tmp_path: Path) -> None:

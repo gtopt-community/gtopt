@@ -387,7 +387,43 @@ TEST_CASE("bound check - file-backed generator schedules")  // NOLINT
     g2.pmin = 3.0;
     g2.pmax = FileSched {"pmax_other"};
     p.system.generator_array = {g, g2};
-    CHECK(vpb_check(p).ok());
+    const auto r = vpb_check(p);
+    CHECK(r.ok());
+    // The missing table is named, not silently skipped.
+    CHECK(vpb_count(r.warnings,
+                    {
+                        "1 input table(s) not checked",
+                        "Generator/no_such_table (cannot be read)",
+                    })
+          == 1);
+  }
+
+  SUBCASE("a scenario column does not hide the table")
+  {
+    const auto sub = dir / "Generator";
+    std::filesystem::create_directories(sub);
+    std::ofstream(sub / "pmax_scen.csv")
+        << "scenario,stage,block,uid,value\n1,1,1,5,1.5\n1,1,2,5,9\n"
+           "1,2,3,5,9\n1,2,4,5,9\n";
+    std::ofstream(sub / "pmax_two.csv")
+        << "scenario,stage,block,uid,value\n1,1,1,5,1.5\n2,1,1,5,9\n";
+    auto p = vpb_with_dir(dir);
+    p.options.input_format = DataFormat::csv;
+    auto g = vpb_gen(Uid {5}, "g5");
+    g.pmin = 2.0;
+    g.pmax = FileSched {"pmax_scen"};
+    p.system.generator_array = {g};
+    const auto r = vpb_check(p);
+    CHECK(vpb_count(r.errors, {"g5", "stage 1 block 1", "1.5"}) == 1);
+    CHECK(r.warnings.empty());
+
+    // Two scenarios in a field that has none: the LP build refuses it.
+    p.system.generator_array[0].pmax = FileSched {"pmax_two"};
+    const auto two = vpb_check(p);
+    CHECK(two.ok());
+    CHECK(vpb_count(two.warnings,
+                    {"Generator/pmax_two", "more than one row for the same"})
+          == 1);
   }
 
   SUBCASE("CSV table")
@@ -810,6 +846,83 @@ TEST_CASE("bound check - sanity_options JSON and merge")  // NOLINT
 
   const auto json = daw::json::to_json(opts);
   CHECK(json.contains(R"("bound_check":"warn")"));
+}
+
+TEST_CASE("bound check - negative pmax")  // NOLINT
+{
+  auto p = vpb_base();
+  auto g = vpb_gen(Uid {1}, "g1");
+  g.pmax = vpb_tb({{10.0, 0.0}, {-5.0, 10.0}});
+  p.system.generator_array = {g};
+  const auto r = vpb_check(p);
+  CHECK(vpb_count(r.errors,
+                  {"Generator 'g1'", "Generator.pmax -5 MW", "stage 2 block 3"})
+        == 1);
+
+  SUBCASE("zero and rounding are fine")
+  {
+    p.system.generator_array[0].pmax = vpb_tb({{0.0, -1e-9}, {0.0, 0.0}});
+    CHECK(vpb_check(p).ok());
+  }
+  SUBCASE("inactive unit")
+  {
+    p.system.generator_array[0].active = False;
+    CHECK(vpb_check(p).ok());
+  }
+}
+
+TEST_CASE("bound check - battery close above emax")  // NOLINT
+{
+  // eini 40 MWh is carried to the end of every stage; emax is 0 in stage 2
+  // (the battery retires).  No charge limit is given.
+  const auto dir = gtopt::test::unique_test_dir("vpb_close_emax");
+  vpb_write(dir,
+            "Battery",
+            "emax",
+            {1, 1, 2, 2},
+            {1, 2, 3, 4},
+            {7, 7, 7, 7},
+            {100.0, 100.0, 0.0, 0.0});
+  const auto check = [&dir](bool from_file, const auto& change)
+  {
+    auto p = vpb_with_dir(dir);
+    Battery bat;
+    bat.uid = Uid {7};
+    bat.name = "bess";
+    bat.bus = Uid {1};
+    bat.eini = 40.0;
+    if (from_file) {
+      bat.emax = FileSched {"emax"};
+    } else {
+      bat.emax = vpb_tb({{100.0, 100.0}, {0.0, 0.0}});
+    }
+    change(bat);
+    p.system.battery_array = {bat};
+    return vpb_check(p);
+  };
+
+  // The same verdict for inline and table data.
+  for (const bool from_file : {false, true}) {
+    CAPTURE(from_file);
+    const auto bad = check(from_file, [](Battery&) {});
+    CHECK(vpb_count(bad.errors,
+                    {
+                        "Battery 'bess' (uid 7)",
+                        "storage_close efin == eini above Battery.emax",
+                        "Battery.eini 40 MWh",
+                        "stage 2",
+                    })
+          == 1);
+    CHECK(check(from_file, [](Battery& b) { b.active = False; }).ok());
+    CHECK(check(from_file,
+                [](Battery& b) { b.active = std::vector<IntBool> {1, 0}; })
+              .ok());
+    CHECK(check(from_file,
+                [](Battery& b)
+                { b.cycle_close = CycleCloseSched {Name {"le"}}; })
+              .ok());
+    CHECK(check(from_file, [](Battery& b) { b.eini = 0.0; }).ok());
+  }
 }
 
 TEST_CASE("bound check - unchargeable battery close")  // NOLINT

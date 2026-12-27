@@ -99,6 +99,7 @@ def _convert(
     *,
     method: str = "monolithic",
     patch: Callable[[Path], None] | None = None,
+    extra: tuple[str, ...] = (),
 ) -> Path:
     """Copy the fixture, drop one agreement for single variants, convert."""
     src = dst / "plp"
@@ -123,6 +124,7 @@ def _convert(
             "-M",
             method,
             "--expand-water-rights",
+            *extra,
         ],
         capture_output=True,
         text=True,
@@ -526,9 +528,15 @@ class TestMauleE2E:
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture(scope="module", name="sddp")
-def _sddp_fixture(gtopt, tmp_path_factory) -> _Results:
-    case = _convert(tmp_path_factory.mktemp("irr_sddp"), "both", method="sddp")
+@pytest.fixture(scope="module", name="sddp", params=["multicut", None])
+def _sddp_fixture(request, gtopt, tmp_path_factory) -> _Results:
+    """The mode PLP uses, written out, and the default of the converter."""
+    case = _convert(
+        tmp_path_factory.mktemp("irr_sddp"),
+        "both",
+        method="sddp",
+        extra=("--cut-sharing-mode", request.param) if request.param else (),
+    )
     # Several real training iterations: the provision is rebuilt from the
     # forward trial state every iteration, so the invariant below must hold
     # for any policy, not only for an early one (issue #573).

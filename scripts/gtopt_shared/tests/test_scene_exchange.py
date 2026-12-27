@@ -131,7 +131,10 @@ def test_phase_without_apertures_splits(edit: Any, where: str) -> None:
 
 
 def test_synthetic_apertures_and_weights() -> None:
+    # No aperture_array: gtopt builds apertures only for an explicit list.
     plan = _planning(apertures=False)
+    assert compute_exchange_groups(plan).num_groups == 3
+    plan["options"]["sddp_options"]["apertures"] = [1, 2, 3]
     assert compute_exchange_groups(plan).num_groups == 1
     plan = _planning()
     plan["simulation"]["phase_array"][2].update(

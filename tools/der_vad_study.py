@@ -94,8 +94,11 @@ def base_case(feeder: str, cache: Path, out: Path, mip: bool) -> dict[str, Any]:
 def is_sink(dem: dict[str, Any]) -> bool:
     """An export / dump sink, not a customer: ``sink_price`` (no failure
     variable, opendss2gtopt's ``source_export``), or the older
-    ``type: export`` Demand priced by ``fcost``."""
-    return "sink_price" in dem or dem.get("type") == "export"
+    ``type: export`` Demand priced by ``fcost``.  A managed EV fleet
+    (``type: ev``) has a ``sink_price`` too, but it is a customer."""
+    return dem.get("type") == "export" or (
+        "sink_price" in dem and dem.get("type") != "ev"
+    )
 
 
 def _sink_price(dem: dict[str, Any]) -> float:

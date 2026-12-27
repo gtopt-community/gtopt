@@ -25,10 +25,16 @@ from gtopt_reduce_network._busmap import (
     save_linemap,
 )
 from gtopt_reduce_network._io import Case, _index_buses
+from gtopt_reduce_network._line_conversion import (
+    DROPPED_CORRIDOR,
+    INTRA_CLUSTER,
+    MEMBER,
+    LineConversionRow,
+    save_line_conversion,
+)
 from gtopt_reduce_network._project_dispatch import (
     _broadcast_bus_column,
     _rewrite_bus_column,
-    _split_line_column,
     project_results,
 )
 from gtopt_reduce_network._project_investment import (
@@ -112,13 +118,8 @@ def test_rewrite_bus_column_variants():
     assert _rewrite_bus_column(df4, "generator", share) is df4
 
 
-def test_split_and_broadcast_columns():
-    df = pd.DataFrame({"uid": [100, 5], "flow": [10.0, 3.0]})
-    out = _split_line_column(df, {100: [1, 2]})
-    assert out["uid"].tolist() == [1, 2, 5]
-    assert out["flow"].tolist() == [5.0, 5.0, 3.0]
+def test_broadcast_column():
     no_uid = pd.DataFrame({"flow": [1.0]})
-    assert _split_line_column(no_uid, {}) is no_uid
     lmp = pd.DataFrame({"uid": [7, 8], "lmp": [1.5, 2.5]})
     out = _broadcast_bus_column(lmp, {7: [1, 2]})
     assert out["uid"].tolist() == [1, 2, 8]
@@ -141,14 +142,14 @@ def test_project_results_end_to_end(tmp_path: Path):
         pd.DataFrame({"uid": [1], "value": [3.0]}),
     )
     save_busmap([BusmapRow(1, 1), BusmapRow(2, 1)], tmp_path / "bm.csv")
-    save_linemap(
+    save_line_conversion(
         [
-            LinemapRow(10, 100, "inter-cluster"),
-            LinemapRow(11, 100, "inter-cluster"),
-            LinemapRow(12, None, "inter-cluster"),
-            LinemapRow(13, None, "intra-cluster"),
+            LineConversionRow(10, 100, 0.25, 0.1, MEMBER),
+            LineConversionRow(11, 100, 0.75, 0.9, MEMBER),
+            LineConversionRow(12, None, 0.0, 0.0, DROPPED_CORRIDOR),
+            LineConversionRow(13, None, None, None, INTRA_CLUSTER),
         ],
-        tmp_path / "lm.csv",
+        tmp_path / "lc.csv",
     )
     save_aggregator(
         [
@@ -161,7 +162,7 @@ def test_project_results_end_to_end(tmp_path: Path):
     out = project_results(
         src,
         busmap=tmp_path / "bm.csv",
-        linemap=tmp_path / "lm.csv",
+        line_conversion=tmp_path / "lc.csv",
         aggregator=tmp_path / "agg.csv",
         output_dir=dst,
     )
@@ -170,7 +171,8 @@ def test_project_results_end_to_end(tmp_path: Path):
     assert gen["bus"].tolist() == [1, 2]
     assert gen["value"].tolist() == [5.0, 5.0]
     line = pd.read_parquet(dst / "Line" / "flowp_sol.parquet")
-    assert line["uid"].tolist() == [10, 11]
+    assert line["uid"].tolist() == [10, 11, 12]
+    assert line["value"].tolist() == [1.5, 4.5, 0.0]
     bus = pd.read_parquet(dst / "Bus" / "balance_dual.parquet")
     assert bus["uid"].tolist() == [1, 2]
 
@@ -323,6 +325,9 @@ def test_cli_project_results_and_investment(tmp_path: Path, capsys):
     save_busmap([BusmapRow(1, 1), BusmapRow(2, 1)], tmp_path / "bm.csv")
     save_linemap([LinemapRow(10, 100, "inter-cluster")], tmp_path / "lm.csv")
     save_aggregator([], tmp_path / "agg.csv")
+    busmap = ["--busmap", str(tmp_path / "bm.csv")]
+    aggregator = ["--aggregator", str(tmp_path / "agg.csv")]
+    save_line_conversion([], tmp_path / "lc.csv")
     maps = [
         "--busmap",
         str(tmp_path / "bm.csv"),
@@ -333,7 +338,10 @@ def test_cli_project_results_and_investment(tmp_path: Path, capsys):
     ]
     out_dir = tmp_path / "proj"
     rc = _run_main(
-        ["project-results", str(tmp_path / "none"), "-o", str(out_dir)] + maps
+        ["project-results", str(tmp_path / "none"), "-o", str(out_dir)]
+        + ["--line-conversion", str(tmp_path / "lc.csv")]
+        + busmap
+        + aggregator
     )
     assert rc == 0
     assert str(out_dir) in capsys.readouterr().out
@@ -533,7 +541,7 @@ def test_project_results_hive_layouts(tmp_path: Path, layout: str) -> None:
     out = project_results(
         src,
         busmap=[BusmapRow(1, 1), BusmapRow(2, 1)],
-        linemap=[],
+        line_conversion=[],
         aggregator=[],
         output_dir=tmp_path / "projected",
     )

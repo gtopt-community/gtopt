@@ -20,6 +20,7 @@ _CEN = {
     "reserve_load_term": "endogenous",
     "reserve_inertia_term": "endogenous",
     "bess_reserve": "uc",
+    "plexos_hydro_ucs": "plexos",
     "reserve_provision_cost": "ceiling",
     "reserve_pricing": "cen",
     "reserve_requirement_cost": "plexos",
@@ -31,12 +32,14 @@ _CEN = {
     "no_plp_embalses": True,
     "renewable_floors": "plexos",
     "auxiliary_ucs": "keep",
+    "plexos_native_ucs": "ramps",
     "battery_schedules": "fixed",
     "battery_self_discharge": "plexos",
     "bess_energy_usage": "file",
     "prohibited_zones": "model",
     "plexos_aux_batteries": "keep",
     "line_losses_pwl": "tangent",
+    "fuel_day_limits": "constraints",
 }
 
 

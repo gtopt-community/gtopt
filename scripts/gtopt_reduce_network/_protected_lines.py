@@ -3,7 +3,7 @@
 
 A line is *protected* when a constraint of the FULL model references it by
 name — inline ``user_constraint_array`` expressions, the ``uc_*.pampl``
-files, or ``line_commitment_array``.  Aggregating such a line renames it
+files, ``line_commitment_array`` or ``flowgate_array``.  Aggregating such a line renames it
 (``agg_*``) so its constraint can no longer resolve and must be dropped;
 the reduced model then optimises WITHOUT that transmission-security /
 comparison constraint, and its commitment (used as a MIP warm-start seed)
@@ -36,8 +36,8 @@ def collect_protected_lines(
     """Return ``(protected_line_uids, protected_endpoint_bus_uids)``.
 
     Scans inline user constraints, the ``uc_*.pampl`` files under
-    ``input_dir`` (the ``user_constraint_files``), and
-    ``line_commitment_array`` for line references; resolves them to line
+    ``input_dir`` (the ``user_constraint_files``),
+    ``line_commitment_array`` and ``flowgate_array`` for line references; resolves them to line
     uids and collects the two endpoint bus uids of each protected line.
     """
     line_by_name = {
@@ -68,6 +68,10 @@ def collect_protected_lines(
         r = lc.get("line")
         if r is not None:
             refs.add(str(r).strip())
+
+    # 4. flowgate_array (limits the flows of its lines by name or uid).
+    for fg in case.array("flowgate_array"):
+        refs.update(str(r).strip() for r in fg.get("lines") or [])
 
     protected_uids: set[int] = set()
     for ref in refs:

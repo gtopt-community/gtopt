@@ -92,14 +92,20 @@ inline constexpr std::string_view EfinColName {"efin"};
 /// by stage) silently binds cut coefficients to the FIRST stage's
 /// end-volume.  For single-stage phases the result is the unique match.
 ///
+/// @param scenario  Only the state variables of this scenario.  Unset: the
+/// first scenario that matches, which is the whole answer only when the
+/// scene holds one scenario.
+///
 /// @return the column, or `nullopt` when no state variable matches.
 template<typename ColNameMatch>
-[[nodiscard]] auto find_phase_state_col(const SimulationLP& sim,
-                                        SceneIndex scene_index,
-                                        PhaseIndex phase_index,
-                                        std::string_view class_name,
-                                        Uid uid,
-                                        ColNameMatch&& col_match)
+[[nodiscard]] auto find_phase_state_col(
+    const SimulationLP& sim,
+    SceneIndex scene_index,
+    PhaseIndex phase_index,
+    std::string_view class_name,
+    Uid uid,
+    ColNameMatch&& col_match,
+    std::optional<ScenarioUid> scenario = std::nullopt)
     -> std::optional<ColIndex>
 {
   const auto& stages = sim.phases()[phase_index].stages();
@@ -108,6 +114,7 @@ template<typename ColNameMatch>
   for (const auto& [key, svar] : sim.state_variables(scene_index, phase_index))
   {
     if (key.uid != uid || key.class_name != class_name
+        || (scenario.has_value() && key.scenario_uid != *scenario)
         || !std::forward<ColNameMatch>(col_match)(key.col_name))
     {
       continue;
@@ -125,6 +132,21 @@ template<typename ColNameMatch>
   }
   return found;
 }
+
+/// First scene of @p sim that holds several scenarios that each have
+/// their OWN column of the same state (class, uid, column name) on a phase
+/// that hands its state to a later one.  A cut file names a state without
+/// its scenario, so its cuts cannot be put on such a scene.  nullopt when
+/// every state has one column per scene.
+[[nodiscard]] auto find_per_scenario_state_scene(const SimulationLP& sim)
+    -> std::optional<SceneIndex>;
+
+/// Error of a cut WRITER on such a simulation: the file would add the
+/// coefficients of different scenarios under one state name.  nullopt when
+/// every state has one column per scene.
+[[nodiscard]] auto multi_scenario_cut_save_error(const SimulationLP& sim,
+                                                 std::string_view target)
+    -> std::optional<Error>;
 
 /// Build a scene UID -> SceneIndex lookup from a SimulationLP.
 /// Uses flat_map for cache-friendly sorted lookup.
@@ -389,6 +411,10 @@ struct CutParquetWriteOptions
 /// keys (Line:capainst:7, …): dropped 3 coefficients".
 [[nodiscard]] auto format_missing_key_summary(const CutLoadResult& result)
     -> std::string;
+
+/// True when @p directory exists and holds a file that
+/// `load_scene_cuts_from_directory_parquet` would read.
+[[nodiscard]] bool has_scene_cut_files(const std::string& directory);
 
 /// Load all per-scene Parquet cut files from a directory.
 ///

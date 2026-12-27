@@ -830,7 +830,8 @@ class IrrigationProjector:  # pylint: disable=too-many-instance-attributes
             "simulation": {
                 "stage_array": [{"uid": 1}],
                 "block_array": sim.get("block_array", []),
-                "scenario_array": [{"uid": 1, "hydrology": 1}],
+                # 0-based column of plpaflce.dat: the first hydrology
+                "scenario_array": [{"uid": 1, "hydrology": 0}],
             },
             "system": {
                 "reservoir_array": s_res,
@@ -853,6 +854,8 @@ class IrrigationProjector:  # pylint: disable=too-many-instance-attributes
                         "extrac_parser": data.extrac,
                     }
                 )
+                # Read by the mean inflows; a PLEXOS case has no stage maps.
+                self.options: dict[str, Any] = {}
                 self._water_value_resolver = None  # type: ignore[assignment]
                 self._water_rights_options = wr_options
 

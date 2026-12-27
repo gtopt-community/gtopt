@@ -18,6 +18,7 @@
 #include <doctest/doctest.h>
 #include <gtopt/main_options.hpp>
 #include <gtopt/planning.hpp>
+#include <gtopt/planning_options_lp.hpp>
 
 #include "config_test_helpers.hpp"
 
@@ -234,6 +235,25 @@ TEST_CASE("apply_cli_options - model shortcuts")  // NOLINT
               .options.model_options.lp_reduction.value_or(false)
           == true);
     CHECK(apply(MainOptions {.lp_reduction = true, .no_lp_reduction = true})
+              .options.model_options.lp_reduction.value_or(true)
+          == false);
+  }
+
+  SUBCASE("lp_reduction: on by default, only a flag replaces the JSON")
+  {
+    CHECK(PlanningOptionsLP {}.lp_reduction());
+
+    Planning base;
+    base.options.model_options.lp_reduction = false;
+    CHECK(apply(MainOptions {}, base)
+              .options.model_options.lp_reduction.value_or(true)
+          == false);
+    CHECK(apply(MainOptions {.lp_reduction = true}, base)
+              .options.model_options.lp_reduction.value_or(false)
+          == true);
+    CHECK_FALSE(
+        apply(MainOptions {}).options.model_options.lp_reduction.has_value());
+    CHECK(apply(MainOptions {.lp_reduction = false})
               .options.model_options.lp_reduction.value_or(true)
           == false);
   }

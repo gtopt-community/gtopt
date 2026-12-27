@@ -213,22 +213,60 @@ inline constexpr auto periodic_bounds_entries =
  *   turbine + spill + every other release net of the arrivals — PLP's
  *   `qe` of `genpdralco.f`.  `qe − slope · efin ≤ intercept`.  Spill can
  *   no longer bypass the cap.
+ * - `net_rise` (2): the opposite, the net storage rise rate `−qe`
+ *   (arrivals net of every release).  Limits how fast the reservoir fills.
  */
 enum class DischargeLimitScope : uint8_t
 {
   turbine = 0,  ///< Cap the waterway / turbine flow per block (legacy)
-  net_drawdown = 1,  ///< Cap the stage-average net drawdown (PLP `qe`)
+  net_drawdown = 1,  ///< Cap the net drawdown (PLP `qe`)
+  net_rise = 2,  ///< Cap the net rise (`−qe`)
 };
 
 inline constexpr auto discharge_limit_scope_entries =
     std::to_array<EnumEntry<DischargeLimitScope>>({
         {.name = "turbine", .value = DischargeLimitScope::turbine},
         {.name = "net_drawdown", .value = DischargeLimitScope::net_drawdown},
+        {.name = "net_rise", .value = DischargeLimitScope::net_rise},
     });
 
 [[nodiscard]] constexpr auto enum_entries(DischargeLimitScope /*tag*/) noexcept
 {
   return std::span {discharge_limit_scope_entries};
+}
+
+// ─── DischargeLimitPeriod ───────────────────────────────────────────────────
+
+/**
+ * @brief Over which time a `ReservoirDischargeLimit` holds.
+ *
+ * - `stage` (0, default): the rows of `DischargeLimitScope` as they are,
+ *   every block for `turbine` and the stage mean for `net_drawdown` and
+ *   `net_rise`.
+ * - `day` (1): the mean of each day, one row per window of
+ *   `day_windows.hpp` (the stage mean on a stage of load blocks).
+ * - `block` (2): every block, for example a limit in hm³/h or cm/h.  The
+ *   row is on the flow of the block, which does not depend on the block
+ *   before it, so it holds in the three kinds of stage and needs no value
+ *   from the previous stage or phase.
+ */
+enum class DischargeLimitPeriod : uint8_t
+{
+  stage = 0,  ///< Rows of the scope (default)
+  day = 1,  ///< Mean flow of each day
+  block = 2,  ///< Flow of each block
+};
+
+inline constexpr auto discharge_limit_period_entries =
+    std::to_array<EnumEntry<DischargeLimitPeriod>>({
+        {.name = "stage", .value = DischargeLimitPeriod::stage},
+        {.name = "day", .value = DischargeLimitPeriod::day},
+        {.name = "block", .value = DischargeLimitPeriod::block},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(DischargeLimitPeriod /*tag*/) noexcept
+{
+  return std::span {discharge_limit_period_entries};
 }
 
 // ─── ProductionFactorMode ───────────────────────────────────────────────────

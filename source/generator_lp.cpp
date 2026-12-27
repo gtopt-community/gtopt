@@ -29,20 +29,38 @@
 #include <gtopt/active_ref.hpp>
 #include <gtopt/builtin_defaults.hpp>
 #include <gtopt/bus_lp.hpp>
+#include <gtopt/capacity_profile_lp.hpp>
 #include <gtopt/commitment_lp.hpp>
 #include <gtopt/fuel_lp.hpp>
 #include <gtopt/generator_lp.hpp>
+#include <gtopt/generator_profile_lp.hpp>
+#include <gtopt/inertia_provision_lp.hpp>
 #include <gtopt/lindistflow.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/reserve_provision_lp.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/warn_once.hpp>
 
 namespace gtopt
 {
+
+namespace
+{
+/// The dispatch is checked or re-solved with an AC network afterwards.
+[[nodiscard]] bool uses_ac_model(const PlanningOptionsLP& options)
+{
+  const auto& mo = options.model_options();
+  return mo.ac_check.value_or(DefaultRef<std::string> {"model", "ac-check"})
+      != "off"
+      || mo.ac_opf_mode.value_or(
+             DefaultRef<std::string> {"model", "ac-opf-mode"})
+      != "off";
+}
+}  // namespace
 
 /**
  * @brief Constructs a GeneratorLP from a Generator
@@ -301,6 +319,13 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
   // Inverter capability (q_capability_pu / s_rating_pu / volt_var):
   // only where the bus has a reactive balance.
   const bool inverter = generator().has_inverter() && !qbalance_rows.empty();
+  // A unit that holds voltage or gives reactive power does so at zero
+  // active output too (a synchronous condenser with pmax = 0): its column
+  // says that it is in service, also to the AC check and the AC-OPF.
+  const bool reactive_unit =
+      (generator().qmin.has_value() || generator().qmax.has_value()
+       || generator().vset.has_value() || generator().has_inverter())
+      && (!qbalance_rows.empty() || uses_ac_model(sc.options()));
   if (inverter) {
     check_inverter(scenario, stage, opt_capacity, capacity_col.has_value());
   }
@@ -379,6 +404,38 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
     }
     return *keep_zero_blocks;
   };
+
+  // `lp_reduction`: a block where the profile of the unit is 0 (a solar
+  // plant at night) is a block with pmax = 0 and gets no column.  Only for
+  // the plain unit: with a capacity column, an inverter or a reactive
+  // balance the column has other uses.
+  upper_folds_.erase(st_key);
+  zero_profile_blocks_.erase(st_key);
+  const bool zero_profile_skip = sc.options().lp_reduction_of_scenario_data()
+      && opt_capacity.has_value() && !capacity_col && qbalance_rows.empty()
+      && !reactive_unit;
+  if (zero_profile_skip && !m_closing_profiles_.has_value()) {
+    m_closing_profiles_ = find_closing_profiles(sc);
+  }
+  BIndexHolder<double> zero_profile_blocks;
+
+  // Marginal cost [$/MWh] of a block without a column: the unit is
+  // available at 0 MW, its cost is still data of the case.
+  const auto stash_zero_block_cost = [&](BlockUid buid)
+  {
+    const auto vom =
+        gcost.optval(scenario.uid(), stage.uid(), buid).value_or(0.0);
+    const auto [fuel_lp, fuel_price] = resolve_block_fuel(buid);
+    const auto srmc = primary_slope_cost_at(
+        fuel_lp,
+        fuel_price,
+        vom,
+        heat_rate.optval(stage.uid(), buid).value_or(0.0));
+    vom_cost_values_[st_key][buid] = vom;
+    fuel_cost_values_[st_key][buid] = srmc - vom;
+    srmc_values_[st_key][buid] = srmc;
+  };
+
   for (auto&& block : blocks) {
     const auto buid = block.uid();
 
@@ -438,8 +495,17 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
     // An inverter keeps its reactive capability at zero active output
     // (a PV inverter at night), so its block is never skipped.
     if (sc.options().lp_reduction() && block_pmax == 0.0 && block_pmin == 0.0
-        && !inverter && !keeps_zero_blocks()) [[unlikely]]
+        && !reactive_unit && !keeps_zero_blocks()) [[unlikely]]
     {
+      add_zero_cell(zero_cells_, scenario, stage, buid);
+      stash_zero_block_cost(buid);
+      continue;
+    }
+    if (zero_profile_skip && block_pmin == 0.0
+        && has_zero_profile(sc, scenario, stage, buid))
+    {
+      zero_profile_blocks[buid] = 0.0;
+      stash_zero_block_cost(buid);
       continue;
     }
 
@@ -774,6 +840,9 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
                          stage,
                          generation_cols.at(st_key));
   }
+  if (!zero_profile_blocks.empty()) {
+    zero_profile_blocks_[st_key] = std::move(zero_profile_blocks);
+  }
   if (!crows.empty()) {
     capacity_rows[st_key] = std::move(crows);
   }
@@ -793,6 +862,104 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
   // `capainst` is registered centrally by CapacityBase::add_to_lp.
 
   return true;
+}
+
+auto GeneratorLP::find_closing_profiles(const SystemContext& sc) const
+    -> ClosingProfiles
+{
+  const auto is_self = [&](const SingleId& sid)
+  {
+    if (const auto* const ref_uid = std::get_if<Uid>(&sid)) {
+      return *ref_uid == uid();
+    }
+    const auto* const ref_name = std::get_if<Name>(&sid);
+    return ref_name != nullptr && *ref_name == generator().name;
+  };
+
+  const bool needs_column =
+      std::ranges::any_of(
+          sc.elements<CommitmentLP>(),
+          [&](const CommitmentLP& cm)
+          { return cm.targets_generator() && is_self(cm.generator_sid()); })
+      || std::ranges::any_of(
+          sc.elements<ReserveProvisionLP>(),
+          [&](const ReserveProvisionLP& rp)
+          { return rp.has_generator() && is_self(rp.generator_sid()); })
+      || std::ranges::any_of(sc.elements<InertiaProvisionLP>(),
+                             [&](const InertiaProvisionLP& ip)
+                             { return is_self(ip.generator_sid()); });
+
+  ClosingProfiles out;
+  if (needs_column) {
+    return out;
+  }
+  for (const auto& [i, prof] : enumerate(sc.elements<GeneratorProfileLP>())) {
+    if (is_self(prof.generator_sid())) {
+      out.generator_profiles.push_back(static_cast<std::size_t>(i));
+    }
+  }
+  for (const auto& [i, prof] : enumerate(sc.elements<CapacityProfileLP>())) {
+    const auto& p = prof.profile_element();
+    if (p.owner_kind == ProfileOwnerKind::Generator && is_self(p.owner)) {
+      out.capacity_profiles.push_back(static_cast<std::size_t>(i));
+    }
+  }
+  return out;
+}
+
+bool GeneratorLP::has_zero_profile(const SystemContext& sc,
+                                   const ScenarioLP& scenario,
+                                   const StageLP& stage,
+                                   BlockUid buid) const
+{
+  if (!m_closing_profiles_.has_value()) {
+    return false;
+  }
+  const auto any_zero = [&](const auto& profiles, const auto& positions)
+  {
+    return std::ranges::any_of(
+        positions,
+        [&](std::size_t i)
+        {
+          const auto& prof = profiles[i];
+          return prof.is_active(stage)
+              && prof.profile_value(scenario.uid(), stage.uid(), buid) == 0.0;
+        });
+  };
+  return any_zero(sc.elements<GeneratorProfileLP>(),
+                  m_closing_profiles_->generator_profiles)
+      || any_zero(sc.elements<CapacityProfileLP>(),
+                  m_closing_profiles_->capacity_profiles);
+}
+
+std::optional<BoundFold> GeneratorLP::fold_upper_bound(
+    const SystemContext& sc,
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    BlockUid buid,
+    double value,
+    LinearProblem& lp) const
+{
+  if (!sc.options().lp_reduction_of_scenario_data()) {
+    return std::nullopt;
+  }
+  const auto gcol = lookup_generation_col(scenario, stage, buid);
+  if (!gcol.has_value() || !(value >= lp.get_col_lowb(*gcol))) {
+    return std::nullopt;
+  }
+  const BoundFold fold {
+      .col = *gcol,
+      .value = value,
+      .tightens = value < lp.get_col_uppb(*gcol),
+  };
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  if (!upper_folds_[st_key].emplace(buid, fold).second) {
+    return std::nullopt;
+  }
+  if (fold.tightens) {
+    lp.defer_col_uppb(fold.col, fold.value);
+  }
+  return fold;
 }
 
 void GeneratorLP::check_inverter(const ScenarioLP& scenario,
@@ -1082,11 +1249,47 @@ bool GeneratorLP::add_to_output(OutputContext& out) const
   // `solution` / `reduced_cost` gates — every downstream consumer
   // (gtopt_marginal_units, gtopt_check_output, gtopt_compare,
   // gtopt_results_summary) reads at least one of these.
-  out.add_col_sol(cname, GenerationName, pid, generation_cols);
+  if (zero_profile_blocks_.empty()) {
+    out.add_col_sol(cname, GenerationName, pid, generation_cols);
+  } else {
+    // `lp_reduction`: 0 where a zero profile left no column.
+    auto generation = zero_profile_blocks_;
+    for (const auto& [st_key, cols] : generation_cols) {
+      auto& values = generation[st_key];
+      for (const auto& [buid, col] : cols) {
+        values[buid] = out.primal(col);
+      }
+    }
+    out.add_col_sol_values(cname, GenerationName, pid, generation);
+  }
+  out.add_col_sol_zeros(cname, GenerationName, pid, zero_cells_);
   if (!qgen_cols.empty()) {
     out.add_col_sol(cname, QgenName, pid, qgen_cols);
   }
-  out.add_col_cost(cname, GenerationName, pid, generation_cols);
+  if (upper_folds_.empty() || !out.has_col_costs()) {
+    out.add_col_cost(cname, GenerationName, pid, generation_cols);
+  } else {
+    // `lp_reduction`: the dual of a row taken as the column bound goes to
+    // the element that owns the row, not to the reduced cost.
+    STBIndexHolder<double> costs;
+    map_reserve(costs, generation_cols.size());
+    for (const auto& [st_key, cols] : generation_cols) {
+      const auto f_it = upper_folds_.find(st_key);
+      auto& values = costs[st_key];
+      map_reserve(values, cols.size());
+      for (const auto& [buid, col] : cols) {
+        double cost = out.cost(col);
+        if (f_it != upper_folds_.end()) {
+          if (const auto it = f_it->second.find(buid); it != f_it->second.end())
+          {
+            cost -= it->second.row_dual(out.primal(col), cost);
+          }
+        }
+        values[buid] = cost;
+      }
+    }
+    out.add_col_cost_values(cname, GenerationName, pid, costs);
+  }
 
   // ── Extras (opt-in via `--write-out ...,extras:Generator`) ─────────
   //
@@ -1190,10 +1393,12 @@ void GeneratorLP::add_usage_to_output(OutputContext& out) const
   for (const auto& scenario : cell_scene.scenarios()) {
     for (const auto& stage : cell_phase.stages()) {
       const auto& cols = lookup_generation_cols(scenario, stage);
-      if (cols.empty()) {
+      const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+      if (cols.empty() && !zero_cells_.contains(st_key)
+          && !zero_profile_blocks_.contains(st_key))
+      {
         continue;
       }
-      const auto st_key = std::tuple {scenario.uid(), stage.uid()};
       auto& on_st = on_values[st_key];
       auto& ramp_st = ramp_values[st_key];
       const bool chrono = stage.is_chronological();
@@ -1204,19 +1409,13 @@ void GeneratorLP::add_usage_to_output(OutputContext& out) const
       std::optional<double> prev;
       for (const auto& block : stage.blocks()) {
         const auto buid = block.uid();
-        // An elided column (zero-pmax block) is a unit at 0 MW: it still
-        // ramps down to 0, but a zero there gets no row (no variable).
+        // An elided column (zero-pmax or zero-profile block) is a unit at
+        // 0 MW: off, and it still ramps down to 0.
         const auto it = cols.find(buid);
-        const bool has_col = it != cols.end();
-        const double p = has_col ? out.primal(it->second) : 0.0;
-        if (has_col) {
-          on_st[buid] = p > usage_on_threshold ? 1.0 : 0.0;
-        }
+        const double p = it != cols.end() ? out.primal(it->second) : 0.0;
+        on_st[buid] = p > usage_on_threshold ? 1.0 : 0.0;
         if (chrono) {
-          const double ramp = prev ? std::abs(p - *prev) : 0.0;
-          if (has_col || ramp != 0.0) {
-            ramp_st[buid] = ramp;
-          }
+          ramp_st[buid] = prev ? std::abs(p - *prev) : 0.0;
           prev = p;
         }
       }

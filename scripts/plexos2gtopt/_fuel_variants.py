@@ -41,7 +41,8 @@ coefficients).  A group whose commitment grid (``cycle``,
 A variant whose status is the sum of other variants of its group (the row
 ``-status(X_CA_GNL) + Σ status(others) = 0``) is not one more fuel: it stands
 for the machine.  As a member it would take half of the unit, because the
-shares add up to 1.  It stays apart, with its row.
+shares add up to 1.  It stays apart; ``--plexos-native-ucs all`` then makes
+a machine commitment of it.
 
 **Merged commitment** ``uc_cfg_<stem>`` (uid of the first variant):
 
@@ -54,7 +55,9 @@ shares add up to 1.  It stays apart, with its row.
   ``min`` puts the minimum over the variants on the configuration (one
   value per start, whatever the fuel);
 * ``shutdown_cost``: the minimum over the variants that set it;
-* ``min_up_time`` / ``min_down_time``: the maximum over the variants;
+* ``min_up_time`` / ``min_down_time``: the maximum over the variants
+  (minimum up times by start type too, when every variant that has them
+  uses the same type thresholds; else the longest as ``min_up_time``);
 * ``ramp_up`` / ``ramp_down`` / ``startup_ramp`` / ``shutdown_ramp`` and
   ``max_starts``: the least restrictive (the maximum when every variant
   sets it, else unset), so no variant loses a dispatch it had;
@@ -90,6 +93,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.uc_times import (
+    MIN_UP_BY_TYPE,
+    has_min_up_by_type,
+    longest_min_up_time,
+    min_up_times,
+)
+
 from ._trivial_commitments import (
     _OP_RX,
     _TAIL_RX,
@@ -100,7 +110,8 @@ from ._trivial_commitments import (
     referenced_commitment_names,
     strings_in,
 )
-from ._uc_simplify import Row, read_row
+from ._uc_exact_native import machine_terms
+from ._uc_simplify import read_row
 
 logger = logging.getLogger(__name__)
 
@@ -343,25 +354,6 @@ def _rewrite_transitions(
     return f"{lhs} {plan.op} {plan.rhs}", set(), member_start
 
 
-def _machine_terms(row: Row) -> tuple[str, dict[str, float]] | None:
-    """``machine = Σ coef status(others)`` of an equality row of statuses.
-
-    The machine is the only term with its sign; with two terms, the
-    negative one (the PLEXOS form).
-    """
-    if not row.equality or any(row.rhs) or len(row.terms) < 2:
-        return None
-    if any((k, a) != ("commitment", "status") for k, _, a in row.terms):
-        return None
-    minus = {n: c for (_, n, _), c in row.terms.items() if c < 0.0}
-    plus = {n: c for (_, n, _), c in row.terms.items() if c > 0.0}
-    one, others = (minus, plus) if len(minus) == 1 else (plus, minus)
-    if len(one) != 1 or not others:
-        return None
-    ((machine, own),) = one.items()
-    return machine, {n: abs(c / own) for n, c in others.items()}
-
-
 def _machine_variants(
     ucs: Sequence[Mapping[str, Any]],
     candidates: Mapping[tuple[str, str], list[tuple[dict[str, Any], str, bool]]],
@@ -376,7 +368,7 @@ def _machine_variants(
     out: dict[str, str] = {}
     for uc in ucs:
         row = read_row(uc)
-        split = _machine_terms(row) if row is not None else None
+        split = machine_terms(row) if row is not None else None
         if split is None or split[0] not in group_of:
             continue
         machine, terms = split
@@ -470,6 +462,15 @@ def _merge_unit_fields(
         vals = [n for n in nums if n is not None]
         if vals:
             out[key] = max(vals)
+    typed = [c for c in variants if has_min_up_by_type(c)]
+    limits = {(c.get("hot_start_time"), c.get("cold_start_time")) for c in typed}
+    if len(limits) == 1:
+        out["hot_start_time"], out["cold_start_time"] = limits.pop()
+        by_type = [min_up_times(c) for c in variants]
+        for i, key in enumerate(MIN_UP_BY_TYPE):
+            out[key] = max(times[i] or 0.0 for times in by_type)
+    elif typed:
+        out["min_up_time"] = max(longest_min_up_time(c) for c in variants)
     for key in _LOOSE_FIELDS:
         nums = [_num(c.get(key)) for c in variants]
         if all(n is not None for n in nums):

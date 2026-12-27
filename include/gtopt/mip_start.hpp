@@ -108,30 +108,36 @@ struct RelaxationFailure
 struct ProvenStartCheck
 {
   bool proven {false};  ///< the MIP solve can be skipped
-  double gap_abs {0.0};  ///< start_obj − relax_obj (physical units)
+  double gap_abs {0.0};  ///< start_obj − lower_bound (physical units)
   double gap_rel {0.0};  ///< gap_abs / |start_obj| (0 when start_obj = 0)
   double tolerance {0.0};  ///< accepted gap_abs (after the safety factor)
+  double margin {0.0};  ///< error of the bound, added to gap_abs in the test
   std::string reason {};  ///< why not proven (empty when proven)
 };
 
 /// Whether the relaxation bound proves a verified start optimal within the
-/// MIP gap (`MipStartSkipProven`).  Minimisation, physical objective units
-/// (both values from `LinearInterface::get_obj_value`, so `scale_objective`
-/// and any constant cancel).  @p relax_obj must come from a relaxation
-/// solved to optimality WITHOUT the unserved-guard floors (Stage 0);
-/// @p start_obj from the start's fixed-integer LP.  Proven iff both are
-/// finite, `start_obj − relax_obj ≥ −1e-9 · max(1, |start_obj|)` (a
-/// relaxation above the start means inconsistent numbers: no skip) and
-/// `start_obj − relax_obj ≤ gap_factor · max(rel_tol · |start_obj|,
-/// abs_tol)` (@p rel_tol / @p abs_tol: the MIP's `mip_gap` /
+/// MIP gap (`MipStartSkipProven`).  Minimisation, physical objective units.
+/// @p lower_bound is the bound the SOLVER proved for the relaxation
+/// (`LinearInterface::best_bound`: its dual objective), solved WITHOUT the
+/// unserved-guard floors (Stage 0) — never the primal objective of the
+/// relaxation, which at a loose tolerance can lie above the bound.
+/// @p start_obj comes from the start's fixed-integer LP.  Proven iff both
+/// are finite, `start_obj − lower_bound ≥ −1e-9 · max(1, |start_obj|)` (a
+/// bound above the start means inconsistent numbers: no skip) and
+/// `start_obj − lower_bound + bound_error ≤ gap_factor · max(rel_tol ·
+/// |start_obj|, abs_tol)` (@p rel_tol / @p abs_tol: the MIP's `mip_gap` /
 /// `mip_gap_abs`, physical units), the unset gaps counting as 0.  Not
-/// proven when neither gap is set, or @p gap_factor is outside (0, 1].
+/// proven without a bound, when neither gap is set, or when @p gap_factor
+/// is outside (0, 1].  @p bound_error (>= 0) is the estimated error of an
+/// approximate bound (`SolverBound::error`): the gap must hold with the
+/// bound that much lower.
 [[nodiscard]] ProvenStartCheck check_start_proves_mip(
-    std::optional<double> relax_obj,
+    std::optional<double> lower_bound,
     std::optional<double> start_obj,
     std::optional<double> rel_tol,
     std::optional<double> abs_tol,
-    double gap_factor);
+    double gap_factor,
+    double bound_error = 0.0);
 
 /// Move every NONBASIC column status of @p basis to the bound its value
 /// @p x sits at under the bounds @p lb / @p ub (at_upper when `x` is within
@@ -223,7 +229,12 @@ struct MipStartReport
   /// The relaxation's optimal basis was handed to the MIP solve with the
   /// start (`inject.root_basis`): it gives the MIP its first dual bound.
   bool root_basis_set {false};
-  std::optional<double> relax_obj {};  ///< LP-relaxation objective (if solved)
+  /// PRIMAL objective of the LP relaxation (if solved), physical units: an
+  /// estimate, not a bound (see `relax_bound`).
+  std::optional<double> relax_obj {};
+  /// Lower bound of the MIP that the relaxation proved (its dual
+  /// objective), physical units; empty when the solver proved none.
+  std::optional<SolverBound> relax_bound {};
   std::string source {};  ///< generator name that produced the start
   /// The injected start was VERIFIED feasible (its fixed-integer LP solved to
   /// optimality) — only the `dive` generator verifies.
@@ -276,6 +287,9 @@ struct MipStartReport
   bool solution_reused {false};
   /// Relative gap start vs relaxation (unset = not computed).
   std::optional<double> proven_gap_rel {};
+  /// Error of the relaxation bound added to that gap in the test, relative
+  /// to the start's objective; 0 for a bound that is not approximate.
+  double proven_margin_rel {0.0};
   /// The verified start, dense raw (the primal of its fixed-integer LP),
   /// kept for the final fixed-integer LP (`skip_proven` /
   /// `reuse_verify_basis`); empty when the start is not verified or both

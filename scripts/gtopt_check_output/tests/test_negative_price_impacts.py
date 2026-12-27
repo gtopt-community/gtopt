@@ -54,7 +54,7 @@ _PLANNING: dict = {
                 "resistance": 0.01,
                 "voltage": 1.0,
                 "line_losses_mode": "piecewise",
-                "loss_segments": 2,
+                "loss_segments": 4,
                 "tmax_ab": 100.0,
             },
             {"uid": 2, "name": "l23", "bus_a": "b2", "bus_b": "b3"},
@@ -182,13 +182,14 @@ def test_negative_lmp_impacts(tmp_path: Path) -> None:
     assert forced["gh1"]["mwh"] == pytest.approx(40.0)
     assert stats["worst_pockets"][0]["driver"] == "forced injection"
     assert stats["worst_pockets"][0]["buses"] == ["b1", "b2"]
-    # l12 has a negative end in block 1 only: loss 10, physical 0.01*400.
+    # l12 has a negative end in block 1 only: loss 10; the 25 MW chords of
+    # the model book up to 0.01*(400 + 25^2/4) for 20 MW.
     assert stats["loss_mwh"] == pytest.approx(10.0)
-    assert stats["physical_loss_mwh"] == pytest.approx(4.0)
-    assert stats["excess_loss_mwh"] == pytest.approx(6.0)
+    assert stats["physical_loss_mwh"] == pytest.approx(5.5625)
+    assert stats["excess_loss_mwh"] == pytest.approx(4.4375)
     text = "\n".join(format_impact_lines(stats))
     assert "worst pockets" in text and "forced injections" in text
-    assert "excess 6.000" in text
+    assert "excess 4.438" in text
 
 
 def test_impacts_without_losses(tmp_path: Path) -> None:
@@ -239,3 +240,58 @@ def test_check_wrappers_and_run_all(tmp_path: Path) -> None:
     assert summary["negative_lmp_impacts"]["pockets"] == 2
     off = run_all_checks(results, _PLANNING, hydro_negative_lmp=False)
     assert "hydro_negative_lmp" not in off.indicators
+
+
+def test_spill_of_a_shared_junction_counts_once(tmp_path: Path) -> None:
+    """Three units of one plant share the spill of their junction."""
+    system = {
+        **_PLANNING["system"],
+        "turbine_array": [
+            {"uid": i, "name": f"t{i}", "junction_a": "j2", "generator": g}
+            for i, g in enumerate(("gh2", "gh1", "gt"), 1)
+        ],
+    }
+    results = tmp_path / "out"
+    _write(results, "Bus/balance_dual", ((1, 1, 1, 2, -5.0), (1, 1, 1, 4, -5.0)))
+    _write(results, "Junction/drain_sol", ((1, 1, 1, 2, 100.0),))
+    stats = compute_hydro_negative_lmp(results, {**_PLANNING, "system": system})
+    assert stats["spill_hm3"] == pytest.approx(0.36)
+    assert stats["spill_cells"] == 1
+
+
+def _coal(gcost, **options) -> dict:
+    return {
+        "options": {"model_options": options},
+        "simulation": _PLANNING["simulation"],
+        "system": {
+            "bus_array": [{"uid": 1, "name": "b1"}],
+            "generator_array": [
+                {"uid": 1, "name": "coal", "bus": "b1", "gcost": gcost, "pmin": 10}
+            ],
+        },
+    }
+
+
+def test_cost_of_a_forced_unit(tmp_path: Path) -> None:
+    """The cost comes from srmc_sol, else from gcost in any of its forms;
+    small margins count too, and without a network it is no network price."""
+    results = tmp_path / "out"
+    _write(results, "Bus/balance_dual", ((1, 1, 1, 1, -0.4),))
+    _write(results, "Generator/generation_sol", ((1, 1, 1, 1, 10.0),))
+    for gcost in (0.0, None, [[0.0, 0.0]]):
+        stats = compute_negative_lmp_impacts(results, _coal(gcost))
+        assert stats["forced_cells"] == 1
+        assert stats["forced_lost_usd"] == pytest.approx(4.0)
+    stats = compute_negative_lmp_impacts(results, _coal("gcost", use_single_bus=True))
+    assert stats["forced_cells"] == 0
+    assert stats["worst_pockets"][0]["driver"] == "other element"
+    assert "set by another element" in stats["message"]
+    pd.DataFrame({"block": [1], "uid:1": [30.0]}).to_parquet(
+        results / "Generator" / "gcost.parquet", index=False
+    )
+    stats = compute_negative_lmp_impacts(results, _coal("gcost"))
+    assert stats["forced_generators"][0]["gcost"] == pytest.approx(30.0)
+    _write(results, "Generator/srmc_sol", ((1, 1, 1, 1, 45.0),))
+    stats = compute_negative_lmp_impacts(results, _coal("gcost"))
+    assert stats["forced_generators"][0]["gcost"] == pytest.approx(45.0)
+    assert stats["forced_lost_usd"] == pytest.approx(454.0)

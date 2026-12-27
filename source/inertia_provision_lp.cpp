@@ -129,12 +129,17 @@ bool InertiaProvisionLP::add_to_lp(const SystemContext& sc,
     BIndexHolder<RowIndex> crows;
     map_reserve(pcols, blocks.size());
     map_reserve(crows, blocks.size());
+    bool lacks_consumer = false;
 
     for (const auto& block : blocks) {
       const auto buid = block.uid();
 
       const auto gcol_it = generation_cols.find(buid);
       if (gcol_it == generation_cols.end()) {
+        // The unit is active at 0 MW (`lp_reduction`): no inertia.
+        if (sc.options().lp_reduction()) {
+          add_zero_cell(zero_cells_, scenario, stage, buid);
+        }
         continue;
       }
       const auto gcol = gcol_it->second;
@@ -202,9 +207,10 @@ bool InertiaProvisionLP::add_to_lp(const SystemContext& sc,
       // implied by the generation column's lower bound) and the
       // ``pf · r_inertia`` term injected into every zone requirement row
       // is identically 0.  Skip the fixed-zero column, the coupling row,
-      // and the zone-coefficient stamps.  Write-out rule: an absent
-      // provision column reads 0 (no inertia provided this block).
+      // and the zone-coefficient stamps.  Write-out rule: the
+      // provision is written as 0.
       if (sc.options().lp_reduction() && block_pmax <= 0.0) {
+        add_zero_cell(zero_cells_, scenario, stage, buid);
         continue;
       }
 
@@ -283,6 +289,16 @@ bool InertiaProvisionLP::add_to_lp(const SystemContext& sc,
           }
         }
         pcol_opt = pcol;
+      } else {
+        if (std::ranges::any_of(
+                inertia_zone_indexes_,
+                [&](const auto& iz)
+                { return sc.element(iz).has_zero_row(scenario, stage, buid); }))
+        {
+          // Zones with a requirement of 0 and no row (`lp_reduction`).
+          add_zero_cell(zero_cells_, scenario, stage, buid);
+        }
+        lacks_consumer = true;
       }
 
       // CPF plane inertia term (ReserveZoneLP::inertia_term):
@@ -367,7 +383,7 @@ bool InertiaProvisionLP::add_to_lp(const SystemContext& sc,
     }
 
     // Store index holders
-    if (!pcols.empty()) {
+    if (!pcols.empty() || !lacks_consumer) {
       provision_cols_[st_key] = std::move(pcols);
     }
     if (!crows.empty()) {
@@ -392,6 +408,7 @@ bool InertiaProvisionLP::add_to_output(OutputContext& out) const
   const auto pid = id();
 
   out.add_col_sol(cname, ProvisionName, pid, provision_cols_);
+  out.add_col_sol_zeros(cname, ProvisionName, pid, zero_cells_);
   out.add_col_cost(cname, ProvisionName, pid, provision_cols_);
   out.add_row_dual(cname, CouplingName, pid, coupling_rows_);
 

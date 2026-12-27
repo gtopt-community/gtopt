@@ -1,0 +1,133 @@
+# instrucciones_amm.tampl -- operating orders of the AMM (Guatemala)
+#
+# Source: daily and weekly dispatch programmes of the AMM, https://www.amm.org.gt
+# (pd.php and pds.php); the AMM number of the maintenance order is in `fuente`.
+# A plant is named by its AMM code (CHX, JUR, XAC, SJO): the units are then the
+# generators CHX-H1, CHX-H2...  AMATITLAN is the lake, with a waterway for its
+# gates.  The names AMATITLAN and SANTA_LUCIA are not AMM
+# codes; write there the ones of the case.
+# RRR = regulating reserve, RRO = operating reserve, RRa = rapid reserve.
+#
+# Input of `gtopt-daily build --instructions amm`.  The functions,
+# the kinds of stage and the fields of an instruction are described in
+# `instrucciones_cen.tampl`.  `desde` and `hasta` are the first and the last
+# document of the sample that shows the order; it can be older or end later.
+module instrucciones_amm;
+
+{% call instruccion(
+     id='rrr_3_por_ciento',
+     descripcion='Cada generador mantiene como reserva rodante regulante (RRR) el 3 % de la potencia que genera. Está escrito para Chixoy, Aguacapa y Jurún Marinalá; agregue a la lista las demás centrales del caso que dan RRR.',
+     fuente='Programa de despacho diario del AMM',
+     fecha='2026-12-14',
+     desde='2022-01-03',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param rrr_porcentaje >= 0, default 0.03;
+
+{% for planta in ['CHX', 'AGU', 'JUR'] %}
+constraint amm_rrr_3_por_ciento_{{ planta }} "{{ planta }}: up reserve RRR of a share of its power [MW]":
+  {{ reserva(planta, 'RRR', sentido='subida') }} - rrr_porcentaje * ({{ generacion(planta) }}) >= 0, {{ horas() }};
+{% endfor %}
+{% endcall %}
+
+{% call instruccion(
+     id='chixoy_paquete_semanal',
+     descripcion='Chixoy se despacha dentro del paquete de energía que fija la programación semanal (domingo a sábado). El valor cambia cada semana: escriba en el parámetro la energía de la semana dividida por 168 h [MW medios] y active la instrucción.',
+     fuente='Programa de despacho diario del AMM',
+     fecha='2026-12-14',
+     desde='2022-01-03',
+     activa=False,
+     bloques='aproximada: la cuenta es la de la etapa completa, en proporción a sus horas.') %}
+param chixoy_paquete_semanal >= 0, default 0;
+
+constraint amm_chixoy_paquete_semanal "Chixoy: energy of the week, as mean power [MWh]":
+  sum{b in stage} dur[b] * ({{ generacion('CHX') }}) - {{ duracion_etapa() }} * chixoy_paquete_semanal <= 0, {{ dias('domingo', etapas='cronologica') }};
+
+constraint amm_chixoy_paquete_semanal_bloques "Chixoy: energy of the week, as mean power [MWh]":
+  sum{b in stage} dur[b] * ({{ generacion('CHX') }}) - {{ duracion_etapa() }} * chixoy_paquete_semanal <= 0, {{ dias(etapas=('tipica', 'bloques')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='jurun_paquete_semanal',
+     descripcion='Jurún Marinalá se despacha dentro del paquete de energía que fija la programación semanal (domingo a sábado). El valor cambia cada semana: escriba en el parámetro la energía de la semana dividida por 168 h [MW medios] y active la instrucción. Jurún Marinalá sigue esta regla desde el cambio de la norma NCC-1 del 9 de octubre de 2020.',
+     fuente='Programa de despacho diario del AMM',
+     fecha='2026-12-14',
+     desde='2022-01-03',
+     activa=False,
+     bloques='aproximada: la cuenta es la de la etapa completa, en proporción a sus horas.') %}
+param jurun_paquete_semanal >= 0, default 0;
+
+constraint amm_jurun_paquete_semanal "Jurún Marinalá: energy of the week, as mean power [MWh]":
+  sum{b in stage} dur[b] * ({{ generacion('JUR') }}) - {{ duracion_etapa() }} * jurun_paquete_semanal <= 0, {{ dias('domingo', etapas='cronologica') }};
+
+constraint amm_jurun_paquete_semanal_bloques "Jurún Marinalá: energy of the week, as mean power [MWh]":
+  sum{b in stage} dur[b] * ({{ generacion('JUR') }}) - {{ duracion_etapa() }} * jurun_paquete_semanal <= 0, {{ dias(etapas=('tipica', 'bloques')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='amatitlan_compuertas',
+     descripcion='Las compuertas del lago de Amatitlán entregan como máximo 1 m3/s entre las 06:00 y las 12:00, por el dragado del río Michatoya aguas arriba de Jurún Marinalá.',
+     fuente='Programa de despacho semanal del AMM, AMM-NOV22-GEN80; se repite cada noviembre y diciembre hasta 2026',
+     fecha='2022-11-06',
+     desde='2022-11-07',
+     temporada='11-01..12-31',
+     bloques='aproximada: el límite se aplica al promedio de los bloques completos dentro del horario; si no cabe ninguno, no se aplica.') %}
+param amatitlan_compuertas >= 0, default 1;
+
+constraint amm_amatitlan_compuertas "Amatitlan: largest release of the gates, 06:00 to 12:00 [m3/s]":
+  {{ caudal('AMATITLAN') }} <= amatitlan_compuertas, {{ horas(6, 12) }};
+{% endcall %}
+
+{% call instruccion(
+     id='santa_lucia_18_mw',
+     descripcion='La central Santa Lucía debe estar en línea generando 18 MW durante los trabajos.',
+     fuente='Programa de despacho diario del AMM, AMM-NOV26-GEN53',
+     fecha='2026-11-02',
+     desde='2026-11-02',
+     hasta='2026-11-02',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param santa_lucia_18_mw >= 0, default 18;
+
+constraint amm_santa_lucia_18_mw "Santa Lucia: smallest power [MW]":
+  {{ generacion('SANTA_LUCIA') }} >= santa_lucia_18_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='sjo_110_mw',
+     descripcion='La central San José se mantiene con una generación neta de 110 MW.',
+     fuente='Programa de despacho diario del AMM, AMM-JUL26-GEN323',
+     fecha='2026-07-27',
+     desde='2026-07-27',
+     hasta='2026-07-27',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param sjo_110_mw >= 0, default 110;
+
+constraint amm_sjo_110_mw "San Jose: constant power [MW]":
+  {{ generacion('SJO') }} = sjo_110_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='sjo_78_mw',
+     descripcion='La central San José baja su carga a 78 MW netos para probar las válvulas de la turbina.',
+     fuente='Programa de despacho diario del AMM, AMM-ABR26-GEN198',
+     fecha='2026-04-20',
+     desde='2026-04-20',
+     hasta='2026-05-04',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param sjo_78_mw >= 0, default 78;
+
+constraint amm_sjo_78_mw "San Jose: largest power during the valve audit [MW]":
+  {{ generacion('SJO') }} <= sjo_78_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='rra_2026_2027',
+     descripcion='La reserva rápida (RRa) del sistema es al menos 195,50 MW en el año estacional 2026-2027. La dan unidades en espera: el caso define cuáles, con su zona de reserva RRa.',
+     fuente='Programa de despacho semanal del AMM, cuadro de reserva rápida',
+     fecha='2026-12-13',
+     desde='2026-05-01',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param rra_2026_2027 >= 0, default 195.50;
+
+constraint amm_rra_2026_2027 "Fast reserve RRa of the system [MW]":
+  {{ reserva_sistema('RRa', sentido='subida') }} >= rra_2026_2027, {{ horas() }};
+{% endcall %}

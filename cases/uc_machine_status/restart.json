@@ -1,0 +1,126 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": true,
+      "demand_fail_cost": 100000,
+      "scale_objective": 1
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 1
+      },
+      {
+        "uid": 2,
+        "duration": 1
+      },
+      {
+        "uid": 3,
+        "duration": 1
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 3,
+        "chronological": true
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1
+      }
+    ]
+  },
+  "system": {
+    "name": "restart",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "b1"
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "d1",
+        "bus": "b1",
+        "lmax": [
+          [
+            30,
+            0,
+            30
+          ]
+        ]
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "TG_open",
+        "bus": "b1",
+        "gcost": 60,
+        "capacity": 50
+      },
+      {
+        "uid": 2,
+        "name": "TG_TV_closed",
+        "bus": "b1",
+        "gcost": 40,
+        "capacity": 100
+      },
+      {
+        "uid": 3,
+        "name": "peaker",
+        "bus": "b1",
+        "gcost": 300,
+        "capacity": 500
+      }
+    ],
+    "commitment_array": [
+      {
+        "uid": 1,
+        "name": "OC",
+        "generator": "TG_open",
+        "pmin": 10
+      },
+      {
+        "uid": 2,
+        "name": "CC",
+        "generator": "TG_TV_closed",
+        "pmin": 40
+      },
+      {
+        "uid": 3,
+        "name": "TG",
+        "status_sum": [
+          {
+            "commitment": "OC"
+          },
+          {
+            "commitment": "CC"
+          }
+        ],
+        "startup_cost": 1000,
+        "shutdown_cost": 200
+      },
+      {
+        "uid": 4,
+        "name": "TV",
+        "status_sum": [
+          {
+            "commitment": "CC"
+          }
+        ],
+        "startup_cost": 500
+      }
+    ]
+  }
+}

@@ -392,7 +392,7 @@ def check_json_tool(json_path: Path, **_kwargs) -> CheckResult:
 CHECK_OUTPUT_SUMMARY = "check_output_summary.json"
 
 #: Status-line prefixes shown by ``check_output`` even when INFO.
-_STATUS_PREFIXES = ("negative duals", "loss thermal cost exposure: ")
+_STATUS_PREFIXES = ("negative duals: ", "negative price cause", "fictitious losses: ")
 
 
 @register_post_check("check_output")
@@ -423,7 +423,7 @@ def post_check_output(  # pylint: disable=too-many-arguments,too-many-locals
     ``<results>/checks/summary.json`` and ``summary["levels"]``.
     ``output_checks`` is the tier: ``cheap`` (default), ``full`` (adds
     the negative-price pockets / impacts) or ``off`` (nothing runs).
-    The negative-dual status (with its A/B attribution) lands in
+    The negative-dual status (with its causes) lands in
     ``summary["negative_duals"]`` and in ``<results>/check_output_summary.json``;
     a failure of the analysis itself is logged at WARNING with the
     exception text and recorded in ``warnings`` -- never swallowed.
@@ -522,8 +522,11 @@ def post_check_output(  # pylint: disable=too-many-arguments,too-many-locals
         exposure = report.indicators.get("loss_thermal_cost_exposure")
         if exposure is not None:
             result.summary["loss_thermal_cost_exposure"] = exposure
-            if exposure.get("status") == "WARN":
-                result.warnings.append(exposure["message"])
+        losses = report.indicators.get("fictitious_losses")
+        if losses is not None:
+            result.summary["fictitious_losses"] = losses
+            if losses["status"] == "WARN":
+                result.warnings.append(losses["message"])
         if not report.ok:
             result.warnings.append("output analysis found issues")
         summary_path = write_summary(results_dir / CHECK_OUTPUT_SUMMARY, analysis)
@@ -545,11 +548,14 @@ def post_check_output(  # pylint: disable=too-many-arguments,too-many-locals
 
 
 def final_summary_lines(results: list[CheckResult]) -> list[str]:
-    """The run's final-validation block: the negative-dual status, its
-    A / B / unattributed split and the JSON summary path (empty when
+    """The run's final-validation block: the negative-dual status with its
+    causes, the fictitious losses and the JSON summary path (empty when
     check_output did not run)."""
     from gtopt_check_output._negative_dual_attribution import (  # noqa: PLC0415
         format_attribution_lines,
+    )
+    from gtopt_check_output._price_split import (  # noqa: PLC0415
+        format_split_lines,
     )
 
     lines: list[str] = []
@@ -561,8 +567,12 @@ def final_summary_lines(results: list[CheckResult]) -> list[str]:
             lines.append(neg.get("message", "negative duals: n/a"))
             lines.extend(
                 f"  {line}"
-                for line in format_attribution_lines(neg.get("attribution") or {})
+                for line in format_split_lines(neg.get("price_split") or {})
+                or format_attribution_lines(neg.get("attribution") or {})
             )
+        losses = res.summary.get("fictitious_losses") or {}
+        if losses.get("status") == "WARN":
+            lines.append(losses["message"])
         lines.extend(w for w in res.warnings if w.startswith("check_output failed"))
         if "summary_json" in res.summary:
             lines.append(f"summary: {res.summary['summary_json']}")

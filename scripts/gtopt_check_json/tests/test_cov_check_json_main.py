@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -318,12 +317,34 @@ def test_engine_validate_invocation_failure(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(ev, "_find_gtopt_binary", lambda: "/opt/bin/gtopt")
 
     def _fail(*_a: Any, **_k: Any) -> Any:
-        raise subprocess.TimeoutExpired(cmd="gtopt", timeout=120)
+        raise OSError("Exec format error")
 
     monkeypatch.setattr(ev.subprocess, "run", _fail)
     findings = ev.check_engine_validate({}, json_paths=["c.json"])
-    assert len(findings) == 1
+    # The case was not checked: never a note that looks like a clean case.
+    assert [f.severity for f in findings] == [Severity.CRITICAL]
     assert "invocation failed" in findings[0].message
+
+
+def test_engine_validate_runs_the_input_checks_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--check-options: no LP is built, so there is no time limit."""
+    seen: dict[str, Any] = {}
+
+    def _fake_run(cmd: list[str], **kwargs: Any) -> SimpleNamespace:
+        seen.update(cmd=cmd, kwargs=kwargs)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(ev, "_find_gtopt_binary", lambda: "/opt/bin/gtopt")
+    monkeypatch.setattr(ev.subprocess, "run", _fake_run)
+    findings = ev.check_engine_validate({}, json_paths=["c.json"])
+    assert "--check-options" in seen["cmd"]
+    assert "--lp-only" not in seen["cmd"]
+    assert "timeout" not in seen["kwargs"]
+    # exit 0 without a log: said as a warning, not as a clean case
+    assert [f.severity for f in findings] == [Severity.WARNING]
+    assert "no log file" in findings[0].message
 
 
 def test_engine_validate_parses_latest_log(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -340,7 +361,7 @@ def test_engine_validate_parses_latest_log(monkeypatch: pytest.MonkeyPatch) -> N
             "plain line\n",
             "utf-8",
         )
-        return SimpleNamespace(returncode=1)
+        return SimpleNamespace(returncode=2)
 
     monkeypatch.setattr(ev.subprocess, "run", _fake_run)
     findings = ev.check_engine_validate({}, json_paths=["c.json"])
@@ -566,20 +587,31 @@ def test_engine_validate_bad_exit_without_log_is_critical(
     assert "exited with code 2" in findings[0].message
 
 
+@pytest.mark.parametrize("returncode", [1, 2, 3, 134])
 def test_engine_validate_bad_exit_with_silent_log_is_critical(
     monkeypatch: pytest.MonkeyPatch,
+    returncode: int,
 ) -> None:
-    """Exit != 0/1 and no recognised message: one CRITICAL is appended."""
-    _fake_engine(monkeypatch, 134, "[2026] [warning] Validation: low pmax\n")
-    findings = ev.check_engine_validate({}, json_paths=["c.json"])
-    assert [f.severity for f in findings] == [Severity.WARNING, Severity.CRITICAL]
-    assert "exited with code 134" in findings[1].message
-
-
-@pytest.mark.parametrize("returncode", [0, 1])
-def test_engine_validate_validation_exit_codes_add_nothing(
-    monkeypatch: pytest.MonkeyPatch, returncode: int
-) -> None:
+    """Exit != 0 and no recognised message: one CRITICAL is appended."""
     _fake_engine(monkeypatch, returncode, "[2026] [warning] Validation: low pmax\n")
     findings = ev.check_engine_validate({}, json_paths=["c.json"])
+    assert [f.severity for f in findings] == [Severity.WARNING, Severity.CRITICAL]
+    assert f"exited with code {returncode}" in findings[1].message
+
+
+def test_engine_validate_clean_exit_adds_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_engine(monkeypatch, 0, "[2026] [warning] Validation: low pmax\n")
+    findings = ev.check_engine_validate({}, json_paths=["c.json"])
     assert [f.severity for f in findings] == [Severity.WARNING]
+
+
+def test_engine_validate_notes_unchecked_user_constraints(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_engine(monkeypatch, 0, "[2026] [info] ok\n")
+    planning = {"system": {"user_constraint_file": "uc.pampl"}}
+    findings = ev.check_engine_validate(planning, json_paths=["c.json"])
+    assert [f.severity for f in findings] == [Severity.NOTE]
+    assert "user constraints" in findings[0].message

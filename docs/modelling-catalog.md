@@ -280,6 +280,7 @@ investment-cost fields is expandable
 | `line_commitment_array` | [Line commitment](elements/network.md#line-commitment-line_commitment_array) | Binary in-service status of a line (optimal transmission switching) | [§3.31](input-data.md#331-line-commitment) |
 | `capacitor_array` | [Capacitor bank](elements/network.md#capacitor-bank-capacitor_array) | Shunt capacitor or reactor bank (LinDistFlow) | [§3.1](input-data.md#capacitor-banks-capacitor_array-lindistflow) |
 | `contingency_array` | [Contingency](elements/network.md#contingency-contingency_array) | Branches tripped together for N-1 / N-k security screening | [§3.37](input-data.md#337-contingency) |
+| `flowgate_array` | [Flowgate](elements/network.md#flowgate-flowgate_array) | Joint limits on the signed sum of several line flows (corridor or area transfer limit, "interface") | [§3.47](input-data.md#347-flowgate) |
 | `reliability_zone_array` | [Reliability zone](elements/network.md#reliability-zone-reliability_zone_array) | EENS / SAIDI / SAIFI of a radial distribution network, their value and incentive schemes | [§3.43](input-data.md#343-reliability-zone) |
 
 ### Generation
@@ -293,6 +294,7 @@ investment-cost fields is expandable
 | `simple_commitment_array` | [Simple commitment](elements/generation.md#simple-commitment-simple_commitment_array) | Deprecated alias of `commitment_array` | [§3.23](input-data.md#323-commitment) |
 | `plant_array` | [Plant](elements/generation.md#plant-plant_array) | Group of generator configurations of one plant (combined cycles) | [§3.30](input-data.md#330-plant) |
 | `fuel_array` | [Fuel](elements/generation.md#fuel-fuel_array) | Fuel with a price, emission factors and offtake limits | [§3.29](input-data.md#329-fuel) |
+| `fuel_group_array` | [Fuel group](elements/generation.md#fuel-group-fuel_group_array) | One daily cap on the burn of several fuels that share a supply | [§3.48](input-data.md#348-fuel-group) |
 
 ### Demand
 

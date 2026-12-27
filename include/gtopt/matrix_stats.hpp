@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <gtopt/linear_problem.hpp>  // FlatLinearProblem::RowTypeStatsEntry
+#include <gtopt/lp_ranges.hpp>
 #include <gtopt/sparse_col.hpp>  // ColIndex
 
 namespace gtopt
@@ -41,6 +42,7 @@ struct MatrixStats
   std::optional<ColIndex> min_col {};  ///< column owning min_abs
   std::string max_col_name {};  ///< name of max_col (if known)
   std::string min_col_name {};  ///< name of min_col (if known)
+  LpRanges ranges {};  ///< matrix, cost, rhs and bound ranges, with names
   std::vector<FlatLinearProblem::RowTypeStatsEntry> row_type_stats {};
 };
 

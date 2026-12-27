@@ -77,6 +77,9 @@ bool GasDemandLP::add_to_lp(SystemContext& sc,
     // ``lp_reduction``: with a zero load the fail column is [0, 0] — not
     // built (optimum-neutral; `served` = load = 0 reads the offset).
     const bool zero_load = load == 0.0 && sc.options().lp_reduction();
+    if (fail_cost && zero_load) {
+      add_zero_cell(zero_cells_, scenario, stage, buid);
+    }
     if (fail_cost && !zero_load) {
       const auto col = lp.add_col(SparseCol {
           .lowb = 0.0,
@@ -122,6 +125,7 @@ bool GasDemandLP::add_to_output(OutputContext& out) const
     out.add_col_sol(cname, FailName, id(), fail_cols_);
     out.add_col_cost(cname, FailName, id(), fail_cols_);
   }
+  out.add_col_sol_zeros(cname, FailName, id(), zero_cells_);
   return true;
 }
 

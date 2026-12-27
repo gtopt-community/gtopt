@@ -224,6 +224,8 @@ input reference: [input data §3.18](../input-data.md#318-reserve-provision).
 | `drmax` | number \| array \| filename | MW | — | Maximum down-reserve contribution [MW] |
 | `urmin` | number \| array \| filename | MW | — | Minimum up-reserve contribution [MW] (hard floor). |
 | `drmin` | number \| array \| filename | MW | — | Minimum down-reserve contribution [MW] (hard floor). |
+| `output_min` | number \| array \| filename | MW | — | Lowest output of the generator at which it gives this reserve [MW] (unset = no limit) |
+| `output_max` | number \| array \| filename | MW | — | Highest output of the generator, with its up reserve, at which it gives this reserve [MW] (unset = no limit) |
 | `ur_capacity_factor` | number \| array \| filename | p.u. | — | Fraction of installed capacity available for up-reserve [p.u.] |
 | `dr_capacity_factor` | number \| array \| filename | p.u. | — | Fraction of installed capacity available for down-reserve [p.u.] |
 | `ur_provision_factor` | number \| array \| filename | p.u. | 1 when urmax is set | Fraction of urmax actually provided as reserve [p.u.]; default 1 when urmax is set, else the up direction is unwired |
@@ -301,6 +303,10 @@ An `LngTerminal` with `reserve_gas_usage` set burns that amount instead,
 and an explicit `ur_activation_cost` draws no fuel.  Coal blends
 (`CoalGeneratorLink`) are not covered yet: set `ur_activation_cost`.
 
+With `output_min` / `output_max` the unit gives the reserve only while its
+output is in that range
+([unit commitment](../unit-commitment.md#output-range-of-a-reserve-output_min-output_max)).
+
 See also:
 [formulation §5.9](../formulation/mathematical-formulation.md#59-reserve-constraints),
 [native BESS deliverability](../formulation/mathematical-formulation.md#native-bess-reserve-deliverability-opt-in)
@@ -316,6 +322,8 @@ Files under `<output_directory>/ReserveProvision/`:
 | `uprovision_dual`, `dprovision_dual` | \$/MWh | Dual of the headroom row with the generator output | default |
 | `ucapacity_dual`, `dcapacity_dual` | \$/MWh | Dual of the capacity-factor row on an expandable unit | default, with `ur_capacity_factor` / `dr_capacity_factor` |
 | `symmetry_dual` | \$/MWh | Dual of the symmetric-provision row $`r^{\text{up}} = r^{\text{dn}}`$ | default, with `symmetric` |
+| `in_range_sol` | 0 to 1 | 1 = the unit is in the output range of this reserve; a share of the block where it is not a binary | default, where `output_min` / `output_max` limits the unit |
+| `range_upper_dual`, `range_lower_dual` | \$/MWh | Dual of the `output_max` / `output_min` row | default, where that side limits the unit |
 | `up_partload_cost_sol`, `up_activation_cost_sol`, `up_degradation_cost_sol` (and `dn_…`) | \$/h | Applied cost adder × provision | default, when the adder is set |
 | `qprovision_*`, `qaprovision_*`, `flprovision_*` | Mvar, MVA | Reactive and fault-level provision (`_sol`, `_cost`) | opt-in reactive reserve |
 | `uprovision_cost`, `dprovision_cost` | \$/MWh | Reduced cost of the provision column | `rc`; never in confidential market mode |

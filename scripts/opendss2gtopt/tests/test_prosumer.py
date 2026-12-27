@@ -121,7 +121,9 @@ def test_attach_residential(mode: str) -> None:
     elif mode == "managed":
         assert dems["ev_b0"]["emin_period"] == "day"
         assert dems["ev_b0"]["emin"] == pytest.approx(15 * 8 / 1000)
-        assert dems["ev_b0"]["fcost"] == 0.0
+        # idle chargers are not unserved load: a sink, not ``fcost: 0``
+        assert dems["ev_b0"]["sink_price"] == 0.0
+        assert "fcost" not in dems["ev_b0"]
     else:
         bat = case["system"]["battery_array"][0]
         assert sum(bat["offtake"][0]) == pytest.approx(15 * 8 / 1000)

@@ -4,12 +4,22 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
 
 from gtopt_shared import output_reader
 from gtopt_shared.checks import severity_rank
 from gtopt_shared.parallel import Task, run_ordered
+from gtopt_shared.solution_csv import (
+    parse_solution_csv,
+    planning_method,
+    resolve_objective,
+)
 
 from ._loss_arbitrage import (
     THERMAL_COST_INVALIDATED,
@@ -35,7 +45,6 @@ from ._negative_dual_attribution import (
 )
 from ._negative_duals import (
     CHECK_ID as NEG_DUAL_CHECK_ID,
-    DEFAULT_NEG_DUAL_TOL,
     DEFAULT_NEG_DUAL_TOP_N,
     DEFAULT_NEG_DUAL_WARN_SHARE,
     LOSS_ARBITRAGE_HINT,
@@ -55,10 +64,14 @@ from ._spill_below_vmax import (
     CHECK_ID as SPILL_BELOW_VMAX_CHECK_ID,
     KIND_FICTITIOUS as SPILL_KIND_FICTITIOUS,
     KIND_PULSE as SPILL_KIND_PULSE,
+    KIND_RISE as SPILL_KIND_RISE,
     detect_spill_below_vmax,
     format_hits as format_spill_below_vmax_hits,
     summarize as summarize_spill_below_vmax,
 )
+from ._finding import Finding
+from ._fictitious_losses import join_loss_findings
+from ._price_split import compute_price_split, format_split_lines
 from ._hydro_negative_lmp import (
     CHECK_ID as HYDRO_NEG_LMP_CHECK_ID,
     compute_hydro_negative_lmp,
@@ -70,35 +83,29 @@ from ._neg_lmp_impacts import (
     format_impact_lines,
 )
 from . import _sealed
+from ._loss_model import resolve_line_specs
+from ._partitions import StreamSpec, iter_partitions, open_streams
 from ._reader import (
-    dataset_layout,
-    dataset_uid_cols,
-    get_block_durations,
+    BlockWeights,
     get_generator_info,
     get_generator_profile_info,
-    get_line_info,
     get_stage_durations,
     open_dataset,
-    streaming_abs_weighted_sum_per_uid,
+    open_dataset_direct,
     streaming_pairwise_weighted_sum,
     streaming_sol_weighted_sum,
     streaming_sol_weighted_sum_per_uid,
     streaming_sqr_weighted_sum_per_uid,
     streaming_stage_weighted_sum,
     streaming_uid_stats,
-    streaming_uid_sum,
 )
+from ._resolve import CaseFields, fields_of
+from ._store import StreamStore
 
 log = logging.getLogger(__name__)
 
-
-@dataclass
-class Finding:
-    """A single check result."""
-
-    check: str
-    severity: str  # "CRITICAL", "WARNING", "INFO"
-    message: str
+#: A reservoir volume above ``-LEVEL_TOL`` [hm3] is not negative.
+LEVEL_TOL = 1e-3
 
 
 @dataclass
@@ -173,6 +180,22 @@ def check_expected_files(results_dir: Path) -> list[Finding]:
     return findings
 
 
+def check_inputs(planning: dict, results_dir: Path) -> list[Finding]:
+    """Input tables of the planning that a check needed and did not find:
+    the values they hold are unknown to the checks."""
+    missing = sorted(fields_of(planning, results_dir).missing)
+    if not missing:
+        return []
+    return [
+        Finding(
+            "inputs",
+            "INFO",
+            f"input table(s) not found, their values are unknown to the checks: "
+            f"{', '.join(missing)}",
+        )
+    ]
+
+
 def check_load_shedding(results_dir: Path, planning: dict) -> list[Finding]:
     """Check for unserved demand (load shedding).  Streaming aggregation —
     never materialises the full Demand/fail_sol dataset in memory."""
@@ -181,14 +204,13 @@ def check_load_shedding(results_dir: Path, planning: dict) -> list[Finding]:
     if fail_ds is None:
         # No stream: no non-zero unserved load was written (gtopt writes
         # no file for a stream without rows), or demand has no fail column.
-        if not _sealed.stream_present(results_dir, "Demand/fail_sol"):
-            findings.append(
-                Finding(
-                    "load_shedding",
-                    "INFO",
-                    "no load shedding (no Demand/fail_sol rows written)",
-                )
-            )
+        if _sealed.stream_present(results_dir, "Demand/fail_sol"):
+            return findings
+        if output_reader.find_stream(results_dir, "Demand/load_sol") is None:
+            text = "load shedding: not available (no Demand output written)"
+        else:
+            text = "no load shedding (no Demand/fail_sol rows written)"
+        findings.append(Finding("load_shedding", "INFO", text))
         return findings
 
     stats = streaming_uid_stats(fail_ds)
@@ -201,14 +223,15 @@ def check_load_shedding(results_dir: Path, planning: dict) -> list[Finding]:
         # Energy = Σ fail × duration(block).  Stream over partition batches
         # so even a 70 GB pandas equivalent stays at one batch (~80 MB)
         # in memory at a time.
-        durations = get_block_durations(planning)
+        durations = BlockWeights(planning)
         energy_shed = streaming_sol_weighted_sum(fail_ds, durations)
         findings.append(
             Finding(
                 "load_shedding",
                 "WARNING",
                 f"load shedding detected: total={total_shed:.2f} MW, "
-                f"max={max_shed:.2f} MW, energy={energy_shed:.1f} MWh",
+                f"max={max_shed:.2f} MW, energy={energy_shed:.1f} MWh"
+                f"{durations.note}",
             )
         )
     else:
@@ -219,8 +242,7 @@ def check_load_shedding(results_dir: Path, planning: dict) -> list[Finding]:
 
 
 def check_generation_vs_demand(results_dir: Path, planning: dict) -> list[Finding]:
-    """Compare total generation to total demand served.  Streaming —
-    aggregates `sum()` directly from per-partition record batches."""
+    """Compare the energy generated with the demand served [MWh]."""
     findings: list[Finding] = []
     gen_ds = open_dataset(results_dir, "Generator/generation_sol")
     load_ds = open_dataset(results_dir, "Demand/load_sol")
@@ -228,15 +250,17 @@ def check_generation_vs_demand(results_dir: Path, planning: dict) -> list[Findin
     if gen_ds is None or load_ds is None:
         return findings
 
-    gen_total = streaming_uid_sum(gen_ds)
-    load_total = streaming_uid_sum(load_ds)
+    weights = BlockWeights(planning)
+    gen_total = streaming_sol_weighted_sum(gen_ds, weights)
+    load_total = streaming_sol_weighted_sum(load_ds, weights)
 
     if gen_total < load_total * 0.99:
         findings.append(
             Finding(
                 "gen_vs_demand",
                 "WARNING",
-                f"total generation ({gen_total:.1f} MW) < demand ({load_total:.1f} MW)",
+                f"total generation ({gen_total:.1f} MWh) < demand "
+                f"({load_total:.1f} MWh){weights.note}",
             )
         )
     else:
@@ -245,8 +269,8 @@ def check_generation_vs_demand(results_dir: Path, planning: dict) -> list[Findin
             Finding(
                 "gen_vs_demand",
                 "INFO",
-                f"generation/demand ratio: {ratio:.4f} "
-                f"(gen={gen_total:.1f}, demand={load_total:.1f})",
+                f"generation/demand ratio: {ratio:.4f} (gen={gen_total:.1f} MWh, "
+                f"demand={load_total:.1f} MWh){weights.note}",
             )
         )
     return findings
@@ -273,7 +297,7 @@ def compute_energy_by_type(
         return findings, {}
 
     gen_info = get_generator_info(planning)
-    durations = get_block_durations(planning)
+    durations = BlockWeights(planning)
 
     # Build uid → type mapping
     uid_type: dict[int, str] = {}
@@ -305,7 +329,11 @@ def compute_energy_by_type(
 
     total = sum(energy_by_type.values())
     findings.append(
-        Finding("energy_by_type", "INFO", f"total energy production: {total:.1f} MWh"),
+        Finding(
+            "energy_by_type",
+            "INFO",
+            f"total energy production: {total:.1f} MWh{durations.note}",
+        ),
     )
 
     # Per-type breakdown
@@ -341,91 +369,145 @@ def compute_energy_by_type(
     return findings, energy_by_type
 
 
-def _streaming_uid_abs_max_per_col(dataset) -> dict[int, float]:
-    """Per-uid `max(|value|)` aggregated via pyarrow streaming.
+def _line_loading(results_dir: Path, planning: dict) -> dict[int, tuple[float, float]]:
+    """``{line uid: (largest loading, largest |flow| [MW])}``.
 
-    Layout-aware (mirrors ``_reader.streaming_uid_sum_per_col``): the
-    long-form path groups ``|value|`` by ``uid`` per batch, the wide-form
-    path iterates the ``uid:N`` columns.  A sparse long stream has no zero
-    rows, so a uid that is identically zero may be absent — which
-    is the right semantics for the congestion ranking (a never-flowing
-    line has zero utilization and is not congested)."""
-    if dataset is None:
-        return {}
-    import pyarrow as pa  # noqa: PLC0415
-    import pyarrow.compute as pc  # noqa: PLC0415
+    The loading of a block is the flow over the limit of ITS direction in
+    that block (``tmax_ab`` / ``tmax_ba``, a schedule or an input table
+    too); 0 where the line has no limit or the limit is unknown.
+    """
+    lines = planning.get("system", {}).get("line_array", []) or []
+    fields = fields_of(planning, results_dir)
 
-    out: dict[int, float] = {}
-    if dataset_layout(dataset) == "long":
-        for batch in dataset.scanner(columns=["uid", "value"]).to_batches():
-            tbl = pa.table({"uid": batch["uid"], "absv": pc.abs(batch["value"])})
-            grouped = tbl.group_by("uid").aggregate([("absv", "max")])
-            uids = grouped["uid"].to_pylist()
-            maxes = grouped["absv_max"].to_pylist()
-            for u, m in zip(uids, maxes):
-                if u is None or m is None:
-                    continue
-                ui = int(u)
-                if float(m) > out.get(ui, 0.0):
-                    out[ui] = float(m)
+    def limits(*names: str) -> dict[int, Any]:
+        out = {}
+        for ln in lines:
+            out[int(ln.get("uid", 0))] = next(
+                (ln[n] for n in names if ln.get(n) is not None), None
+            )
         return out
-    cols = dataset_uid_cols(dataset)
-    out = {int(c.split(":")[1]): 0.0 for c in cols}
-    for batch in dataset.scanner(columns=cols).to_batches():
-        for col in cols:
-            arr = pc.abs(batch[col])
-            mx = pc.max(arr).as_py()
-            if mx is not None and mx > out[int(col.split(":")[1])]:
-                out[int(col.split(":")[1])] = float(mx)
+
+    sides = ((1.0, limits("tmax_ab", "tmax")), (-1.0, limits("tmax_ba", "tmax")))
+    # The signed flow, else the directional pair of older outputs.
+    streams: StreamSpec = {"flow": ("Line/flow_sol", None)}
+    if open_dataset(results_dir, "Line/flow_sol") is None:
+        streams = {
+            "flow": ("Line/flowp_sol", None),
+            "back": ("Line/flown_sol", None),
+        }
+    out: dict[int, tuple[float, float]] = {}
+    datasets = open_streams(results_dir, streams)
+    for frames in iter_partitions(datasets, streams, "flow"):
+        parts = [frames["flow"]]
+        back = frames.get("back")
+        if back is not None:
+            parts.append(back.assign(value=-back["value"]))
+        frame = pd.concat([p for p in parts if p is not None], ignore_index=True)
+        load = np.zeros(len(frame))
+        for sign, limit in sides:
+            flow = frame["value"].to_numpy() * sign
+            rows = np.flatnonzero(flow > 0.0)
+            tmax = fields.at("Line", limit, frame.iloc[rows])
+            has_limit = tmax > 0.0
+            load[rows[has_limit]] = flow[rows[has_limit]] / tmax[has_limit]
+        worst = (
+            frame.assign(load=load, flow=frame["value"].abs())
+            .groupby("uid")[["load", "flow"]]
+            .max()
+        )
+        for uid, use, flow in zip(worst.index, worst["load"], worst["flow"]):
+            old = out.get(int(uid), (0.0, 0.0))
+            out[int(uid)] = (max(old[0], float(use)), max(old[1], float(flow)))
     return out
+
+
+def _flowgate_loading(
+    results_dir: Path, planning: dict
+) -> dict[int, tuple[float, float, str]]:
+    """``{flowgate uid: (largest loading, its flow [MW], its limit)}``.
+
+    The loading of a block is ``flow / max_flow`` for a flow above 0 and
+    ``flow / min_flow`` for one below 0.  A limit on the other side of 0
+    (a flow that is required) has no such ratio: it counts as 1 where the
+    flow is at the limit or beyond, else as 0.
+    """
+    rows = planning.get("system", {}).get("flowgate_array", []) or []
+    streams: StreamSpec = {"flow": ("Flowgate/flow_sol", None)}
+    datasets = open_streams(results_dir, streams)
+    if not rows or datasets["flow"] is None:
+        return {}
+    fields = fields_of(planning, results_dir)
+    out: dict[int, tuple[float, float, str]] = {}
+    for frames in iter_partitions(datasets, streams, "flow"):
+        frame = frames["flow"]
+        if frame is None:
+            continue
+        for name, sign in (("max_flow", 1.0), ("min_flow", -1.0)):
+            raw = {int(r.get("uid", 0)): r.get(name) for r in rows}
+            limit = sign * fields.at("Flowgate", raw, frame)
+            known = ~np.isnan(limit)
+            limit = limit[known]
+            flow = sign * frame["value"].to_numpy()[known]
+            load = np.where(flow >= limit - 1e-6 * np.abs(limit) - 1e-3, 1.0, 0.0)
+            ratio = limit > 0.0
+            load[ratio] = np.maximum(flow[ratio] / limit[ratio], 0.0)
+            part = pd.DataFrame(
+                {"uid": frame["uid"].to_numpy()[known], "load": load, "flow": flow}
+            )
+            for uid, at in part.groupby("uid")["load"].idxmax().items():
+                use, worst = float(part.at[at, "load"]), float(part.at[at, "flow"])
+                key = int(str(uid))
+                if use > out.get(key, (-1.0,))[0]:
+                    out[key] = (use, sign * worst, name)
+    return out
+
+
+def _flowgate_ranking(results_dir: Path, planning: dict, top_n: int) -> list[Finding]:
+    """The flowgates by loading, as the lines."""
+    loading = _flowgate_loading(results_dir, planning)
+    if not loading:
+        return []
+    names = {
+        int(r.get("uid", 0)): str(r.get("name", f"uid:{r.get('uid', 0)}"))
+        for r in planning["system"]["flowgate_array"]
+    }
+    ranked = sorted(loading.items(), key=lambda kv: (-kv[1][0], kv[0]))
+    count = sum(1 for _, (use, _, _) in ranked if use > 0.9)
+    findings = [
+        Finding("congestion", "WARNING", f"{count} flowgate(s) with utilization > 90%")
+        if count
+        else Finding(
+            "congestion", "INFO", "no congested flowgates (all < 90% utilization)"
+        )
+    ]
+    findings += [
+        Finding(
+            "congestion",
+            "INFO",
+            f"  flowgate {names.get(uid, f'uid:{uid}')}: {use * 100:.1f}% of "
+            f"{limit} (flow={flow:.1f} MW)",
+        )
+        for uid, (use, flow, limit) in ranked[:top_n]
+    ]
+    return findings
 
 
 def compute_congestion_ranking(
     results_dir: Path, planning: dict, top_n: int = 10
 ) -> list[Finding]:
-    """Rank transmission lines by congestion (utilization of capacity).
-    Streaming: per-uid max(|flow|) accumulated across record batches —
-    never materialises the wide Line/flow_sol table.
-
-    Prefers the unified ``Line/flow_sol`` signed primal; falls back to
-    the legacy directional pair ``Line/flowp_sol`` + ``Line/flown_sol``
-    when reading a pre-unified-flow gtopt output.
-    """
-    findings: list[Finding] = []
-    flow_ds = open_dataset(results_dir, "Line/flow_sol")
-    if flow_ds is not None:
-        fp_max = _streaming_uid_abs_max_per_col(flow_ds)
-        fn_max: dict[int, float] = {}
-    else:
-        flowp_ds = open_dataset(results_dir, "Line/flowp_sol")
-        if flowp_ds is None:
-            return findings
-        flown_ds = open_dataset(results_dir, "Line/flown_sol")
-        fp_max = _streaming_uid_abs_max_per_col(flowp_ds)
-        fn_max = (
-            _streaming_uid_abs_max_per_col(flown_ds) if flown_ds is not None else {}
-        )
-
-    line_info = get_line_info(planning)
-    if line_info.empty:
+    """Rank lines (:func:`_line_loading`) and flowgates by loading."""
+    findings: list[Finding] = _flowgate_ranking(results_dir, planning, top_n)
+    lines = planning.get("system", {}).get("line_array", []) or []
+    names = {int(ln.get("uid", 0)): str(ln.get("name", "")) for ln in lines}
+    loading = _line_loading(results_dir, planning)
+    if not lines or not loading:
         return findings
 
-    uid_tmax: dict[int, float] = {}
-    uid_name: dict[int, str] = {}
-    for _, row in line_info.iterrows():
-        uid_tmax[int(row["uid"])] = float(row["tmax"]) if row["tmax"] > 0 else 1e9
-        uid_name[int(row["uid"])] = row["name"]
-
-    utilizations: list[tuple[str, float, float]] = []
-    for uid, fp in fp_max.items():
-        tmax = uid_tmax.get(uid, 1e9)
-        name = uid_name.get(uid, f"uid:{uid}")
-        max_flow = max(fp, fn_max.get(uid, 0.0))
-        utilization = max_flow / tmax if tmax > 0 else 0.0
-        utilizations.append((name, utilization, max_flow))
-
-    utilizations.sort(key=lambda x: -x[1])
-    congested = [(n, u, f) for n, u, f in utilizations if u > 0.9]
+    ranked = sorted(
+        ((names.get(u) or f"uid:{u}", use, flow) for u, (use, flow) in loading.items()),
+        key=lambda x: -x[1],
+    )
+    congested = [row for row in ranked if row[1] > 0.9]
 
     if congested:
         findings.append(
@@ -440,7 +522,7 @@ def compute_congestion_ranking(
             Finding("congestion", "INFO", "no congested lines (all < 90% utilization)")
         )
 
-    for name, util, flow in utilizations[:top_n]:
+    for name, util, flow in ranked[:top_n]:
         findings.append(
             Finding(
                 "congestion",
@@ -520,7 +602,7 @@ def check_negative_duals(
     results_dir: Path,
     planning: dict,
     *,
-    tol: float = DEFAULT_NEG_DUAL_TOL,
+    tol: float | None = None,
     warn_share: float = DEFAULT_NEG_DUAL_WARN_SHARE,
     top_n: int = DEFAULT_NEG_DUAL_TOP_N,
     attribution: bool = True,
@@ -531,13 +613,14 @@ def check_negative_duals(
 
     The first finding is always the status line (``negative duals: OK
     (...)`` INFO, or ``negative duals: WARN (...)`` WARNING when the
-    share of bus-hours below ``-tol`` exceeds ``warn_share``; the default
-    ``warn_share = 0`` warns on ANY negative bus-hour).  A WARN adds the
-    top-N buses and, with ``attribution`` (default on), the split of the
-    negative cells into A (KVL angular coupling) / B (other, actionable,
-    with the binding element) / unattributed -- see
-    :mod:`._negative_dual_attribution` -- at the status severity; the
-    detail lines follow as INFO.  Negative LMPs are legitimate signals
+    share of negative bus-hours exceeds ``warn_share``; the default
+    ``warn_share = 0`` warns on ANY negative bus-hour).  With
+    ``attribution`` (default on) one line per cause follows at the status
+    severity, from the split of the prices by binding row
+    (:mod:`._price_split`); where that split is not available the
+    severity goes to the classes A (KVL angular coupling) / B (other) /
+    unattributed of :mod:`._negative_dual_attribution`.  The rest is
+    INFO.  Negative LMPs are legitimate signals
     (KVL coupling, activated soft-constraint penalties) and the cause of
     loss arbitrage, so they are reported, never clipped.  The returned
     indicator dict (stats + ``status`` / ``warn_share``) is what
@@ -561,22 +644,30 @@ def check_negative_duals(
         indicator["status"] = "N/A"
         return findings, indicator
     indicator.update(stats)
-    if severity == "WARNING":
-        findings.append(
-            Finding(NEG_DUAL_CHECK_ID, "WARNING", top_buses_line(stats, aggregate_only))
-        )
     if attribution and stats["neg_cells"]:
+        split = compute_price_split(results_dir, planning, tol=tol)
+        indicator["price_split"] = split
+        causes = format_split_lines(split, top_n)
+        findings.extend(
+            Finding(NEG_DUAL_CHECK_ID, severity, line) for line in causes[:-1]
+        )
+        findings.extend(
+            Finding(NEG_DUAL_CHECK_ID, "INFO", line) for line in causes[-1:]
+        )
         attr = compute_negative_dual_attribution(
             results_dir, planning, dual_tol=tol, top_n=top_n, workers=workers
         )
         indicator["attribution"] = attr
         findings.extend(
-            Finding(NEG_DUAL_CHECK_ID, severity, line)
+            Finding(NEG_DUAL_CHECK_ID, "INFO" if causes else severity, line)
             for line in format_attribution_lines(attr)
         )
     if severity == "WARNING":
-        findings.append(Finding(NEG_DUAL_CHECK_ID, "WARNING", LOSS_ARBITRAGE_HINT))
-    if stats["neg_cells"]:
+        findings.append(
+            Finding(NEG_DUAL_CHECK_ID, "INFO", top_buses_line(stats, aggregate_only))
+        )
+        findings.append(Finding(NEG_DUAL_CHECK_ID, "INFO", LOSS_ARBITRAGE_HINT))
+    if stats["neg_cells"] or stats["small_prices"]:
         findings.extend(
             Finding(NEG_DUAL_CHECK_ID, "INFO", f"  {line}")
             for line in format_negative_dual_lines(
@@ -743,8 +834,32 @@ def demand_fail_cost_coefs(
     return single, segments
 
 
+def _objective_text(results_dir: Path) -> str:
+    """The objective of ``solution.csv``, to read next to the components."""
+    path = results_dir / "solution.csv"
+    objective = None
+    if path.is_file():
+        try:
+            row = parse_solution_csv(
+                path.read_text(encoding="utf-8"), planning_method(results_dir)
+            )
+            objective = resolve_objective(row)
+        except (OSError, ValueError) as exc:
+            log.warning("cannot read %s: %s", path, exc)
+    if objective is None:
+        return "objective of the run: not available"
+    return (
+        f"objective of the run: {objective.value:.2f} USD (discounted, all "
+        "the costs of the model, future cost included)"
+    )
+
+
 def compute_cost_breakdown(results_dir: Path, planning: dict) -> list[Finding]:
-    """Total system cost broken down by component.
+    """Undiscounted cost of the main components of the solution [USD].
+
+    This is not the objective of the run: it is not discounted, and it
+    does not hold the cost of the elements not listed here nor the future
+    cost.  The objective of ``solution.csv`` is printed next to it.
 
     Each component is computed from the LP primal solution multiplied
     by its cost coefficient and the block duration:
@@ -755,8 +870,7 @@ def compute_cost_breakdown(results_dir: Path, planning: dict) -> list[Finding]:
     Earlier versions summed the per-column REDUCED COSTS from
     `*_cost.parquet`.  That is wrong: for an interior basic LP column
     the reduced cost is zero by complementary slackness, so summing
-    rcs systematically understates the real component cost (and the
-    "total system cost" headline never matched the LP objective).
+    rcs systematically understates the real component cost.
     Switching to `sol × coefficient × duration` also lets this check
     work without the per-element reduced-cost streams, so a leaner
     `--write-out` flag is enough to produce a correct breakdown.
@@ -774,8 +888,8 @@ def compute_cost_breakdown(results_dir: Path, planning: dict) -> list[Finding]:
         Line, ...): the annuity + fixed O&M rate [$/h] the LP charges
         over the stage, × the stage duration.  One component per class.
 
-    Like the other components, the sums are undiscounted and not
-    probability-weighted.
+    Like the other components, the sums are undiscounted; with several
+    scenarios they are expected values.
 
     Fields stored as a parquet file reference / per-(stage, block)
     schedule are treated as zero contribution here — they need
@@ -787,7 +901,7 @@ def compute_cost_breakdown(results_dir: Path, planning: dict) -> list[Finding]:
     """
     findings: list[Finding] = []
     components: dict[str, float] = {}
-    durations = get_block_durations(planning)
+    durations = BlockWeights(planning)
 
     # ─── Generation cost: Σ srmc · generation · duration ────────────────
     # Streaming: per partition, multiply srmc batch × generation batch
@@ -871,6 +985,7 @@ def compute_cost_breakdown(results_dir: Path, planning: dict) -> list[Finding]:
             cap_total = streaming_stage_weighted_sum(
                 open_dataset(results_dir, f"{class_dir.name}/capacost_sol"),
                 stage_hours,
+                durations.prob,
             )
             if abs(cap_total) > 0.01:
                 components[f"capacity ({class_dir.name})"] = cap_total
@@ -878,7 +993,12 @@ def compute_cost_breakdown(results_dir: Path, planning: dict) -> list[Finding]:
     grand_total = sum(components.values())
     if grand_total > 0:
         findings.append(
-            Finding("cost_breakdown", "INFO", f"total system cost: {grand_total:.2f}")
+            Finding(
+                "cost_breakdown",
+                "INFO",
+                f"cost of the components below: {grand_total:.2f} USD "
+                f"(undiscounted{durations.note}); {_objective_text(results_dir)}",
+            )
         )
         for label, cost in sorted(components.items(), key=lambda x: -abs(x[1])):
             pct = 100 * cost / grand_total if grand_total > 0 else 0
@@ -893,28 +1013,59 @@ def compute_cost_breakdown(results_dir: Path, planning: dict) -> list[Finding]:
 
 
 def check_battery_soc(results_dir: Path, planning: dict) -> list[Finding]:
-    """Check battery state-of-charge bounds (streaming)."""
-    findings: list[Finding] = []
-    soc_ds = open_dataset(results_dir, "Battery/energy_sol")
-    if soc_ds is None:
-        return findings
+    """Energy of the batteries within ``[emin, emax]`` in every block.
 
-    stats = streaming_uid_stats(soc_ds)
-    neg = stats.get("n_neg", 0) if stats else 0
-    if neg > 0:
-        findings.append(
-            Finding("battery_soc", "WARNING", f"{neg} negative battery SoC values")
+    The tolerance is 1e-3 MWh or 1e-5 of the bound.  A bound that is
+    absent or unknown is not checked, nor the ``emax`` of a battery with
+    expansion; without ``emin`` the lower bound is 0.
+    """
+    rows = planning.get("system", {}).get("battery_array", []) or []
+    fields = fields_of(planning, results_dir)
+    low = {int(r.get("uid", 0)): r.get("emin") for r in rows}
+    high = {
+        int(r.get("uid", 0)): r.get("emax")
+        for r in rows
+        if not any(r.get(k) for k in ("expcap", "expmod", "capmax"))
+    }
+    names = {int(r.get("uid", 0)): str(r.get("name", r.get("uid"))) for r in rows}
+    streams: StreamSpec = {"energy": ("Battery/energy_sol", None)}
+    datasets = open_streams(results_dir, streams)
+    if datasets["energy"] is None:
+        return []
+    bad: list[pd.DataFrame] = []
+    for frames in iter_partitions(datasets, streams, "energy"):
+        frame = frames["energy"]
+        if frame is None:
+            continue
+        emin = np.nan_to_num(fields.at("Battery", low, frame), nan=0.0)
+        emax = fields.at("Battery", high, frame)
+        value = frame["value"].to_numpy()
+        for bound, over in ((emin, emin - value), (emax, value - emax)):
+            out = over > np.fmax(1e-3, 1e-5 * np.abs(bound))
+            if out.any():
+                bad.append(frame[out].assign(bound=bound[out], over=over[out]))
+    if not bad:
+        return [Finding("battery_soc", "INFO", "battery SoC within bounds")]
+    cells = pd.concat(bad, ignore_index=True)
+    worst = cells.loc[cells["over"].idxmax()]
+    uid = int(worst["uid"])
+    return [
+        Finding(
+            "battery_soc",
+            "WARNING",
+            f"battery SoC: {len(cells)} value(s) outside [emin, emax] in "
+            f"{cells['uid'].nunique()} battery(ies); worst "
+            f"{names.get(uid, f'uid:{uid}')} scenario {int(worst['scenario'])} "
+            f"stage {int(worst['stage'])} block {int(worst['block'])}: "
+            f"{worst['value']:.6g} MWh, bound {worst['bound']:.6g} MWh",
         )
-    else:
-        findings.append(Finding("battery_soc", "INFO", "battery SoC within bounds"))
-    return findings
+    ]
 
 
 def check_transmission_losses(
     results_dir: Path, planning: dict
 ) -> tuple[list[Finding], dict]:
-    """Estimate transmission losses two complementary ways and report
-    the gap (= battery / storage internal losses + numerical residue).
+    """Losses of the network: energy balance against the booked loss.
 
     * **Balance method** (energy-conservation closure):
 
@@ -930,18 +1081,13 @@ def check_transmission_losses(
       closure (line losses + battery round-trip losses + reservoir /
       storage net change).
 
-    * **Analytical method** (DC-OPF quadratic loss approximation):
+    * **Analytical method**: ``Σ_lines (R / V²) · Σ flow² · dur``, the
+      physical loss of the flows, whatever loss model the run has.
 
-        losses_analytical = Σ_lines (R / V²) · Σ_(s,t,b) flow²(s,t,b) · dur(b)
-
-      where R is line resistance [Ω], V is the line nominal voltage [kV],
-      and flow [MW] comes from ``Line/flow_sol``.  This captures
-      transmission losses only (no battery, no reservoir).
-
-    The difference ``balance − analytical`` is dominated by the battery
-    round-trip loss ``Σ_(bat_chg − bat_dis)`` plus any storage
-    net-change over the horizon.  A small residue after subtracting
-    those is expected (DC-OPF linearisation + line-loss segmentation).
+    The balance has to equal the loss the run books (``Line/loss_sol``;
+    0 in a lossless run; the analytical loss when the stream is not
+    written) plus the battery round-trip loss.  A residue above 5 % of
+    the demand is a WARNING.
     """
     findings: list[Finding] = []
     indicators: dict = {}
@@ -951,7 +1097,7 @@ def check_transmission_losses(
     if gen_ds is None or load_ds is None:
         return findings, indicators
 
-    durations = get_block_durations(planning)
+    durations = BlockWeights(planning)
 
     # --- Balance method (full datasets — phantoms cancel) -----------------
     gen_energy = streaming_sol_weighted_sum(gen_ds, durations)
@@ -968,34 +1114,31 @@ def check_transmission_losses(
 
     # --- Analytical method ------------------------------------------------
     flow_ds = open_dataset(results_dir, "Line/flow_sol")
-    line_info = get_line_info(planning)
+    fields = fields_of(planning, results_dir)
+    lines = {
+        int(ln.get("uid", 0)): ln
+        for ln in planning.get("system", {}).get("line_array", []) or []
+    }
+    coef_per_uid: dict[int, float] = {}
+    for uid, ln in lines.items():
+        res = fields.largest("Line", uid, ln.get("resistance")) or 0.0
+        volt = fields.largest("Line", uid, ln.get("voltage")) or 0.0
+        if res > 0.0 and volt > 0.0:
+            coef_per_uid[uid] = res / (volt * volt)
     losses_analytical: float | None = None
     loss_per_line: dict[int, float] = {}
-    throughput_per_line: dict[int, float] = {}
-    if flow_ds is not None and not line_info.empty:
-        # Coefficient per line: R / V²  (MW per MW²).  Lines with
-        # zero R or zero V contribute zero (skip — no loss model).
-        coef_per_uid: dict[int, float] = {}
-        for _, row in line_info.iterrows():
-            R = float(row.get("resistance", 0.0))
-            V = float(row.get("voltage", 0.0))
-            if R > 0.0 and V > 0.0:
-                coef_per_uid[int(row["uid"])] = R / (V * V)
-        if coef_per_uid:
-            # Per-line analytical loss energy (used both for the total
-            # and for ranking + arbitrage detection).  The total is
-            # just `sum(loss_per_line.values())` — no need for the
-            # separate scalar streaming pass.
-            loss_per_line = streaming_sqr_weighted_sum_per_uid(
-                flow_ds, durations, coef_per_uid
-            )
-            losses_analytical = sum(loss_per_line.values())
-            # Per-line throughput (Σ |flow| × dur) — used as the
-            # denominator in loss / throughput ratio.  A line whose
-            # ratio is much higher than its sister lines (or higher
-            # than the loss-percentage you'd get from R · I_max² at
-            # nameplate flow) is a loss-arbitrage candidate.
-            throughput_per_line = streaming_abs_weighted_sum_per_uid(flow_ds, durations)
+    if flow_ds is not None and coef_per_uid:
+        loss_per_line = streaming_sqr_weighted_sum_per_uid(
+            flow_ds, durations, coef_per_uid
+        )
+        losses_analytical = sum(loss_per_line.values())
+    lossless = not resolve_line_specs(planning, fields)
+    loss_ds = open_dataset(results_dir, "Line/loss_sol")
+    booked: float | None = losses_analytical
+    source = "analytical"
+    if loss_ds is not None or lossless:
+        booked = streaming_sol_weighted_sum(loss_ds, durations) if loss_ds else 0.0
+        source = "lossless run" if lossless else "Line/loss_sol"
 
     # --- Report -----------------------------------------------------------
     findings.append(
@@ -1004,11 +1147,10 @@ def check_transmission_losses(
             "INFO",
             f"transmission losses (balance method): {losses_balance:.1f} MWh "
             f"(gen − load = {losses_balance / max(load_energy, 1.0) * 100:.2f}% "
-            f"of served demand)",
+            f"of served demand{durations.note})",
         )
     )
     if losses_analytical is not None:
-        gap = losses_balance - losses_analytical
         pct_demand = losses_analytical / max(load_energy, 1.0) * 100
         findings.append(
             Finding(
@@ -1018,21 +1160,17 @@ def check_transmission_losses(
                 f"{losses_analytical:.1f} MWh ({pct_demand:.2f}% of demand)",
             )
         )
-        # Most of the gap should be battery round-trip loss.
-        residue = gap - battery_roundtrip_loss
+    if losses_analytical is not None and booked is not None:
+        residue = losses_balance - booked - battery_roundtrip_loss
         findings.append(
             Finding(
                 "losses",
                 "INFO",
-                f"balance − analytical = {gap:.1f} MWh "
-                f"(battery roundtrip = {battery_roundtrip_loss:.1f}; "
-                f"residue = {residue:.1f})",
+                f"balance = {booked:.1f} MWh of line losses ({source}) + "
+                f"{battery_roundtrip_loss:.1f} MWh of battery round trip + "
+                f"{residue:.1f} MWh of residue",
             )
         )
-        # Sanity flag: large positive residue after battery accounting
-        # suggests either DC-OPF linearisation error (large dur ≠ 1
-        # blocks under heavy flow) or that the gtopt LP secant
-        # over-estimates losses on the LP side.
         if abs(residue) > 0.05 * load_energy:
             findings.append(
                 Finding(
@@ -1040,29 +1178,12 @@ def check_transmission_losses(
                     "WARNING",
                     f"large residue after battery roundtrip "
                     f"({residue:.1f} MWh = "
-                    f"{abs(residue) / max(load_energy, 1.0) * 100:.1f}% of demand) — "
-                    f"check line-loss model or reservoir / storage net change",
+                    f"{abs(residue) / max(load_energy, 1.0) * 100:.1f}% of demand): "
+                    f"generation and served demand do not balance",
                 )
             )
 
-    # --- Per-line ranking + loss-arbitrage detection ------------------------
-    # Two complementary per-line views:
-    #   1. Top-10 lines by analytical loss energy — where physical losses
-    #      concentrate (long high-flow corridors).
-    #   2. Top-10 lines by loss / throughput ratio — where the LP may be
-    #      cycling flow back-and-forth across a lossy line ("loss
-    #      arbitrage"), inflating both directional flows beyond the net
-    #      transfer the line actually accomplishes.  Without the
-    #      per-direction `Line/loss_*_sol` streams in the output (this
-    #      run uses `write_out: sol,dual,rc:Generator,Line` which omits
-    #      them), the symptom shows up as a loss-fraction much larger
-    #      than the line's `(R · tmax) / V² ≈ I²R` baseline.
     if loss_per_line:
-        line_name = dict(zip(line_info["uid"], line_info["name"], strict=False))
-        line_R = dict(zip(line_info["uid"], line_info["resistance"], strict=False))
-        line_V = dict(zip(line_info["uid"], line_info["voltage"], strict=False))
-        line_tmax = dict(zip(line_info["uid"], line_info["tmax"], strict=False))
-
         top_loss = sorted(loss_per_line.items(), key=lambda kv: -kv[1])[:10]
         findings.append(
             Finding(
@@ -1071,91 +1192,55 @@ def check_transmission_losses(
                 "top 10 lines by analytical loss energy (per-line R·P²/V² · dur, MWh):",
             )
         )
-        for uid, e in top_loss:
+        for uid, energy in top_loss:
             findings.append(
                 Finding(
                     "losses",
                     "INFO",
-                    f"  {line_name.get(uid, f'uid:{uid}'):<35} {e:>12.1f} MWh  "
-                    f"(R={float(line_R.get(uid, 0.0)):.2f} Ω, "
-                    f"V={float(line_V.get(uid, 0.0)):.0f} kV)",
+                    f"  {lines[uid].get('name', f'uid:{uid}'):<35} "
+                    f"{energy:>12.1f} MWh  (R/V²={coef_per_uid[uid]:.3g} 1/MW)",
                 )
             )
-
-        # Loss-arbitrage candidates.  Baseline upper bound on physical
-        # loss-fraction = (R · tmax) / V² ≈ I²R / P at nameplate flow.
-        # A line whose `loss / throughput` exceeds this by a large
-        # factor (heuristic: 3×) is suspicious — the LP is cycling
-        # flow beyond what's needed to transfer power.
-        candidates = []
-        for uid, loss_e in loss_per_line.items():
-            thr = throughput_per_line.get(uid, 0.0)
-            if thr <= 0.0 or loss_e <= 0.0:
-                continue
-            ratio = loss_e / thr
-            R = float(line_R.get(uid, 0.0))
-            V = float(line_V.get(uid, 0.0))
-            tmax = float(line_tmax.get(uid, 0.0))
-            baseline = (R * tmax) / (V * V) if (V > 0 and tmax > 0) else 0.0
-            # Skip tiny lines (avoid divide-by-near-zero noise).
-            if thr < 1.0:
-                continue
-            if baseline > 0 and ratio > 3.0 * baseline:
-                candidates.append((uid, loss_e, ratio, baseline, thr))
-        if candidates:
-            candidates.sort(key=lambda r: -r[2] / r[3] if r[3] > 0 else 0)
-            findings.append(
-                Finding(
-                    "losses",
-                    "WARNING",
-                    f"potential loss-arbitrage candidates: {len(candidates)} "
-                    f"line(s) with loss / throughput >> nameplate I²R baseline "
-                    f"(top 10 shown)",
-                )
-            )
-            for uid, loss_e, ratio, baseline, thr in candidates[:10]:
-                factor = ratio / baseline if baseline > 0 else float("inf")
-                findings.append(
-                    Finding(
-                        "losses",
-                        "WARNING",
-                        f"  {line_name.get(uid, f'uid:{uid}'):<35} "
-                        f"loss={loss_e:>10.1f} MWh, "
-                        f"flow_energy={thr:>10.1f} MWh, "
-                        f"loss_frac={ratio * 100:.3f}% vs baseline "
-                        f"{baseline * 100:.3f}% ({factor:.1f}×)",
-                    )
-                )
 
     indicators["losses"] = {
         "balance_method_MWh": losses_balance,
         "analytical_method_MWh": losses_analytical,
+        "booked_MWh": booked,
         "battery_roundtrip_MWh": battery_roundtrip_loss,
         "demand_MWh": load_energy,
         "loss_per_line_MWh": dict(loss_per_line),
-        "throughput_per_line_MWh": dict(throughput_per_line),
     }
     return findings, indicators
 
 
 def check_reservoir_levels(results_dir: Path, planning: dict) -> list[Finding]:
-    """Check reservoir energy levels (streaming)."""
-    findings: list[Finding] = []
-    energy_ds = open_dataset(results_dir, "Reservoir/energy_sol")
-    if energy_ds is None:
-        return findings
+    """Negative reservoir volumes, beyond 1e-3 hm3.
 
-    stats = streaming_uid_stats(energy_ds)
-    neg = stats.get("n_neg", 0) if stats else 0
-    if neg > 0:
-        findings.append(
-            Finding("reservoir_levels", "WARNING", f"{neg} negative reservoir levels")
-        )
-    else:
-        findings.append(
-            Finding("reservoir_levels", "INFO", "reservoir levels within bounds")
-        )
-    return findings
+    ``emin`` / ``emax`` are not tested: inside a stage the volume of a
+    block may leave them by design (typical days, periodic storage).
+    """
+    streams: StreamSpec = {"energy": ("Reservoir/energy_sol", None)}
+    datasets = open_streams(results_dir, streams)
+    if datasets["energy"] is None:
+        return []
+    count = 0
+    lowest = 0.0
+    for frames in iter_partitions(datasets, streams, "energy"):
+        frame = frames["energy"]
+        if frame is None:
+            continue
+        below = frame.loc[frame["value"] < -LEVEL_TOL, "value"]
+        count += len(below)
+        lowest = min(lowest, float(below.min()) if len(below) else 0.0)
+    if count:
+        return [
+            Finding(
+                "reservoir_levels",
+                "WARNING",
+                f"{count} negative reservoir levels, lowest {lowest:.6g} hm3",
+            )
+        ]
+    return [Finding("reservoir_levels", "INFO", "no negative reservoir level")]
 
 
 def check_seepage_floor(results_dir: Path, planning: dict) -> list[Finding]:
@@ -1198,13 +1283,13 @@ def check_seepage_floor(results_dir: Path, planning: dict) -> list[Finding]:
 def check_spill_below_vmax(
     results_dir: Path, planning: dict
 ) -> tuple[list[Finding], dict]:
-    """Large reservoirs (scalar emax >= 50 hm³) spilling below their
+    """Large reservoirs (emax >= 50 hm³) spilling below their
     effective vmax: fictitious spills and intra-stage spill pulses."""
     hits, skipped, reason = detect_spill_below_vmax(results_dir, planning)
     findings: list[Finding] = []
     kinds = {
         kind: [h for h in hits if h.kind == kind]
-        for kind in (SPILL_KIND_FICTITIOUS, SPILL_KIND_PULSE)
+        for kind in (SPILL_KIND_FICTITIOUS, SPILL_KIND_PULSE, SPILL_KIND_RISE)
     }
     if reason is not None:
         findings.append(
@@ -1233,13 +1318,14 @@ def check_spill_below_vmax(
             Finding(
                 SPILL_BELOW_VMAX_CHECK_ID,
                 "INFO",
-                "emax schedule, not checked: " + ", ".join(skipped),
+                "emax unknown, not checked: " + ", ".join(skipped),
             )
         )
     return findings, {
         "hits": len(hits),
         "fictitious": len(kinds[SPILL_KIND_FICTITIOUS]),
         "pulses": len(kinds[SPILL_KIND_PULSE]),
+        "rise_limited": len(kinds[SPILL_KIND_RISE]),
         "per_reservoir": summarize_spill_below_vmax(hits).to_dict(orient="records"),
         "per_reservoir_fictitious": summarize_spill_below_vmax(
             kinds[SPILL_KIND_FICTITIOUS]
@@ -1268,7 +1354,7 @@ def check_renewable_curtailment(
     gen_ds = open_dataset(results_dir, "Generator/generation_sol")
     profile_info = get_generator_profile_info(planning)
     gen_info = get_generator_info(planning)
-    durations = get_block_durations(planning)
+    durations = BlockWeights(planning)
 
     if profile_info.empty:
         return findings, curtailment_data
@@ -1349,7 +1435,7 @@ def check_renewable_curtailment(
                 "renewable_curtailment",
                 "WARNING",
                 f"renewable curtailment detected: {total_curtailment_energy:.1f} MWh "
-                f"({total_pct:.1f}% of potential generation)",
+                f"({total_pct:.1f}% of potential generation{durations.note})",
             )
         )
     else:
@@ -1428,7 +1514,7 @@ def check_loss_thermal_cost(
     ``loss_thermal_cost`` keeps fictitious losses unprofitable only while
     every bus price stays at or above ``−ε``; below it the guard is
     invalidated.  Each finding names the bus, hour, ``λ``, ``ε`` and the
-    excess loss ``ℓ − (R/V²)·f²`` booked on the bus's lines (the *top*
+    loss booked above the loss model on the bus's lines (the *top*
     most negative bus-hours are listed, then a count).
     """
     viol = detect_loss_thermal_cost_invalidated(results_dir, planning, tol=tol)
@@ -1454,7 +1540,8 @@ def check_loss_thermal_cost(
             Finding(
                 "loss_thermal_cost",
                 "WARNING",
-                f"{THERMAL_COST_INVALIDATED}: bus {v.bus} block {v.block} "
+                f"{THERMAL_COST_INVALIDATED}: bus {v.bus} scenario {v.scenario} "
+                f"stage {v.stage} block {v.block} "
                 f"lambda={v.lam:.3f} < -thermal_cost={-v.thermal_cost:g}, "
                 f"excess loss {v.excess_mw:.3f} MW{where}",
             )
@@ -1480,7 +1567,7 @@ def run_all_checks(  # pylint: disable=too-many-arguments
     loss_arbitrage_tol: float = 1e-3,
     circulation_factor: float = 3.0,
     negative_dual_stats: bool = True,
-    neg_dual_tol: float = DEFAULT_NEG_DUAL_TOL,
+    neg_dual_tol: float | None = None,
     neg_dual_warn_share: float = DEFAULT_NEG_DUAL_WARN_SHARE,
     neg_dual_top_n: int = DEFAULT_NEG_DUAL_TOP_N,
     neg_dual_attribution: bool = True,
@@ -1490,6 +1577,7 @@ def run_all_checks(  # pylint: disable=too-many-arguments
     hydro_negative_lmp: bool = True,
     negative_lmp_impacts: bool = False,
     workers: int = 1,
+    case_dirs: Iterable[Path] = (),
 ) -> OutputReport:
     """Run all output checks and return an aggregated report.
 
@@ -1510,7 +1598,58 @@ def run_all_checks(  # pylint: disable=too-many-arguments
     pool (:class:`_ParallelStepRunner`) and the negative-dual attribution
     partitions on its own pool; the report (findings order, indicators,
     redaction, SKIPPED lines) is identical to ``workers = 1``, the
-    serial path."""
+    serial path.
+
+    Every check reads through one shared :class:`._store.StreamStore`, so
+    each stream is opened and read once per output set, and resolves the
+    schedules and input tables of the planning with one
+    :class:`._resolve.CaseFields` (*case_dirs*: where to look for them)."""
+    ctx = _sealed.current()
+    previous, ctx.store = ctx.store, StreamStore(results_dir, open_dataset_direct)
+    ctx.store.fields = CaseFields(
+        planning, (*case_dirs, results_dir, results_dir.parent)
+    )
+    try:
+        return _run_all_checks(
+            results_dir,
+            planning,
+            loss_arbitrage_tol=loss_arbitrage_tol,
+            circulation_factor=circulation_factor,
+            negative_dual_stats=negative_dual_stats,
+            neg_dual_tol=neg_dual_tol,
+            neg_dual_warn_share=neg_dual_warn_share,
+            neg_dual_top_n=neg_dual_top_n,
+            neg_dual_attribution=neg_dual_attribution,
+            loss_thermal_cost_exposure=loss_thermal_cost_exposure,
+            battery_simultaneity=battery_simultaneity,
+            battery_simultaneity_tol=battery_simultaneity_tol,
+            hydro_negative_lmp=hydro_negative_lmp,
+            negative_lmp_impacts=negative_lmp_impacts,
+            workers=workers,
+        )
+    finally:
+        ctx.store = previous
+
+
+def _run_all_checks(  # pylint: disable=too-many-arguments,too-many-locals
+    results_dir: Path,
+    planning: dict,
+    *,
+    loss_arbitrage_tol: float,
+    circulation_factor: float,
+    negative_dual_stats: bool,
+    neg_dual_tol: float | None,
+    neg_dual_warn_share: float,
+    neg_dual_top_n: int,
+    neg_dual_attribution: bool,
+    loss_thermal_cost_exposure: bool,
+    battery_simultaneity: bool,
+    battery_simultaneity_tol: float,
+    hydro_negative_lmp: bool,
+    negative_lmp_impacts: bool,
+    workers: int,
+) -> OutputReport:
+    """:func:`run_all_checks` with the shared reader installed."""
     report = OutputReport()
     run: _StepRunner = (
         _ParallelStepRunner(report, workers) if workers > 1 else _StepRunner(report)
@@ -1614,7 +1753,11 @@ def run_all_checks(  # pylint: disable=too-many-arguments
         "loss_thermal_cost",
         lambda: check_loss_thermal_cost(results_dir, planning, tol=loss_arbitrage_tol),
     )
+    run.drain()  # every check has asked for its inputs by now
+    run("inputs", lambda: check_inputs(planning, results_dir))
     run.finish()
+    if loss_thermal_cost_exposure:
+        join_loss_findings(report.findings, report.indicators)
 
     return report
 
@@ -1677,6 +1820,9 @@ class _StepRunner:
                     f"from sealed {', '.join(stems)})",
                 )
             )
+
+    def drain(self) -> None:
+        """Wait for the steps queued so far (the serial runner has none)."""
 
     def finish(self) -> None:
         """Add the SKIPPED lines and the ``sealed_outputs`` indicator."""
@@ -1741,7 +1887,8 @@ class _ParallelStepRunner(_StepRunner):
     def __call__(self, name: str, call, indicator: str | None = None) -> None:
         self.pending.append((name, call, indicator))
 
-    def finish(self) -> None:
+    def drain(self) -> None:
+        """Run the queued steps and record them in step order."""
         tasks = [
             Task(name, _run_step, (self.ctx, name, call))
             for name, call, _ in self.pending
@@ -1751,4 +1898,7 @@ class _ParallelStepRunner(_StepRunner):
             self.ctx.merge_child(child)
             self._apply(name, out, indicator, child)
         self.pending.clear()
+
+    def finish(self) -> None:
+        self.drain()
         super().finish()

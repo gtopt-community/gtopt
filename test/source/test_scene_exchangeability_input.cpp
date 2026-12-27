@@ -266,6 +266,20 @@ TEST_SUITE("sddp_validity")
       CHECK(ex.reasons[0].find("phases 2-3") != std::string::npos);
       CHECK(ex.reasons[0].find("scene 2 vs scene 1") != std::string::npos);
     }
+    SUBCASE("no aperture_array and no list: no apertures either")
+    {
+      // The SDDP builds one aperture per scenario only for an explicit list.
+      auto planning = exch_input_planning(/*with_apertures=*/false);
+      planning.options.sddp_options.apertures.reset();
+      CHECK(compute_scene_exchange_groups(planning).num_groups() == 3);
+      planning.options.sddp_options.apertures = Array<Uid> {
+          Uid {1},
+          Uid {2},
+          Uid {3},
+      };
+      CHECK(compute_scene_exchange_groups(planning).num_groups() == 1);
+    }
+
     SUBCASE("no apertures, scenes 1 and 2 on the same path")
     {
       const auto planning =

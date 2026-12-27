@@ -337,6 +337,27 @@ def test_starts_and_loose_limits() -> None:
     assert w["fast_start"] is True
 
 
+def test_min_up_times_by_start_type() -> None:
+    """Times by start type: the maximum per type with common thresholds."""
+    gens = [_gen(1, "U_DIE"), _gen(2, "U_GNL"), _gen(3, "W_DIE"), _gen(4, "W_GNL")]
+    limits = {"hot_start_time": 8.0, "cold_start_time": 48.0}
+    ucs = [
+        _uc(1, "U_DIE", min_up_time=6.0, **limits, cold_min_up_time=36.0),
+        _uc(2, "U_GNL", min_up_time=9.0),
+        _uc(3, "W_DIE", min_up_time=6.0, **limits, cold_min_up_time=36.0),
+        _uc(4, "W_GNL", min_up_time=9.0, hot_start_time=4.0, hot_min_up_time=5.0),
+    ]
+    planning = _planning(gens, ucs)
+    merge_fuel_variants(planning)
+    u, w = planning["system"]["commitment_array"]
+    assert (u["hot_start_time"], u["cold_start_time"]) == (8.0, 48.0)
+    assert (u["hot_min_up_time"], u["warm_min_up_time"]) == (9.0, 9.0)
+    assert u["cold_min_up_time"] == 36.0
+    # different thresholds: one time, the longest
+    assert w["min_up_time"] == 36.0
+    assert "cold_min_up_time" not in w
+
+
 def test_initial_state_all_off() -> None:
     gens = [_gen(1, "U_DIE"), _gen(2, "U_GNL")]
     ucs = [

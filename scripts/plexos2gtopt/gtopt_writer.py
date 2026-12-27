@@ -57,6 +57,7 @@ from .entities import (
     CommitmentSpec,
     DecisionVariableSpec,
     DemandSpec,
+    FlowgateSpec,
     FlowRightSpec,
     FlowSpec,
     FuelSpec,
@@ -3569,6 +3570,31 @@ def build_plant_array(
     return out
 
 
+def build_flowgate_array(
+    flowgates: tuple[FlowgateSpec, ...],
+    *,
+    block_count: int = DEFAULT_BLOCK_COUNT,
+    block_layout: tuple[tuple[int, ...], ...] = (),
+) -> list[dict[str, Any]]:
+    """One ``Flowgate`` per :class:`FlowgateSpec` (C++ field order)."""
+    target_len = len(block_layout) if block_layout else block_count
+    out: list[dict[str, Any]] = []
+    for i, f in enumerate(flowgates):
+        entry: dict[str, Any] = {"uid": i + 1, "name": f.name}
+        if f.description:
+            entry["description"] = f.description
+        entry["lines"] = list(f.line_names)
+        if any(c != 1.0 for c in f.coefficients):
+            entry["coefficients"] = list(f.coefficients)
+        for key, values in (("min_flow", f.min_flow), ("max_flow", f.max_flow)):
+            if len(values) == 1:
+                entry[key] = values[0]
+            elif values:
+                entry[key] = [_shape_profile(values, target_len, block_layout)]
+        out.append(entry)
+    return out
+
+
 def synthetic_battery_commitment_refs(system: Mapping[str, Any]) -> list[str]:
     """Batteries whose ``uc_<bat>_gen`` a user constraint references.
 
@@ -4843,6 +4869,12 @@ def build_planning(  # pylint: disable=too-many-arguments
             block_layout=case.bundle.block_layout,
         ),
     }
+    if case.flowgates:
+        system["flowgate_array"] = build_flowgate_array(
+            case.flowgates,
+            block_count=DEFAULT_BLOCK_COUNT * case.bundle.n_days,
+            block_layout=case.bundle.block_layout,
+        )
     # A unit out of service on the first block starts offline, whatever
     # PLEXOS's initial state says (power_based UC would be infeasible).
     start_unavailable_units_offline(system)
@@ -5914,6 +5946,7 @@ __all__ = [
     "build_junction_array",
     "build_line_array",
     "build_options",
+    "build_flowgate_array",
     "build_plant_array",
     "build_planning",
     "build_provenance",

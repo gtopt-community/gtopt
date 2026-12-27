@@ -13,8 +13,18 @@ import csv
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Mapping
+from typing import Any, Dict, List, Mapping, Optional
 
+import numpy as np
+import pandas as pd
+
+from gtopt_expand.operation_table import HM3_PER_M3S_H, seepage_value
+from gtopt_shared.cyclic_reservoirs import (
+    daily_cycle_names,
+    plain_block_stages,
+    reservoir_key,
+    state_reservoirs_warning,
+)
 from gtopt_shared.json_utils import sanitize_inf
 from gtopt_shared.resources import package_data_path
 from gtopt_shared.water_values import (
@@ -48,6 +58,7 @@ class HydroMixin:
     """Hydro / water-rights / LNG / pumped-storage processing."""
 
     parser: Any
+    options: Optional[Dict[str, Any]]
     planning: Dict[str, Any]  # see GTOptWriter.__init__
 
     def _build_cut_water_values(self) -> Dict[str, float]:
@@ -396,7 +407,7 @@ class HydroMixin:
             cenpmax_parser=cenpmax,
             mance_parser=mance,
             block_parser=block,
-            options=options,
+            options=self._cyclic_reservoir_options(options, centrals),
             water_value_resolver=water_value_resolver,
         )
         json_junctions = jw.to_json_array()
@@ -453,6 +464,40 @@ class HydroMixin:
             writer = csv.DictWriter(fh, fieldnames=list(rows[0]))
             writer.writeheader()
             writer.writerows(rows)
+
+    def _cyclic_reservoir_options(
+        self, options: Dict[str, Any], centrals: Any
+    ) -> Dict[str, Any]:
+        """*options*, without ``--daily-cycle-reservoirs`` on plain blocks.
+
+        A daily cycle needs stages whose blocks follow a day (see
+        :func:`plain_block_stages`); else the listed reservoirs stay as in
+        PLP, with a volume state, and one large warning says why.
+        """
+        wanted = daily_cycle_names(options.get("daily_cycle_reservoirs"))
+        names = [
+            str(c["name"])
+            for c in (getattr(centrals, "centrals_of_type", None) or {}).get(
+                "embalse", []
+            )
+            if reservoir_key(str(c["name"])) in wanted
+        ]
+        simulation = self.planning["simulation"]
+        if not names or not simulation.get("stage_array"):
+            return options
+        stages = plain_block_stages(simulation)
+        if not stages:
+            return options
+        _logger.warning(
+            "%s",
+            state_reservoirs_warning(
+                names,
+                stages,
+                "For the daily cycle: --typical-day-volume auto (the stages "
+                "need more than one block).",
+            ),
+        )
+        return {**options, "daily_cycle_reservoirs": "none"}
 
     def process_water_rights(self, options: Dict[str, Any]) -> None:
         """Emit Laja / Maule Stage-2 artifacts.
@@ -1116,21 +1161,21 @@ class HydroMixin:
                 )
 
     def _hoya_inter_stage_means(
-        self, names: List[str]
+        self, names: List[str], *, every_hydrology: bool = False
     ) -> List[float] | Dict[str, Any] | None:
         """Duration-weighted stage means of the hoya-intermedia inflows.
 
         Mirrors PLP's ``QAfluEtaM``/``GetQsLajaM`` (genpdlajam.f:370-446):
         for each stage, the block-duration-weighted mean of the summed
         natural inflows of the intermediate-basin centrals (ABANICO,
-        ANTUCO, CANECOL, TUCAPEL).  Uses the FIRST hydrology column —
-        consistent with ``--first-scenario`` conversions; multi-scenario
-        netting would need scenario-dimensioned schedules (documented
-        as a refinement in the test plan).
+        ANTUCO, CANECOL, TUCAPEL), in the hydrology of each forward
+        scenario.
 
-        Returns a per-stage list (stage 1 first), or ``None`` when the
+        Returns a per-stage list (stage 1 first), a dict with
+        ``by_scenario`` when there are several, or ``None`` when the
         aflce/block data is unavailable (the agreement then falls back
-        to the gross district cap).
+        to the gross district cap).  ``every_hydrology``: ``by_scenario``
+        has one list per column of plpaflce.dat, simulated or not.
         """
         aflce = self.parser.parsed_data.get("aflce_parser")
         blocks = self.parser.parsed_data.get("block_parser")
@@ -1159,32 +1204,43 @@ class HydroMixin:
         if not flows_by_name:
             return None
 
-        def stage_means(h_idx: int) -> List[float]:
+        def stage_means(h_idx: int, by_stage: Mapping[int, int]) -> List[float]:
             means: List[float] = []
             for stage_num in sorted(per_stage):
                 total_dur = 0.0
                 acc = 0.0
+                column = by_stage.get(stage_num, h_idx)
                 for blk_num, dur in per_stage[stage_num]:
                     q = 0.0
                     for fb in flows_by_name.values():
                         row = fb.get(blk_num)
                         if row is not None:
-                            q += row[min(h_idx, len(row) - 1)]
+                            q += row[min(column, len(row) - 1)]
                     acc += dur * q
                     total_dur += dur
                 means.append(acc / total_dur if total_dur > 0 else 0.0)
             return means
 
-        # Map the emitted forward scenarios to hydrology columns (the
-        # scenario entries carry the 1-based PLP hydrology index).
+        if every_hydrology:
+            return {
+                "first": stage_means(0, {}),
+                "by_scenario": [stage_means(h, {}) for h in range(num_h)],
+            }
+
+        # Map the emitted forward scenarios to hydrology columns, as
+        # AflceWriter does: the scenario carries the 0-based column of its
+        # first stage, plpidsim.dat advances it every January.
+        stage_maps = (self.options or {}).get("_hydrology_stage_maps") or {}
         scenarios = self._forward_scenarios()
         by_scenario: List[List[float]] = []
         for sc in scenarios:
             h = sc.get("hydrology")
-            h_idx = (int(h) - 1) if isinstance(h, (int, float)) and int(h) >= 1 else 0
-            by_scenario.append(stage_means(min(h_idx, num_h - 1)))
+            h_idx = int(h) if isinstance(h, (int, float)) and int(h) >= 0 else 0
+            by_scenario.append(
+                stage_means(min(h_idx, num_h - 1), stage_maps.get(sc.get("uid")) or {})
+            )
         if not by_scenario:
-            by_scenario = [stage_means(0)]
+            by_scenario = [stage_means(0, {})]
         if len(by_scenario) > 1:
             return {"first": by_scenario[0], "by_scenario": by_scenario}
         return by_scenario[0]
@@ -1264,6 +1320,74 @@ class HydroMixin:
             for seg in (raw or segments)
         ]
 
+    def _inject_lake_floor(
+        self, cfg: Dict[str, Any], lake: str, output_dir: Path
+    ) -> None:
+        """Volume *lake* must hold at the end of each stage [hm³].
+
+        ``laja_floor_stages``: the least volume from which the hard minimum
+        volumes (``plpmanem.dat``) of the later stages are met with no
+        release, in every hydrology of the case followed on its own.
+        Irrigation takes water above it only, so a required delivery never
+        makes a later stage infeasible.
+        """
+        system = self.planning["system"]
+        reservoir = next(
+            (r for r in system.get("reservoir_array", []) if r.get("name") == lake),
+            None,
+        )
+        if reservoir is None:
+            return
+        flow = next(
+            (f for f in system.get("flow_array", []) if f.get("junction") == lake),
+            None,
+        )
+        if flow is not None:
+            cfg["inflow_ref_laja"] = str(flow["name"])
+        sim = self.planning.get("simulation", {})
+        blocks = sim.get("block_array", [])
+        emin: Any = reservoir.get("emin", 0.0)
+        by_block: Dict[int, float] = {}
+        if isinstance(emin, str):
+            table = pd.read_parquet(output_dir / "Reservoir" / f"{emin}.parquet")
+            table = table[table["uid"] == reservoir["uid"]]
+            by_block = dict(zip(table["block"].astype(int), table["value"]))
+            emin = 0.0
+        elif not isinstance(emin, (int, float)):
+            return
+        aflce = self.parser.parsed_data.get("aflce_parser", None)
+        series = aflce.get_flow_by_name(lake) if aflce else None
+        rows = (
+            {int(b): row for b, row in zip(series["block"], series["flow"])}
+            if series
+            else {}
+        )
+        segments = cfg.get("filtration_segments") or []
+        floors: list[float] = []
+        # At the end of the stage, one value per hydrology, back in time.
+        need = np.zeros(1)
+        for stage in reversed(sim.get("stage_array", [])):
+            first = int(stage.get("first_block", 0))
+            count = int(stage.get("count_block", -1))
+            mine = blocks[first:] if count < 0 else blocks[first : first + count]
+            uids = [int(b["uid"]) for b in mine]
+            hours = [float(b["duration"]) for b in mine]
+            lows = [by_block.get(u, float(emin)) for u in uids]
+            need = np.maximum(need, lows[-1])
+            floors.append(float(need.max()))
+            inflow = np.zeros(1)
+            if all(u in rows for u in uids):
+                inflow = np.asarray(
+                    sum(rows[u] * h for u, h in zip(uids, hours)) / sum(hours),
+                    dtype=float,
+                )
+            leak = np.array(
+                [seepage_value(segments, v) if segments else 0.0 for v in need]
+            )
+            net = (inflow - leak) * HM3_PER_M3S_H * sum(hours)
+            need = np.maximum(need - net, max(lows))
+        cfg["laja_floor_stages"] = floors[::-1]
+
     def _raw_seepage_segments(self, embalse: str) -> list[Dict[str, Any]] | None:
         """plpfilemb.dat segments of @p embalse as read (no converter
         fix), or ``None`` when the file has no entry for it."""
@@ -1304,6 +1428,11 @@ class HydroMixin:
             entity = frs.get(anchor)
             if entity is not None:
                 district["anchor_flow_right"] = anchor
+                if isinstance(entity.get("fmax"), (int, float)):
+                    district["anchor_capacity"] = float(entity["fmax"])
+                if self._offtakes_available(cfg):
+                    # fmin 0 and no target: the cost never applied.
+                    entity.pop("fcost", None)
                 injection = district.get("injection")
                 if injection:
                     entity["junction_b"] = injection
@@ -1313,6 +1442,16 @@ class HydroMixin:
                 # (e.g. RieTucapel): the district's category FlowRights
                 # withdraw consumptively at the district's own junction.
                 district["anchor_junction"] = name
+
+    @staticmethod
+    def _offtakes_available(cfg: Mapping[str, Any]) -> bool:
+        """``offtake_requirement = available`` (gtopt_expand.irrigation_model)."""
+        from gtopt_expand import irrigation_model  # noqa: PLC0415
+
+        return (
+            irrigation_model.resolve(cfg)["offtake_requirement"] == "available"
+            and irrigation_model.resolve_sign_form(cfg) == irrigation_model.BALANCE_COST
+        )
 
     def _central_out_stages(self, name: str) -> list[int]:
         """Stages (1-based) with a block where *name* has Pmax 0 (plpmance)."""
@@ -1336,6 +1475,98 @@ class HydroMixin:
             if out.intersection(blocks[first:last]):
                 stages.append(number)
         return stages
+
+    def _central_flow_caps(self, name: str) -> list[float]:
+        """Smallest turbine flow capacity of *name* in each stage [m³/s].
+
+        ``Pmax / Rendi``, with the ``plpmance.dat`` maintenance; empty when
+        the turbine or its generator is not in the case.
+        """
+        system = self.planning["system"]
+        turbine = next(
+            (t for t in system.get("turbine_array", []) if t.get("name") == name), None
+        )
+        parsed = getattr(getattr(self, "parser", None), "parsed_data", None) or {}
+        central_parser = parsed.get("central_parser")
+        central = central_parser.get_central_by_name(name) if central_parser else None
+        rate = (turbine or {}).get("production_factor")
+        if not central or not isinstance(rate, (int, float)) or rate <= 0.0:
+            return []
+        base = float(central.get("pmax", 0.0) or 0.0)
+        mance_parser = parsed.get("mance_parser")
+        mance = mance_parser.get_mance_by_name(name) if mance_parser else None
+        by_block = (
+            {
+                int(b): float(v)
+                for b, v in zip(mance.get("block", []), mance.get("pmax", []))
+            }
+            if mance
+            else {}
+        )
+        sim = self.planning.get("simulation", {})
+        blocks = [int(b["uid"]) for b in sim.get("block_array", [])]
+        caps = []
+        for stage in sim.get("stage_array", []):
+            first = int(stage.get("first_block", 0))
+            count = int(stage.get("count_block", -1))
+            last = len(blocks) if count < 0 else first + count
+            pmax = min(
+                (by_block.get(b, base) for b in blocks[first:last]), default=base
+            )
+            caps.append(pmax / float(rate))
+        return caps
+
+    def _inject_district_sources(self, cfg: Dict[str, Any], plant: str = "") -> None:
+        """Natural inflows above every offtake, and whether *plant* feeds it.
+
+        Walks up the waterways, turbines and carried offtakes from the
+        offtake junction.  ``upstream_flow_refs``: the Flow elements above
+        it, lakes left out (their water is stored).  ``fed_by_colbun``: every
+        way down from an inflow or a lake goes through the turbine *plant*.
+        """
+        system = self.planning["system"]
+        incoming: Dict[str, list[Dict[str, Any]]] = {}
+        for key in ("waterway_array", "turbine_array"):
+            for arc in system.get(key, []):
+                if arc.get("junction_a") and arc.get("junction_b"):
+                    incoming.setdefault(str(arc["junction_b"]), []).append(
+                        {**arc, "_turbine": key == "turbine_array"}
+                    )
+        inflows: Dict[str, list[str]] = {}
+        for flow in system.get("flow_array", []):
+            inflows.setdefault(str(flow.get("junction", "")), []).append(
+                str(flow["name"])
+            )
+        lakes = {str(r.get("junction", "")) for r in system.get("reservoir_array", [])}
+
+        def above(node: str, closed: str) -> tuple[list[str], bool]:
+            """``(inflows, a lake or an inflow is reached)``."""
+            found: list[str] = []
+            reached = False
+            seen: set[str] = set()
+            todo = [node]
+            while todo:
+                here = todo.pop()
+                if here in seen:
+                    continue
+                seen.add(here)
+                if here in lakes:
+                    reached = True
+                    continue
+                found += inflows.get(here, [])
+                for arc in incoming.get(here, []):
+                    if arc["_turbine"] and closed and arc.get("name") == closed:
+                        continue
+                    todo.append(str(arc["junction_a"]))
+            return found, reached or bool(found)
+
+        for district in cfg.get("districts", []):
+            node = str(district.get("anchor_junction") or district.get("name", ""))
+            flows, reached = above(node, "")
+            if flows:
+                district["upstream_flow_refs"] = flows
+            if plant and reached and not above(node, plant)[1]:
+                district["fed_by_colbun"] = True
 
     def _inject_district_rivers(self, cfg: Dict[str, Any]) -> None:
         """River and canal of the offtakes fed only by their own river.
@@ -1429,7 +1660,12 @@ class HydroMixin:
                 "the per-hydrology net lake requirement (qdefm)",
             )
             self._inject_district_anchors(cfg)
+            self._inject_district_sources(cfg)
+            outlet_stages = self._central_flow_caps(str(cfg.get("central_laja", "")))
+            if outlet_stages:
+                cfg["laja_outlet_stages"] = outlet_stages
             self._inject_seepage_ref(cfg, str(cfg.get("central_laja", "")))
+            self._inject_lake_floor(cfg, str(cfg.get("central_laja", "")), output_dir)
             self._require_irrigation_refs(
                 cfg,
                 "laja",
@@ -1539,6 +1775,12 @@ class HydroMixin:
                     cfg["invernada_tunnel_cap"] = cap
             self._inject_district_anchors(cfg)
             self._inject_district_rivers(cfg)
+            self._inject_district_sources(cfg, str(cfg.get("central_colbun", "")))
+            outlet = self._anchor_waterway_fmax(
+                str(cfg.get("anchor_gen_ref_maule", ""))
+            )
+            if outlet is not None:
+                cfg["maule_outlet_cap"] = outlet
             out = self._central_out_stages(str(cfg.get("central_colbun", "")))
             if out:
                 cfg["colbun_out_stages"] = out
@@ -1722,7 +1964,7 @@ class HydroMixin:
             if isinstance(means, dict)
             else [list(means)]
         )
-        scenarios = self._forward_scenarios() or [{"uid": 1, "hydrology": 1}]
+        scenarios = self._forward_scenarios() or [{"uid": 1, "hydrology": 0}]
         upstream = self._colbun_upstream_storage(cfg, lcfg)
         if upstream is None:
             return
@@ -1957,6 +2199,10 @@ class HydroMixin:
           rows.
         * ``q_hoya_inter_maule`` / ``q_afl_invernada`` — per-stage
           scenario means used to classify the Invernada deficit stages.
+        * ``q_hoya_by_hydrology`` / ``q_invernada_by_hydrology`` /
+          ``q_maule_by_hydrology`` and ``v_min_invernada`` /
+          ``v_max_invernada`` — data of the irrigation reserve
+          (``maule_undelivered = reserve``).
         """
         central_inv = str(cfg.get("central_invernada", ""))
         inflow = self._flow_element_name(central_inv)
@@ -2013,6 +2259,22 @@ class HydroMixin:
         q_afl = self._scenario_mean_series(self._hoya_inter_stage_means([central_inv]))
         if q_afl is not None:
             cfg["q_afl_invernada"] = q_afl
+        for key, names in (
+            ("q_hoya", basins),
+            ("q_invernada", [central_inv]),
+            ("q_maule", [central_maule]),
+        ):
+            means = self._hoya_inter_stage_means(names, every_hydrology=True)
+            if means is not None:
+                cfg[f"{key}_by_hydrology"] = (
+                    means["by_scenario"] if isinstance(means, dict) else [means]
+                )
+        for rsv in self.planning["system"].get("reservoir_array", []):
+            if str(rsv.get("name", "")) == central_inv:
+                for key, field in (("v_min", "emin"), ("v_max", "emax")):
+                    if isinstance(rsv.get(field), (int, float)):
+                        cfg[f"{key}_invernada"] = float(rsv[field])
+                break
 
     def _stage_block_durations(self) -> list[list[float]]:
         """Block durations [h] of each emitted stage, in stage order.

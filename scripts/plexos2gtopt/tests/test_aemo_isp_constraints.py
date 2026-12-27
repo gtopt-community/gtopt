@@ -490,7 +490,7 @@ def test_hydrogen_demand_mode(ccase: tuple[Path, Path]) -> None:
     sys_ = case.planning["system"]
     assert "carrier_converter_array" not in sys_
     ely = next(d for d in sys_["demand_array"] if d["name"] == "ELY1")
-    assert ely["fcost"] == 0
+    assert ely["sink_price"] == 0 and "fcost" not in ely
     uc = next(u for u in _ucs(case).values() if "H2" in u["name"])
     assert 'demand("ELY1").load' in uc["expression"]
     assert "= 72" in uc["expression"]

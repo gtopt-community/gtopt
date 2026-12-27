@@ -122,6 +122,12 @@ struct StorageOptions
   /// use_state_variable=false.
   bool daily_cycle {false};
 
+  /// Every stage of a `daily_cycle` storage starts at `eini` (limited to
+  /// the band of the stage) and closes there: a pond with a known level
+  /// and no carry-over.  Without it only the first stage reads `eini`, and
+  /// the start level of a periodic stage or of a later phase is free.
+  bool cycle_at_eini {false};
+
   /// Form of this stage's `storage_close` row (`Battery.cycle_close`,
   /// cycle_close.hpp): `equal` (`efin == eini`), `le` (`efin <= eini`)
   /// or `none` (no row).  Unset: `equal`, unless
@@ -1064,6 +1070,25 @@ public:
     // Initial level: `StorageOptions::eini` over the element's field.
     const auto elem_eini = opts.eini ? opts.eini : storage_eini();
 
+    // Level at which a `cycle_at_eini` storage starts, and closes, this
+    // stage: `eini` within the band of the stage.
+    const auto cycle_level = [&]() -> std::optional<Real>
+    {
+      const bool closes =
+          opts.cycle_close.value_or(CycleClose::equal) == CycleClose::equal
+          && !opts.prev_close_none;
+      if (!opts.cycle_at_eini || !opts.daily_cycle || !elem_eini || !closes) {
+        return std::nullopt;
+      }
+      // First and last block: the level is both the start and the end.
+      const double low = std::max(sini_lowb, efin_block_lowb);
+      const double high =
+          std::min(stage_emax,
+                   std::get<0>(sc.block_maxmin_at(
+                       stage, blocks.back(), emax, emin, stage_capacity)));
+      return std::clamp(*elem_eini, std::min(low, high), high);
+    }();
+
     // Determine the initial-energy column (vicol / eini):
     //
     //  ┌─────────────────────┬──────────────────────────────────────────────┐
@@ -1147,8 +1172,9 @@ public:
       // eini bounds are in LP (scaled) units.  A daily_cycle storage on
       // a periodic stage (`periodic_storage`) has a free start level
       // (`eini` ignored).
-      const auto eini_pin =
-          free_cycle_start ? std::optional<Real> {} : elem_eini;
+      const auto eini_pin = cycle_level ? cycle_level
+          : free_cycle_start            ? std::optional<Real> {}
+                                        : elem_eini;
       const double eini_lowb =
           eini_pin.value_or(opts.free_level ? level_floor : stage_emin);
       const double eini_uppb = commissioning ? eini_pin.value_or(stage_emin)
@@ -1195,13 +1221,14 @@ public:
         chain_row[efin_cols.at(prev_ctx)] += -w_prev;
         cycle_chain_rows[stg_ctx] = lp.add_row(std::move(chain_row));
         eicol_fresh = true;
-      } else if (free_cycle_start && !opts.break_stage_chain) {
+      } else if ((free_cycle_start || cycle_level) && !opts.break_stage_chain) {
         // daily_cycle storage on a periodic stage (`periodic_storage`):
-        // the period wraps, the start level is a fresh free column (not
-        // the previous stage's end level — the storage is not a state).
+        // the period wraps, the start level is a fresh column (not the
+        // previous stage's end level — the storage is not a state), free
+        // unless `cycle_at_eini` gives it.
         eicol = lp.add_col({
-            .lowb = sini_lowb,
-            .uppb = stage_emax,
+            .lowb = cycle_level.value_or(sini_lowb),
+            .uppb = cycle_level.value_or(stage_emax),
             .cost_scale_type = ConstraintScaleType::Energy,
             .scale = energy_scale,
             .class_name = opts.class_name,
@@ -1250,8 +1277,8 @@ public:
           sc,
           lp,
           {
-              .lowb = sini_lowb,
-              .uppb = stage_emax,
+              .lowb = linked ? sini_lowb : cycle_level.value_or(sini_lowb),
+              .uppb = linked ? stage_emax : cycle_level.value_or(stage_emax),
               .cost_scale_type = ConstraintScaleType::Energy,
               .scale = energy_scale,
               .class_name = opts.class_name,

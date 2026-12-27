@@ -27,6 +27,7 @@ from gtopt_shared.solution_csv import (
     resolve_objective,
     run_planning,
 )
+from .water_rights import right_penalties
 
 
 # Known output file patterns (relative to the output directory) that the
@@ -39,6 +40,7 @@ _FAIL_PATH = "Demand/fail_sol"
 _BAL_DUAL = "Bus/balance_dual"
 _FLOW_PATH = "Line/flow_sol"
 _SOC_PATH = "Battery/vfin_sol"
+_RIGHT_PATH = "FlowRight/flow_sol"
 _SOLUTION = "solution"
 
 # Group labels used when breaking down totals by technology.  Since the
@@ -275,6 +277,12 @@ def summarize_output_dict(
         - ``lmp_min`` / ``lmp_max`` / ``lmp_mean`` (float | None) — from
           Bus/balance_dual [USD/MWh]; the mean is over the buses, weighted by
           hours and probability
+        - ``water_right_penalties`` (dict[str, float]) — per FlowRight, the
+          priced shortfall or use [USD, expected, discounted]: a model term,
+          not part of ``total_cost_generation``
+        - ``total_water_right_penalty`` (float) — their sum [USD]
+        - ``water_right_undelivered_hm3`` (dict[str, float]) — water missing
+          to each right [hm3, expected]
         - ``n_blocks`` (int) — number of (scenario, stage, block) rows in Generator/generation_sol
     """
     outputs = results.get("outputs", {})
@@ -300,6 +308,9 @@ def summarize_output_dict(
         "lmp_max": None,
         "lmp_mean": None,
         "n_blocks": 0,
+        "water_right_penalties": {},
+        "total_water_right_penalty": 0.0,
+        "water_right_undelivered_hm3": {},
     }
 
     objective = resolve_objective(solution, scale_objective=scale_objective)
@@ -356,6 +367,16 @@ def summarize_output_dict(
             summary["total_cost_generation"] = _dispatch_cost(
                 df, _rows_to_df(srmc), periods
             )
+
+    # Water rights: penalties and missing water, apart from the cost.
+    rights = _find_path(outputs, _RIGHT_PATH)
+    if rights is not None and periods.known:
+        found = right_penalties(
+            results["planning"], _melted(_rows_to_df(rights)), periods.weights
+        )
+        summary["water_right_penalties"] = found["penalty"]
+        summary["total_water_right_penalty"] = float(sum(found["penalty"].values()))
+        summary["water_right_undelivered_hm3"] = found["undelivered"]
 
     # Load
     load = _find_path(outputs, _LOAD_PATH)

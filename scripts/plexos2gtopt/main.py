@@ -56,6 +56,9 @@ from gtopt_shared.state_snapshot import (
 from gtopt_shared.source_versions import add_source_version_argument
 from gtopt_shared.check_options import parse_args_checked
 
+from ._flowgates import LINE_GROUP_LIMIT_MODES
+from ._uc_hydro_native import HYDRO_UC_MODES
+from ._uc_exact_native import NATIVE_UC_MODES
 from ._uc_simplify import AUXILIARY_UC_MODES
 from ._battery_self_discharge import BATTERY_SELF_DISCHARGE_MODES
 from ._bess_reserve import BESS_ENERGY_USAGE_MODES
@@ -76,6 +79,7 @@ from ._contingency import (
     STE_SEASONS,
 )
 from ._ctf_offline import CTF_OFFLINE_MODES
+from ._day_limits import FUEL_DAY_LIMIT_MODES
 from ._provision_cost import (
     AWARD_SOURCES,
     OFFER_GRANULARITIES,
@@ -162,6 +166,12 @@ PLEXOS_LEGACY_PROFILES: dict[str, tuple[LegacyToggle, ...]] = {
             ("--bess-reserve",),
         ),
         LegacyToggle(
+            "plexos_hydro_ucs",
+            "plexos",
+            "river rules as power of the plant (spilled water does not count)",
+            ("--plexos-hydro-ucs",),
+        ),
+        LegacyToggle(
             "reserve_provision_cost",
             "ceiling",
             "reserve provision priced at the offer ceiling theta_ref*(1+m), "
@@ -240,6 +250,13 @@ PLEXOS_LEGACY_PROFILES: dict[str, tuple[LegacyToggle, ...]] = {
             ("--auxiliary-ucs",),
         ),
         LegacyToggle(
+            "plexos_native_ucs",
+            "ramps",
+            "only the ramp, charge-source and never-binding rows leave the "
+            "user constraints",
+            ("--plexos-native-ucs",),
+        ),
+        LegacyToggle(
             "battery_schedules",
             "fixed",
             "the operator's fixed battery programs (GEN_BAT_* / LOAD_BAT_* "
@@ -273,6 +290,13 @@ PLEXOS_LEGACY_PROFILES: dict[str, tuple[LegacyToggle, ...]] = {
             "signed-flow loss rows as tangents (underestimate the loss), not "
             "the P2L pieces",
             ("--line-losses-pwl",),
+        ),
+        LegacyToggle(
+            "fuel_day_limits",
+            "constraints",
+            "daily fuel caps as user constraints (Diesel_OffTakeDay: 1/24 of "
+            "the cap in every hour)",
+            ("--fuel-day-limits",),
         ),
     ),
 }
@@ -695,6 +719,19 @@ def _add_hydro_network_arguments(parser: argparse.ArgumentParser) -> None:
             "(RALCOramp_max_e*), at the energy the same water would give in "
             "the turbines, so spilling cannot bypass the limit (default: off, "
             "generation only, as PLEXOS writes the rows)"
+        ),
+    )
+    group.add_argument(
+        "--plexos-hydro-ucs",
+        dest="plexos_hydro_ucs",
+        choices=HYDRO_UC_MODES,
+        default=HYDRO_UC_MODES[0],
+        help=(
+            "river rules that PLEXOS writes as power of a plant (Pangue, "
+            "Angostura and Machicura smallest flow, Ralco daily drawdown): "
+            "'flow' = limits on the water in m3/s, turbined plus spilled; "
+            "'plexos' (--legacy-profile cen) = the PLEXOS rows in MW "
+            "(default: %(default)s)"
         ),
     )
     add_daily_cycle_argument(
@@ -2276,6 +2313,20 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--fuel-day-limits",
+        choices=FUEL_DAY_LIMIT_MODES,
+        default=FUEL_DAY_LIMIT_MODES[0],
+        help=(
+            "Daily fuel caps (Gas_MaxOpDay<X>_<owner>, FueMaxOffDay_<fuel>, "
+            "fuel rows with an RHS Day as Diesel_OffTakeDay).  'native' "
+            "(DEFAULT) = max_offtake_day of the Fuel, or of a FuelGroup for "
+            "several fuels, with the gas day from 06:00; a row that is not "
+            "the whole burn of its fuels stays a constraint.  'constraints' "
+            "(--legacy-profile cen) = user constraints, as before (an RHS Day "
+            "row: 1/24 of the cap in every hour)"
+        ),
+    )
+    parser.add_argument(
         "--el1-soft-caps",
         action=argparse.BooleanOptionalAction,
         default=False,
@@ -2795,6 +2846,33 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--line-group-limits",
+        choices=LINE_GROUP_LIMIT_MODES,
+        default=LINE_GROUP_LIMIT_MODES[0],
+        help=(
+            "Hard PLEXOS user constraints on the flows of two or more lines "
+            "and nothing else.  'flowgate' (default): written as native "
+            "flowgates (flowgate_array), the two directions of one line "
+            "group in one element with min_flow and max_flow; same optimum.  "
+            "'uc': kept as user constraints"
+        ),
+    )
+    parser.add_argument(
+        "--plexos-native-ucs",
+        choices=NATIVE_UC_MODES,
+        default=NATIVE_UC_MODES[0],
+        help=(
+            "PLEXOS user constraints written as fields of the gtopt elements.  "
+            "'all' (default): also the rows that one field states exactly "
+            "(status = 0, startup <= 0, one configuration at a time, the "
+            "total output of a plant, the flow of one line, a machine whose "
+            "status is the sum of its configurations); the optimum "
+            "does not change.  'ramps': only ramps and battery charge "
+            "sources, and the caps that never bind are dropped (set by "
+            "--legacy-profile cen).  'none': every row stays a user constraint"
+        ),
+    )
+    parser.add_argument(
         "--plexos-aux-batteries",
         choices=AUX_BATTERY_MODES,
         default=AUX_BATTERY_MODES[0],
@@ -3201,6 +3279,7 @@ def main(argv: list[str] | None = None) -> None:
         "el1_soft_caps": getattr(args, "el1_soft_caps", False),
         "gas_maxopday_window": getattr(args, "gas_maxopday_window", "gas-day"),
         "gas_maxopday_last_day": getattr(args, "gas_maxopday_last_day", "prorate"),
+        "fuel_day_limits": getattr(args, "fuel_day_limits", FUEL_DAY_LIMIT_MODES[0]),
         "bess_energy_usage": getattr(
             args, "bess_energy_usage", BESS_ENERGY_USAGE_MODES[0]
         ),
@@ -3250,6 +3329,10 @@ def main(argv: list[str] | None = None) -> None:
             args, "plexos_aux_batteries", AUX_BATTERY_MODES[0]
         ),
         "auxiliary_ucs": getattr(args, "auxiliary_ucs", AUXILIARY_UC_MODES[0]),
+        "line_group_limits": getattr(
+            args, "line_group_limits", LINE_GROUP_LIMIT_MODES[0]
+        ),
+        "plexos_native_ucs": getattr(args, "plexos_native_ucs", NATIVE_UC_MODES[0]),
         "battery_schedules": getattr(
             args, "battery_schedules", BATTERY_SCHEDULE_MODES[0]
         ),
@@ -3291,6 +3374,7 @@ def main(argv: list[str] | None = None) -> None:
         "use_water_travel_time": getattr(args, "use_water_travel_time", None),
         "flow_ramp": list(getattr(args, "flow_ramp", None) or []),
         "ralco_budget_spill": bool(getattr(args, "ralco_budget_spill", False)),
+        "plexos_hydro_ucs": getattr(args, "plexos_hydro_ucs", HYDRO_UC_MODES[0]),
         "daily_cycle_reservoirs": getattr(args, "daily_cycle_reservoirs", None),
         "regulation_ponds_table": getattr(args, "regulation_ponds_table", None),
         "regulation_default_hours": getattr(args, "regulation_default_hours", 4.0),

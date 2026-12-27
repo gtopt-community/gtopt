@@ -280,7 +280,10 @@ struct Reservoir
 
   /// Enable PLP-style daily cycle operation (see Battery::daily_cycle).
   /// Default for reservoirs is false (disabled); can be enabled explicitly
-  /// for small reservoirs that operate on a daily cycle.
+  /// for small reservoirs that operate on a daily cycle.  With `eini`,
+  /// every stage starts and ends at that volume (limited to the band of
+  /// the stage); without it the level of each stage is free.  The
+  /// reservoir is not a state: cuts do not carry a coefficient on it.
   OptBool daily_cycle {};
 
   /// Form of the per-stage `storage_close` row of a reservoir without a

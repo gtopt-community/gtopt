@@ -249,7 +249,8 @@ def _compressors(
                         "name": dname,
                         "bus": cs["bus"],
                         "lmax": cs.get("rating_mw", 5.0),
-                        "fcost": 0.0,
+                        # idle motor rating is not unserved load
+                        "sink_price": 0.0,
                     }
                 )
                 b.add_uc(

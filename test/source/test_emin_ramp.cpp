@@ -410,7 +410,11 @@ TEST_CASE("emin ramp under SDDP: same floor in every scene")  // NOLINT
     const std::vector<double> want = ramp == Ramp::rate
         ? std::vector<double> {2.5, 3.0, 3.5}
         : std::vector<double> {3.0, 4.0, 5.0};
-    PlanningLP plp(make_case(ramp, /*sddp=*/true));
+    auto planning = make_case(ramp, /*sddp=*/true);
+    // The `monolithic` build keeps the collections read below; with
+    // constant inflows SDDP would refuse it.
+    planning.options.model_options.lp_reduction = false;
+    PlanningLP plp(std::move(planning));
     REQUIRE(plp.simulation().scenes().size() == 3);
     for (std::size_t scene = 0; scene < 3; ++scene) {
       for (std::size_t phase = 0; phase < 3; ++phase) {

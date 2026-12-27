@@ -381,7 +381,7 @@ def classify_security_row(
     return "lodf_cut"
 
 
-def _scheduled(uc: Mapping[str, Any]) -> bool:
+def is_scheduled_row(uc: Mapping[str, Any]) -> bool:
     """Whether a security row binds only in some periods: a non-boolean
     ``active`` (per-stage / per-block schedule or a file) or an ``rhs``
     profile with open (never-binding) entries.  An always-on native
@@ -399,7 +399,9 @@ def _scheduled(uc: Mapping[str, Any]) -> bool:
 def _replaceable(uc: Mapping[str, Any], kind: str) -> bool:
     """An always-active ``lodf_rating`` row: the native N-1 replaces it."""
     return (
-        kind == "lodf_rating" and uc.get("active", True) is True and not _scheduled(uc)
+        kind == "lodf_rating"
+        and uc.get("active", True) is True
+        and not is_scheduled_row(uc)
     )
 
 
@@ -414,7 +416,7 @@ def drop_lodf_rating_rows(
     (``lodf_rating``, the rows :func:`sd_lodf_pairs` turns into
     contingencies); keep every other row: inactive ``lodf_rating`` rows,
     and scheduled ones (``active`` schedule or windowed ``rhs``, see
-    :func:`_scheduled`), since an always-on contingency would add rows in
+    :func:`is_scheduled_row`), since an always-on contingency would add rows in
     the periods the PCP left free.
 
     Returns the kept rows and the counts of the security rows: per kind
@@ -442,7 +444,7 @@ def drop_lodf_rating_rows(
         if _replaceable(uc, kind):
             counts["replaced"] += 1
             continue
-        if kind == "lodf_rating" and active and _scheduled(uc):
+        if kind == "lodf_rating" and active and is_scheduled_row(uc):
             counts["kept_scheduled"] += 1
         kept.append(uc)
         counts["kept"] += 1

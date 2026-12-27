@@ -463,6 +463,12 @@ auto SDDPMethod::load_cuts(const std::string& filepath,
   {
     return std::unexpected(std::move(*err));
   }
+  if (auto err = multi_scenario_cut_load_error(
+          planning_lp().simulation(),
+          std::format("loading cuts from '{}'", filepath)))
+  {
+    return std::unexpected(std::move(*err));
+  }
   // Ensure ``m_cut_store_`` is sized before passing it as the
   // ``cut_store`` argument to ``load_cuts_parquet`` — without this,
   // callers that invoke ``load_cuts`` directly on a freshly-constructed
@@ -538,6 +544,16 @@ auto SDDPMethod::load_scene_cuts_from_directory(const std::string& directory)
           std::format("loading cuts from directory '{}'", directory)))
   {
     return std::unexpected(std::move(*err));
+  }
+  // A directory without cut files has nothing to refuse (the first run of a
+  // `--hot-start` command line starts cold).
+  if (has_scene_cut_files(directory)) {
+    if (auto err = multi_scenario_cut_load_error(
+            planning_lp().simulation(),
+            std::format("loading cuts from directory '{}'", directory)))
+    {
+      return std::unexpected(std::move(*err));
+    }
   }
   // record the loaded cuts in the store so a `replace`
   // save and the cascade transition keep them.  Not under `append`: the

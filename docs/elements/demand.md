@@ -116,6 +116,20 @@ sink has no failure column:
 
 When expandable, the capacity column of §5.11 bounds the load.
 
+*Free curtailment or optional consumption.*  `fcost: 0` is a load to
+serve that is curtailed for free: what it does not get is in `fail_sol`.
+`sink_price: 0` is optional consumption (a managed charger, an
+electrolyser, a surplus absorber): idle capacity is not reported.  Both
+give the same optimum, also with `lmin`, an `lmax` schedule, an
+expansion, `emin` and a user constraint on `load`.  There are three
+differences:
+
+- With `emin_mode: "lman"` and no `ecost`, the reward falls back to
+  `fcost` (0, so no extra load), but for a sink to `demand_fail_cost`:
+  set `ecost`.
+- A sink has no `demand('x').fail` for user constraints.
+- A sink ignores `fail_segments`.
+
 **Minimum energy (`emin`, `emin_mode`)**
 
 `emin` $`E^{\min}_{d,t}`$ [MWh] asks for an energy floor per stage
@@ -141,8 +155,8 @@ hard, infeasible when $`E^{\min}`$ exceeds
 $`\sum_b \Delta_b\, \overline{L}_{d,t,b}`$.  The served load stays in
 $`[\underline{L}, \overline{L}]`$, so the floor is part of the
 ordinary demand, not on top of it, and the load may exceed it.  Use it for a flexible load with an
-energy need (a managed EV fleet: `lmax` = plugged chargers, `fcost: 0`
-so idle charger headroom is not curtailment).
+energy need (a managed EV fleet: `lmax` = plugged chargers,
+`sink_price: 0` so idle charger headroom is not unserved load).
 
 *`lman` (legacy PLP).*  PLP's managed demand: per block an EXTRA load
 $`m_{d,s,t,b} \in [0, E^{\min}_{d,t} / \Delta_b]`$ (column `lman`),
@@ -185,7 +199,7 @@ dual, `_cost` reduced cost of the column; selected with
 |------|-------|---------|---------|
 | `load_sol` | MW | Served load | default |
 | `load_cost` | \$/MWh | Reduced cost of the load column | reduced costs; not with `fail_segments` or `demand_fail_rhs_shift` |
-| `fail_sol` | MW | Unserved load, `lmax − load` (with a profile, `min(profile × capacity, lmax) − load`) | default; priced failure only: a demand whose curtailment costs 0 (`fcost` and `demand_fail_cost` both 0) can be shed and is not listed here nor in the `unserved_demand` indicator; compare `load_sol` with `lmax` |
+| `fail_sol` | MW | Unserved load, `lmax − load` (with a profile, `min(profile × capacity, lmax) − load`) | default, whatever the price: a load curtailed for free (`fcost` or `demand_fail_cost` 0) is listed and counts in the `unserved_demand` indicator. Not for a battery's charge demand, the unpriced input of a Converter or a Pump, a `sink_price` or `forced` demand, or a load without `lmax` and `capacity` |
 | `fail_seg1_sol`, `fail_seg2_sol`, … | MW | Unserved load per failure tranche | `fail_segments` (two or more) |
 | `capacity_dual` | \$/MWh | Dual of `load ≤ capainst` | default; capacity column |
 | `emin_dual` | \$/MWh | Dual of the stage minimum-energy row | default; `emin` without `emin_period` |

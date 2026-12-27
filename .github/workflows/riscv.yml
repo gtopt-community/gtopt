@@ -44,8 +44,10 @@ jobs:
         with:
           platforms: riscv64
 
-      # The pinned HiGHS-dse fork is fetched and built by the superbuild
-      # (FindHiGHS.cmake default) — no prebuilt riscv64 HiGHS exists.
+      # No prebuilt riscv64 HiGHS exists: the pinned HiGHS-dse fork
+      # (tools/highs_pin.sh) is built first, without HiPO (its OpenBLAS
+      # is too slow to build under emulation; the smoke case is an LP
+      # for the simplex).
       # GTOPT_BUILD_TESTS=OFF: the ~300 MB test binary under emulation
       # would dominate the job; the smoke case covers solver + CSV I/O.
       # cycle_close_1b_le writes CSV outputs (output_format: csv), so the
@@ -76,7 +78,22 @@ jobs:
                 done
                 return 1
               }
+              . tools/highs_pin.sh
+              fetch_highs() {
+                test -d /tmp/highs/.git || git init -q /tmp/highs
+                git -C /tmp/highs fetch -q --depth 1 \
+                  "$HIGHS_FORK_URL" "$HIGHS_FORK_COMMIT"
+                git -C /tmp/highs checkout -q FETCH_HEAD
+              }
+              retry fetch_highs
+              retry cmake -S /tmp/highs -B /tmp/highs-build -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE=-O1 \
+                -DCMAKE_INSTALL_PREFIX=/opt/highs \
+                -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF -DHIPO=OFF
+              retry cmake --build /tmp/highs-build -j"$(nproc)" \
+                --target install
               retry cmake -S all -B build -G Ninja -DCMAKE_BUILD_TYPE=CIFast \
+                -DHIGHS_ROOT_DIR=/opt/highs \
                 -DGTOPT_USE_ARROW=OFF \
                 -DGTOPT_BUILD_TESTS=OFF \
                 -DGTOPT_BUILD_SCRIPTS=OFF \

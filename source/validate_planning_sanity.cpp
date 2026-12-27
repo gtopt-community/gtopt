@@ -32,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -393,11 +394,43 @@ template<typename OptFieldSched>
   return ext && ext->max > 0.0;
 }
 
+/// The generators that the active commitments refer to, by uid and name.
+class CommittedUnits
+{
+public:
+  template<typename Commitments>
+  explicit CommittedUnits(const Commitments& commitments)
+  {
+    for (const auto& c : commitments) {
+      if (is_inactive(c.active)) {
+        continue;
+      }
+      if (const auto* u = std::get_if<Uid>(&c.generator)) {
+        m_uids_.insert(*u);
+      } else {
+        m_names_.insert(std::string_view {std::get<Name>(c.generator)});
+      }
+    }
+  }
+
+  [[nodiscard]] bool contains(const Generator& gen) const
+  {
+    return m_uids_.contains(gen.uid)
+        || m_names_.contains(std::string_view {gen.name});
+  }
+
+private:
+  std::unordered_set<Uid> m_uids_ {};
+  std::unordered_set<std::string_view> m_names_ {};
+};
+
 void check_zero_capacity_units(ValidationResult& result,
                                const System& sys,
                                std::size_t max_listed)
 {
   Offenders off {max_listed};
+  const CommittedUnits committed_units {sys.commitment_array};
+  const CommittedUnits simple_units {sys.simple_commitment_array};
 
   for (const auto& gen : sys.generator_array) {
     if (is_inactive(gen.active)) {
@@ -410,24 +443,10 @@ void check_zero_capacity_units(ValidationResult& result,
       continue;
     }
     std::vector<std::string_view> why;
-    const bool committed = std::ranges::any_of(
-        sys.commitment_array,
-        [&gen](const Commitment& c)
-        {
-          return !is_inactive(c.active)
-              && sanity_refers_to(c.generator, gen.uid, gen.name);
-        });
-    if (committed) {
+    if (committed_units.contains(gen)) {
       why.emplace_back("UC commitment");
     }
-    const bool simple_committed = std::ranges::any_of(
-        sys.simple_commitment_array,
-        [&gen](const SimpleCommitment& c)
-        {
-          return !is_inactive(c.active)
-              && sanity_refers_to(c.generator, gen.uid, gen.name);
-        });
-    if (simple_committed) {
+    if (simple_units.contains(gen)) {
       why.emplace_back("simple commitment");
     }
     if (any_positive(gen.pmin)) {

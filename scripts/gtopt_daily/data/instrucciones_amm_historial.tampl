@@ -1,0 +1,493 @@
+# instrucciones_amm_historial.tampl -- operating orders of the AMM (Guatemala) (expired)
+#
+# Expired orders of instrucciones_amm.tampl, kept to copy when a similar
+# order comes out: change `desde`, `hasta` and the values.
+#
+# Input of `gtopt-daily build --instructions amm_historial`.  The functions,
+# the kinds of stage and the fields of an instruction are described in
+# `instrucciones_cen.tampl`.  `desde` and `hasta` are the first and the last
+# document of the sample that shows the order; it can be older or end later.
+module instrucciones_amm_historial;
+
+{% call instruccion(
+     id='xacbal_horario',
+     descripcion='Xacbal solo puede generar entre las 18:00 y las 06:00, mientras se trabaja aguas abajo.',
+     fuente='Programa de despacho diario del AMM, AMM-DIC21-GEN146',
+     fecha='2022-01-03',
+     desde='2022-01-03',
+     hasta='2022-01-03',
+     bloques='aproximada: el límite se aplica al promedio de los bloques completos dentro del horario; si no cabe ninguno, no se aplica.') %}
+param xacbal_horario >= 0, default 0;
+
+constraint amm_xacbal_horario "Xacbal: no power, 06:00 to 18:00 [MW]":
+  {{ generacion('XAC') }} = xacbal_horario, {{ horas(6, 18) }};
+{% endcall %}
+
+{% call instruccion(
+     id='sjo_78_mw_2022',
+     descripcion='La central San José baja a 78 MW las primeras cuatro horas y después queda en 120 MW como máximo (instrucción sjo_120_mw_2022).',
+     fuente='Programa de despacho semanal del AMM',
+     fecha='2022-01-16',
+     desde='2022-01-16',
+     hasta='2022-01-16',
+     bloques='aproximada: el límite se aplica al promedio de los bloques completos dentro del horario; si no cabe ninguno, no se aplica.') %}
+param sjo_78_mw_2022 >= 0, default 78;
+
+constraint amm_sjo_78_mw_2022 "San Jose: largest power, first 4 hours [MW]":
+  {{ generacion('SJO') }} <= sjo_78_mw_2022, {{ horas(0, 4) }};
+{% endcall %}
+
+{% call instruccion(
+     id='sjo_120_mw_2022',
+     descripcion='La central San José reduce su capacidad neta a 120 MW mientras se mantienen los pulverizadores.',
+     fuente='Programa de despacho diario del AMM, AMM-ABR22-GEN47',
+     fecha='2022-04-11',
+     desde='2022-04-11',
+     hasta='2022-04-11',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param sjo_120_mw_2022 >= 0, default 120;
+
+constraint amm_sjo_120_mw_2022 "San Jose: largest power [MW]":
+  {{ generacion('SJO') }} <= sjo_120_mw_2022, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='sjo_120_mw_2023',
+     descripcion='La central San José queda sujeta a despacho económico hasta un máximo de 120 MW.',
+     fuente='Programa de despacho diario del AMM, AMM-MAY23-GEN73',
+     fecha='2023-05-08',
+     desde='2023-05-08',
+     hasta='2023-06-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param sjo_120_mw_2023 >= 0, default 120;
+
+constraint amm_sjo_120_mw_2023 "San Jose: largest power [MW]":
+  {{ generacion('SJO') }} <= sjo_120_mw_2023, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='sjo_punta_2023',
+     descripcion='La central San José tiene 130 MW como máximo entre las 18:00 y las 22:00, y 110 MW el resto del día.',
+     fuente='Programa de despacho semanal del AMM, AMM-SEP23-GEN158',
+     fecha='2023-09-10',
+     desde='2023-09-10',
+     hasta='2023-09-16',
+     bloques='aproximada: el límite se aplica al promedio de los bloques completos dentro del horario; si no cabe ninguno, no se aplica.') %}
+param sjo_punta_2023 >= 0, default 130;
+param sjo_resto_2023 >= 0, default 110;
+
+constraint amm_sjo_punta_2023_punta "San Jose: largest power, 18:00 to 22:00 [MW]":
+  {{ generacion('SJO') }} <= sjo_punta_2023, {{ horas(18, 22) }};
+
+constraint amm_sjo_punta_2023_resto "San Jose: largest power, 22:00 to 18:00 [MW]":
+  {{ generacion('SJO') }} <= sjo_resto_2023, {{ horas(22, 18) }};
+{% endcall %}
+
+{% call instruccion(
+     id='genor_3_unidades',
+     descripcion='Se requieren tres unidades de GENOR en línea para regular el voltaje mientras está fuera la línea Morales - Panaluya de 230 kV.',
+     fuente='Programa de despacho diario del AMM, AMM-JUN22-TRN11',
+     fecha='2022-06-06',
+     desde='2022-06-06',
+     hasta='2022-06-08',
+     bloques='no aplica: los bloques simples no tienen el estado (encendida o apagada) de las unidades.',
+     tipica='aproximada: el estado vale para el bloque completo del período típico.') %}
+param genor_3_unidades >= 0, default 3;
+
+constraint amm_genor_3_unidades "GENOR: units on for the voltage [units]":
+  {{ estado('GEN') }} >= genor_3_unidades, {{ horas(etapas=('cronologica', 'tipica')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='ter_b_1_unidad',
+     descripcion='Se requiere una unidad de TER-B en línea para regular el voltaje mientras está fuera la línea Guatemala Norte - Guatemala 3 de 69 kV.',
+     fuente='Programa de despacho semanal del AMM, AMM-JUL22-TRN143',
+     fecha='2022-07-03',
+     desde='2022-07-03',
+     hasta='2022-07-09',
+     bloques='no aplica: los bloques simples no tienen el estado (encendida o apagada) de las unidades.',
+     tipica='aproximada: el estado vale para el bloque completo del período típico.') %}
+param ter_b_1_unidad >= 0, default 1;
+
+constraint amm_ter_b_1_unidad "TER-B: units on for the voltage [units]":
+  {{ estado('TER') }} >= ter_b_1_unidad, {{ horas(etapas=('cronologica', 'tipica')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='chixoy_sin_rro',
+     descripcion='Chixoy no presta la reserva rodante operativa (RRO) el día del mantenimiento de su equipo de telemetría.',
+     fuente='Programa de despacho semanal del AMM, AMM-SEP22-GEN365',
+     fecha='2022-09-25',
+     desde='2022-09-25',
+     hasta='2022-10-29',
+     bloques='exacta: sin reserva en el bloque no la hay en ninguna de sus horas.') %}
+constraint amm_chixoy_sin_rro "Chixoy: no operating reserve RRO [MW]":
+  {{ reserva('CHX', 'RRO') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='xacbal_sin_rro',
+     descripcion='Xacbal no presta la reserva rodante operativa (RRO) entre las 00:00 y las 16:00 por la limpieza (flushing) de la toma de Xacbal Delta.',
+     fuente='Programa de despacho semanal del AMM, AMM-SEP23-GEN136 y AMM-OCT23-GEN327',
+     fecha='2023-09-10',
+     desde='2023-09-10',
+     hasta='2023-10-28',
+     bloques='aproximada: vale en los bloques completos dentro del horario; si no cabe ninguno, no se aplica.') %}
+constraint amm_xacbal_sin_rro "Xacbal: no operating reserve RRO, 00:00 to 16:00 [MW]":
+  {{ reserva('XAC', 'RRO') }} <= 0, {{ horas(0, 16) }};
+{% endcall %}
+
+{% call instruccion(
+     id='xacbal_toma_cerrada',
+     descripcion='El agua que llega a Xacbal se corta entre las 06:00 y las 18:00 por la limpieza (flushing) de la toma de Xacbal Delta.',
+     fuente='Programa de despacho semanal del AMM, AMM-JUN24-GEN268',
+     fecha='2024-06-25',
+     desde='2024-06-25',
+     hasta='2024-06-25',
+     bloques='aproximada: el límite se aplica al promedio de los bloques completos dentro del horario; si no cabe ninguno, no se aplica.') %}
+param xacbal_toma_cerrada >= 0, default 0;
+
+constraint amm_xacbal_toma_cerrada "Xacbal: no flow, 06:00 to 18:00 [m3/s]":
+  {{ caudal('XAC') }} = xacbal_toma_cerrada, {{ horas(6, 18) }};
+{% endcall %}
+
+{% call instruccion(
+     id='xacbal_delta_967_m',
+     descripcion='El embalse Xacbal Delta debe estar en la cota 967 m s.n.m. a las 06:00, al comienzo de la limpieza de la toma. No hay una tabla pública de cota y volumen: escriba el volumen en el parámetro y active la instrucción.',
+     fuente='Programa de despacho semanal del AMM, AMM-JUN22-GEN385 y AMM-SEP24-GEN73',
+     fecha='2022-06-19',
+     desde='2022-06-19',
+     hasta='2024-09-22',
+     activa=False,
+     bloques='no aplica: la hora de la cota es más corta que los bloques.') %}
+# No public elevation-volume table: write the volume [hm3] at 967 m a.s.l.
+param xacbal_delta_967_m >= 0, default 0;
+
+constraint amm_xacbal_delta_967_m "Xacbal Delta: volume at the start of the works, 06:00 [hm3]":
+  {{ volumen('XAD') }} = xacbal_delta_967_m, {{ horas(5, 6) }};
+{% endcall %}
+
+{% call instruccion(
+     id='rra_2021_2022',
+     descripcion='La reserva rápida (RRa) del sistema es al menos 91,46 MW en el año estacional 2021-2022. La dan unidades en espera: el caso define cuáles, con su zona de reserva RRa.',
+     fuente='Programa de despacho semanal del AMM, cuadro de reserva rápida',
+     fecha='2022-01-02',
+     desde='2022-01-02',
+     hasta='2022-04-30',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param rra_2021_2022 >= 0, default 91.46;
+
+constraint amm_rra_2021_2022 "Fast reserve RRa of the system [MW]":
+  {{ reserva_sistema('RRa', sentido='subida') }} >= rra_2021_2022, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='rra_2022_2023',
+     descripcion='La reserva rápida (RRa) del sistema es al menos 109,35 MW en el año estacional 2022-2023. La dan unidades en espera: el caso define cuáles, con su zona de reserva RRa.',
+     fuente='Programa de despacho semanal del AMM, cuadro de reserva rápida',
+     fecha='2022-05-08',
+     desde='2022-05-01',
+     hasta='2023-04-30',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param rra_2022_2023 >= 0, default 109.35;
+
+constraint amm_rra_2022_2023 "Fast reserve RRa of the system [MW]":
+  {{ reserva_sistema('RRa', sentido='subida') }} >= rra_2022_2023, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='rra_2023_2024',
+     descripcion='La reserva rápida (RRa) del sistema es al menos 130,11 MW en el año estacional 2023-2024 (hasta diciembre de 2023). La dan unidades en espera: el caso define cuáles, con su zona de reserva RRa.',
+     fuente='Programa de despacho semanal del AMM, cuadro de reserva rápida',
+     fecha='2023-05-07',
+     desde='2023-05-01',
+     hasta='2023-12-30',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param rra_2023_2024 >= 0, default 130.11;
+
+constraint amm_rra_2023_2024 "Fast reserve RRa of the system [MW]":
+  {{ reserva_sistema('RRa', sentido='subida') }} >= rra_2023_2024, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='rra_2024_enero',
+     descripcion='La reserva rápida (RRa) del sistema es al menos 130,67 MW en el año estacional 2023-2024 (desde el 31 de diciembre de 2023). La dan unidades en espera: el caso define cuáles, con su zona de reserva RRa.',
+     fuente='Programa de despacho semanal del AMM, cuadro de reserva rápida',
+     fecha='2023-12-31',
+     desde='2023-12-31',
+     hasta='2024-04-30',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param rra_2024_enero >= 0, default 130.67;
+
+constraint amm_rra_2024_enero "Fast reserve RRa of the system [MW]":
+  {{ reserva_sistema('RRa', sentido='subida') }} >= rra_2024_enero, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='rra_2024_2025',
+     descripcion='La reserva rápida (RRa) del sistema es al menos 148,22 MW en el año estacional 2024-2025. La dan unidades en espera: el caso define cuáles, con su zona de reserva RRa.',
+     fuente='Programa de despacho semanal del AMM, cuadro de reserva rápida',
+     fecha='2024-05-01',
+     desde='2024-05-01',
+     hasta='2025-04-30',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param rra_2024_2025 >= 0, default 148.22;
+
+constraint amm_rra_2024_2025 "Fast reserve RRa of the system [MW]":
+  {{ reserva_sistema('RRa', sentido='subida') }} >= rra_2024_2025, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='rra_2025_2026',
+     descripcion='La reserva rápida (RRa) del sistema es al menos 178,84 MW en el año estacional 2025-2026. La dan unidades en espera: el caso define cuáles, con su zona de reserva RRa.',
+     fuente='Programa de despacho semanal del AMM, cuadro de reserva rápida',
+     fecha='2025-04-27',
+     desde='2025-05-01',
+     hasta='2026-04-30',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param rra_2025_2026 >= 0, default 178.84;
+
+constraint amm_rra_2025_2026 "Fast reserve RRa of the system [MW]":
+  {{ reserva_sistema('RRa', sentido='subida') }} >= rra_2025_2026, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='chixoy_linea_220_mw',
+     descripcion='Con un circuito de la línea Chixoy - Chixoy II de 230 kV fuera de servicio, Chixoy genera como máximo 220 MW, el límite del otro circuito, entre las 08:00 y las 17:00.',
+     fuente='Programa de despacho semanal del AMM, AMM-JUN26-TRN253',
+     fecha='2026-06-14',
+     desde='2026-06-20',
+     hasta='2026-06-20',
+     bloques='aproximada: el límite se aplica al promedio de los bloques completos dentro del horario; si no cabe ninguno, no se aplica.') %}
+param chixoy_linea_220_mw >= 0, default 220;
+
+constraint amm_chixoy_linea_220_mw "Chixoy: largest power with one circuit, 08:00 to 17:00 [MW]":
+  {{ generacion('CHX') }} <= chixoy_linea_220_mw, {{ horas(8, 17) }};
+{% endcall %}
+
+{% call instruccion(
+     id='jaguar_y_tierra_del_sol',
+     descripcion='Con la línea Aguacapa - Pacífico de 230 kV fuera de servicio, cada unidad de Jaguar genera como máximo 80 MW y Tierra del Sol 35 MW, entre las 07:00 y las 14:00, por estabilidad.',
+     fuente='Programa de despacho semanal del AMM, AMM-JUL26-TRN161',
+     fecha='2026-07-12',
+     desde='2026-07-12',
+     hasta='2026-07-12',
+     bloques='aproximada: el límite se aplica al promedio de los bloques completos dentro del horario; si no cabe ninguno, no se aplica.') %}
+param jaguar_por_unidad >= 0, default 80;
+param tierra_del_sol_max >= 0, default 35;
+
+{% for unidad in ['JEN-C1', 'JEN-C2'] %}
+constraint amm_{{ unidad | replace('-', '_') }}_80_mw "{{ unidad }}: largest power, 07:00 to 14:00 [MW]":
+  {{ generacion(unidad) }} <= jaguar_por_unidad, {{ horas(7, 14) }};
+{% endfor %}
+
+constraint amm_tierra_del_sol_35_mw "Tierra del Sol: largest power, 07:00 to 14:00 [MW]":
+  {{ generacion('TSO-F') }} <= tierra_del_sol_max, {{ horas(7, 14) }};
+{% endcall %}
+
+{% call instruccion(
+     id='jurun_lavado',
+     descripcion='Durante la limpieza de la presa de Jurún Marinalá, las compuertas de Amatitlán entregan al menos 4 m3/s entre la 01:00 y las 06:00, para arrastrar los sedimentos, y después al menos 2 m3/s.',
+     fuente='Programa de despacho semanal del AMM, AMM-NOV26-TRN416',
+     fecha='2026-11-22',
+     desde='2026-11-27',
+     hasta='2026-11-29',
+     bloques='aproximada: el límite se aplica al promedio de los bloques completos dentro del horario; si no cabe ninguno, no se aplica.') %}
+param jurun_lavado >= 0, default 4;
+param jurun_lavado_resto >= 0, default 2;
+
+constraint amm_jurun_lavado "Amatitlan: smallest release of the gates, 01:00 to 06:00 [m3/s]":
+  {{ caudal('AMATITLAN') }} >= jurun_lavado, {{ horas(1, 6) }};
+
+constraint amm_jurun_lavado_resto "Amatitlan: smallest release of the gates, 06:00 to 24:00 [m3/s]":
+  {{ caudal('AMATITLAN') }} >= jurun_lavado_resto, {{ horas(6, 24) }};
+{% endcall %}
+
+{% call instruccion(
+     id='exportacion_ser_260_mw',
+     descripcion='Guatemala exporta al sistema regional (SER) hasta 260 MW, de norte a sur. La línea o el grupo de líneas (Flowgate) se llama GUATEMALA_SER en el caso, con el flujo positivo en ese sentido.',
+     fuente='Programa de despacho semanal del AMM',
+     fecha='2022-05-08',
+     desde='2022-05-08',
+     hasta='2022-05-13',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param exportacion_ser_260_mw >= 0, default 260;
+
+constraint amm_exportacion_ser_260_mw "Guatemala to the regional system: largest flow [MW]":
+  {{ intercambio('GUATEMALA_SER') }} <= exportacion_ser_260_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='porteo_el_salvador_100_mw',
+     descripcion='El porteo de norte a sur por El Salvador es de 100 MW como máximo. La línea o el grupo de líneas (Flowgate) se llama EL_SALVADOR_NS en el caso, con el flujo positivo en ese sentido.',
+     fuente='Programa de despacho semanal del AMM',
+     fecha='2022-03-13',
+     desde='2022-03-13',
+     hasta='2022-03-13',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param porteo_el_salvador_100_mw >= 0, default 100;
+
+constraint amm_porteo_el_salvador_100_mw "El Salvador, north to south: largest flow [MW]":
+  {{ intercambio('EL_SALVADOR_NS') }} <= porteo_el_salvador_100_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='porteo_el_salvador_120_mw',
+     descripcion='El porteo de norte a sur por El Salvador es de 120 MW como máximo. La línea o el grupo de líneas (Flowgate) se llama EL_SALVADOR_NS en el caso, con el flujo positivo en ese sentido.',
+     fuente='Programa de despacho semanal del AMM',
+     fecha='2026-07-08',
+     desde='2026-07-08',
+     hasta='2026-07-10',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param porteo_el_salvador_120_mw >= 0, default 120;
+
+constraint amm_porteo_el_salvador_120_mw "El Salvador, north to south: largest flow [MW]":
+  {{ intercambio('EL_SALVADOR_NS') }} <= porteo_el_salvador_120_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='importacion_mexico_180_mw',
+     descripcion='La importación desde México es de 180 MW como máximo, por fallas en la línea Los Brillantes - Tapachula de 400 kV. La línea o el grupo de líneas (Flowgate) se llama MEXICO_GUATEMALA en el caso, con el flujo positivo en ese sentido.',
+     fuente='Programa de despacho semanal del AMM',
+     fecha='2023-02-27',
+     desde='2023-02-27',
+     hasta='2023-02-27',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param importacion_mexico_180_mw >= 0, default 180;
+
+constraint amm_importacion_mexico_180_mw "Mexico to Guatemala: largest flow [MW]":
+  {{ intercambio('MEXICO_GUATEMALA') }} <= importacion_mexico_180_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='hae_rampa_50_mw',
+     descripcion='El Horno de Arco Eléctrico (HAE) cambia su consumo en 50 MW como máximo. Se escribe entre una hora y la siguiente; las rampas dentro de la hora no se ven.',
+     fuente='Programa de despacho semanal del AMM',
+     fecha='2025-10-19',
+     desde='2025-10-19',
+     hasta='2025-10-20',
+     bloques='no aplica: los bloques simples no tienen orden, y la regla compara una hora con la anterior.',
+     tipica='aproximada: se compara el promedio de un bloque con el del anterior.') %}
+param hae_rampa_50_mw >= 0, default 50;
+
+constraint amm_hae_rampa_50_mw "Arc furnace: largest change of its load in one hour [MW]":
+  abs({{ consumo('HAE') }} - {{ consumo_previo('HAE') }}) <= hae_rampa_50_mw, {{ horas(primera=False, etapas=('cronologica', 'tipica')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='hae_rampa_40_mw',
+     descripcion='El Horno de Arco Eléctrico (HAE) cambia su consumo en 40 MW como máximo. Se escribe entre una hora y la siguiente; las rampas dentro de la hora no se ven.',
+     fuente='Programa de despacho semanal del AMM',
+     fecha='2025-09-17',
+     desde='2025-09-17',
+     hasta='2025-09-20',
+     bloques='no aplica: los bloques simples no tienen orden, y la regla compara una hora con la anterior.',
+     tipica='aproximada: se compara el promedio de un bloque con el del anterior.') %}
+param hae_rampa_40_mw >= 0, default 40;
+
+constraint amm_hae_rampa_40_mw "Arc furnace: largest change of its load in one hour [MW]":
+  abs({{ consumo('HAE') }} - {{ consumo_previo('HAE') }}) <= hae_rampa_40_mw, {{ horas(primera=False, etapas=('cronologica', 'tipica')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='hae_50_mw',
+     descripcion='El Horno de Arco Eléctrico (HAE) consume como máximo 50 MW.',
+     fuente='Programa de despacho semanal del AMM',
+     fecha='2025-09-05',
+     desde='2025-09-05',
+     hasta='2025-09-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param hae_50_mw >= 0, default 50;
+
+constraint amm_hae_50_mw "HAE: largest load [MW]":
+  {{ consumo('HAE') }} <= hae_50_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='cempro_10_mw',
+     descripcion='Cempro reduce su demanda a 10 MW o menos, para no sobrecargar la línea Santa Mónica - Chácara.',
+     fuente='Programa de despacho semanal del AMM',
+     fecha='2022-03-27',
+     desde='2022-03-27',
+     hasta='2022-03-30',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param cempro_10_mw >= 0, default 10;
+
+constraint amm_cempro_10_mw "CEMPRO: largest load [MW]":
+  {{ consumo('CEMPRO') }} <= cempro_10_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='cempro_12_mw',
+     descripcion='Cempro reduce su demanda a 12 MW o menos, para no sobrecargar la línea Santa Mónica - Chácara.',
+     fuente='Programa de despacho semanal del AMM',
+     fecha='2022-04-10',
+     desde='2022-04-10',
+     hasta='2022-04-12',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param cempro_12_mw >= 0, default 12;
+
+constraint amm_cempro_12_mw "CEMPRO: largest load [MW]":
+  {{ consumo('CEMPRO') }} <= cempro_12_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='yolanda_o_carrizo_abril',
+     descripcion='Una de las dos centrales, Yolanda o El Carrizo, genera como máximo 25 MW (la mitad de su capacidad), por trabajos en la línea Escuintla 2 - Santa Isabel de 230 kV.',
+     fuente='Programa de despacho semanal del AMM',
+     fecha='2026-04-05',
+     desde='2026-04-05',
+     hasta='2026-04-05',
+     bloques='no aplica: la regla necesita una variable binaria, y las etapas del SDDP no llevan binarias.') %}
+param yolanda_o_carrizo_abril >= 0, default 25;
+
+var limita_yolanda_abril binary;
+constraint amm_yolanda_o_carrizo_abril_y "Yolanda: largest power when it is the limited one [MW]":
+  {{ generacion('YOLANDA') }} + {{ potencia_disponible('YOLANDA') }} * limita_yolanda_abril - yolanda_o_carrizo_abril * limita_yolanda_abril <= {{ potencia_disponible('YOLANDA') }}, {{ horas_uc() }};
+constraint amm_yolanda_o_carrizo_abril_c "El Carrizo: largest power when Yolanda is not limited [MW]":
+  {{ generacion('EL_CARRIZO') }} - {{ potencia_disponible('EL_CARRIZO') }} * limita_yolanda_abril <= yolanda_o_carrizo_abril, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='yolanda_o_carrizo_julio',
+     descripcion='Una de las dos centrales, Yolanda o El Carrizo, genera como máximo 25 MW (la mitad de su capacidad), por trabajos en la línea Escuintla 2 - Santa Isabel de 230 kV.',
+     fuente='Programa de despacho semanal del AMM',
+     fecha='2026-07-12',
+     desde='2026-07-12',
+     hasta='2026-07-12',
+     bloques='no aplica: la regla necesita una variable binaria, y las etapas del SDDP no llevan binarias.') %}
+param yolanda_o_carrizo_julio >= 0, default 25;
+
+var limita_yolanda_julio binary;
+constraint amm_yolanda_o_carrizo_julio_y "Yolanda: largest power when it is the limited one [MW]":
+  {{ generacion('YOLANDA') }} + {{ potencia_disponible('YOLANDA') }} * limita_yolanda_julio - yolanda_o_carrizo_julio * limita_yolanda_julio <= {{ potencia_disponible('YOLANDA') }}, {{ horas_uc() }};
+constraint amm_yolanda_o_carrizo_julio_c "El Carrizo: largest power when Yolanda is not limited [MW]":
+  {{ generacion('EL_CARRIZO') }} - {{ potencia_disponible('EL_CARRIZO') }} * limita_yolanda_julio <= yolanda_o_carrizo_julio, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='candelaria_en_cascada',
+     descripcion='La central Candelaria opera en cascada con Secacao: sin Secacao en servicio no recibe agua y sale de línea.',
+     fuente='Programa de despacho diario del AMM',
+     fecha='2023-04-24',
+     desde='2023-04-24',
+     hasta='2026-05-18',
+     bloques='no aplica: los bloques simples no tienen el estado (encendida o apagada) de las unidades.',
+     tipica='aproximada: el estado vale para el bloque completo del período típico.') %}
+constraint amm_candelaria_en_cascada "Candelaria: on only with Secacao":
+  {{ estado('CANDELARIA') }} - {{ estado('SECACAO') }} <= 0, {{ horas(etapas=('cronologica', 'tipica')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='chixoy_120_mw_2025',
+     descripcion='Chixoy genera como máximo 120 MW.',
+     fuente='Programa de despacho semanal del AMM',
+     fecha='2025-08-21',
+     desde='2025-08-21',
+     hasta='2025-08-24',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param chixoy_120_mw_2025 >= 0, default 120;
+
+constraint amm_chixoy_120_mw_2025 "CHX: largest power [MW]":
+  {{ generacion('CHX') }} <= chixoy_120_mw_2025, {{ horas() }};
+{% endcall %}

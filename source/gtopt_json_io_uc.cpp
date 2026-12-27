@@ -12,15 +12,19 @@
  */
 
 #include <algorithm>
+#include <cstddef>
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <gtopt/compressed_text_file.hpp>
+#include <gtopt/element_let.hpp>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/json/json_parse_policy.hpp>
 #include <gtopt/json/json_strict.hpp>
@@ -34,7 +38,8 @@
 namespace gtopt
 {
 
-std::expected<void, std::string> load_user_constraints(Planning& planning)
+std::expected<std::size_t, std::string> load_user_constraints(
+    Planning& planning)
 {
   std::vector<std::string> uc_paths;
   if (const auto& uc_file = planning.system.user_constraint_file) {
@@ -43,6 +48,10 @@ std::expected<void, std::string> load_user_constraints(Planning& planning)
   for (const auto& f : planning.system.user_constraint_files) {
     uc_paths.push_back(f);
   }
+
+  // `let` statements of every file, applied after the last one so that
+  // two files that contradict each other are found.
+  std::vector<ElementLet> lets;
 
   for (const auto& uc_name : uc_paths) {
     auto filepath = std::filesystem::path {uc_name};
@@ -171,6 +180,35 @@ std::expected<void, std::string> load_user_constraints(Planning& planning)
                     std::make_move_iterator(params_to_add.begin()),
                     std::make_move_iterator(params_to_add.end()));
 
+        // `var x binary;` columns.  Two files cannot declare the same
+        // name: each would constrain a variable it does not own.
+        auto& dvs = planning.system.decision_variable_array;
+        for (auto& dv : pampl_result.decision_vars) {
+          if (std::ranges::contains(dvs, dv.name, &DecisionVariable::name)) {
+            return std::unexpected(std::format(
+                "PAMPL file '{}': var '{}' is already defined (by an earlier "
+                "user constraint file or decision_variable_array)",
+                filepath.string(),
+                dv.name));
+          }
+          Uid last_uid {0};
+          for (const auto& other : dvs) {
+            last_uid = std::max(last_uid, other.uid);
+          }
+          if (last_uid == std::numeric_limits<Uid>::max()) {
+            return std::unexpected(
+                std::format("PAMPL file '{}': no uid is left for var '{}'",
+                            filepath.string(),
+                            dv.name));
+          }
+          dv.uid = last_uid + Uid {1};
+          tag("decision_variable_array", dv);
+          dvs.push_back(std::move(dv));
+        }
+        lets.insert(lets.end(),
+                    std::make_move_iterator(pampl_result.lets.begin()),
+                    std::make_move_iterator(pampl_result.lets.end()));
+
         // Numeric sets and multi-dimensional params (OperatingMap
         // data): a name defined twice with other data is an
         // error, an identical re-definition is skipped.
@@ -248,7 +286,10 @@ std::expected<void, std::string> load_user_constraints(Planning& planning)
                       ex.what()));
     }
   }
-  return {};
+  if (auto ok = apply_element_lets(planning.system, lets); !ok) {
+    return std::unexpected(std::move(ok.error()));
+  }
+  return lets.size();
 }
 
 }  // namespace gtopt

@@ -211,6 +211,8 @@ void log_pre_solve_stats(
   log_count("demands", sys.demand_array.size());
   log_count_if("demand_profiles", sys.demand_profile_array.size());
   log_count("lines", sys.line_array.size());
+  log_count_if("flowgates", sys.flowgate_array.size());
+  log_count_if("fuel_groups", sys.fuel_group_array.size());
   log_count_if("batteries", sys.battery_array.size());
   log_count_if("converters", sys.converter_array.size());
   log_count_if("reserve_zones", sys.reserve_zone_array.size());
@@ -623,6 +625,7 @@ void log_lp_coefficient_stats(const PlanningLP& planning_lp)
           .stats_min_col = li.lp_stats_min_col(),
           .stats_max_col_name = li.lp_stats_max_col_name(),
           .stats_min_col_name = li.lp_stats_min_col_name(),
+          .ranges = li.lp_stats_ranges(),
           .row_type_stats =
               [&]
           {
@@ -1233,6 +1236,11 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
 {
   raise_open_file_limit_once();
   try {
+    // State the method that solves the case: the LP may only fold scenario
+    // data for a stated monolithic run (`lp_reduction_of_scenario_data`).
+    planning.options.method = planning.options.method.value_or(
+        DefaultRef<MethodType> {"planning", "method"});
+
     const bool do_stats = opts.print_stats.value_or(true)
         || planning.options.lp_matrix_options.compute_stats.value_or(
             DefaultRef<Bool> {"lp-matrix", "compute-stats"});

@@ -148,11 +148,14 @@ constexpr auto kNotInFixtures = std::to_array<std::string_view>({
     "volume_right.forfeit",
     "volume_right.saving",
     "line.loss",
-    // block_state decision variables and soft user constraints.
+    // block_state decision variables, soft user constraints and soft
+    // flowgates.
     "decision_variable.value_in",
     "user_constraint.slack",
     "user_constraint.slack_pos",
     "user_constraint.slack_neg",
+    "flowgate.slack_pos",
+    "flowgate.slack_neg",
 });
 
 [[nodiscard]] std::string key_of(const AmplParamKey& key)

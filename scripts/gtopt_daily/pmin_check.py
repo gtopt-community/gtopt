@@ -45,6 +45,7 @@ import pyarrow.parquet as pq
 
 from gtopt_shared.battery_loss import LITHIUM_ANNUAL_STANDING_LOSS
 from gtopt_shared.dataframe import int32_table
+from gtopt_shared.uc_times import initial_min_up_time
 
 _KEYS = ["stage", "block", "uid"]
 #: Rows listed in the report per check (the count is always complete).
@@ -538,18 +539,14 @@ def carry_on_first_hour(c: dict[str, Any]) -> bool:
     gtopt keeps an online unit ON over the first ``min_up_time -
     initial_hours`` hours (``initial_hours`` = hours already ON at t = 0;
     unset = no carry-over), so the first-hour ramp from ``initial_power``
-    must reach ``pmin`` exactly as for a must-run unit.
+    must reach ``pmin`` exactly as for a must-run unit.  With minimum up
+    times by start type: the one of ``initial_start_type``, else the longest.
     """
     on0 = _is_num(c.get("initial_status")) and float(c["initial_status"]) >= 0.5
     hours = c.get("initial_hours")
-    mut = c.get("min_up_time")
-    if (
-        not on0
-        or not isinstance(hours, (int, float))
-        or not isinstance(mut, (int, float))
-    ):
+    if not on0 or not isinstance(hours, (int, float)):
         return False
-    return abs(float(hours)) < float(mut) - 1e-9
+    return abs(float(hours)) < initial_min_up_time(c) - 1e-9
 
 
 def _stage1_bound(

@@ -17,8 +17,10 @@
 #include <cmath>
 #include <format>
 #include <limits>
+#include <map>
 #include <set>
 #include <string>
+#include <tuple>
 
 #if GTOPT_USE_ARROW
 #  include <arrow/api.h>
@@ -56,6 +58,60 @@ namespace gtopt
     phase_map.emplace(phase.uid(), pi);
   }
   return phase_map;
+}
+
+auto find_per_scenario_state_scene(const SimulationLP& sim)
+    -> std::optional<SceneIndex>
+{
+  const auto last_phase = sim.last_phase_index();
+  for (const auto si : iota_range<SceneIndex>(0, sim.scene_count())) {
+    if (sim.scenes()[si].scenarios().size() <= 1) {
+      continue;
+    }
+    for (const auto pi : iota_range<PhaseIndex>(0, sim.phase_count())) {
+      if (pi == last_phase) {
+        continue;  // hands its state to no later phase
+      }
+      // (class, uid, column, stage) seen under another scenario.
+      std::map<std::tuple<std::string_view, Uid, std::string_view, StageUid>,
+               ScenarioUid>
+          owner;
+      for (const auto& [key, svar] : sim.state_variables(si, pi)) {
+        const auto [it, inserted] =
+            owner.try_emplace(std::tuple {key.class_name.full_name(),
+                                          key.uid,
+                                          key.col_name,
+                                          key.stage_uid},
+                              key.scenario_uid);
+        if (!inserted && it->second != key.scenario_uid) {
+          return si;
+        }
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+auto multi_scenario_cut_save_error(const SimulationLP& sim,
+                                   std::string_view target)
+    -> std::optional<Error>
+{
+  const auto scene = find_per_scenario_state_scene(sim);
+  if (!scene.has_value()) {
+    return std::nullopt;
+  }
+  return Error {
+      .code = ErrorCode::InvalidInput,
+      .message = std::format(
+          "SDDP cuts not written to '{}': scene {} holds {} scenarios, each "
+          "with its own state columns, but a cut file "
+          "identifies each state coefficient by (class, variable, uid) "
+          "without its scenario; the file would mix the scenarios (use one "
+          "scene per scenario)",
+          target,
+          sim.uid_of(*scene),
+          sim.scenes()[*scene].scenarios().size()),
+  };
 }
 
 [[nodiscard]] auto build_scene_uid_map(const PlanningLP& planning_lp)

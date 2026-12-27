@@ -190,3 +190,12 @@ def test_cli_option() -> None:
     for mode in RESERVE_UC_MODES:
         args = make_parser().parse_args(["b", "--plexos-reserve-ucs", mode])
         assert args.plexos_reserve_ucs == mode
+
+
+def test_rows_without_a_native_replacement_stay_under_auto() -> None:
+    keep = frozenset({"SOC_UP_B1"})
+    out = _apply(not_replaced=keep)
+    assert _names(out) == ["SOC_UP_B1", "LINE_LIMIT_1", "CPF10s_RequirementCost"]
+    # The explicit option still drops them.
+    out = _apply(not_replaced=keep, mode="drop")
+    assert _names(out) == ["LINE_LIMIT_1", "CPF10s_RequirementCost"]

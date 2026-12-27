@@ -1,0 +1,114 @@
+{
+  "options": {
+    "input_directory": ".",
+    "input_format": "parquet",
+    "lp_matrix_options": {
+      "equilibration_method": "ruiz"
+    },
+    "method": "sddp",
+    "model_options": {
+      "auto_scale": true,
+      "battery_cost_eps": 0.1,
+      "demand_fail_cost": 9999.0,
+      "loss_thermal_cost": 0.1,
+      "lp_reduction": true,
+      "spill_om_cost": 0.1,
+      "strict_storage_emin": true,
+      "use_kirchhoff": true,
+      "use_single_bus": true
+    },
+    "output_compression": "zstd",
+    "output_directory": "results",
+    "output_format": "parquet",
+    "sddp_options": {
+      "aperture_chunk_mode": "per_scene",
+      "aperture_solve_mode": "warm",
+      "convergence_tol": 0.01,
+      "cut_coeff_eps": 1e-08,
+      "cut_sharing_mode": "none",
+      "elastic_mode": "multi_cut"
+    },
+    "write_out": "solution,dual,reduced_cost:Generator,Line,extras:Generator,Line"
+  },
+  "simulation": {
+    "annual_discount_rate": 0.0,
+    "block_array": [
+      {
+        "duration": 1.0,
+        "uid": 1
+      }
+    ],
+    "phase_array": [
+      {
+        "count_stage": 1,
+        "first_stage": 0,
+        "uid": 1
+      }
+    ],
+    "scenario_array": [
+      {
+        "hydrology": 0,
+        "probability_factor": 1.0,
+        "uid": 1
+      }
+    ],
+    "scene_array": [
+      {
+        "count_scenario": 1,
+        "first_scenario": 0,
+        "uid": 1
+      }
+    ],
+    "stage_array": [
+      {
+        "active": 1,
+        "count_block": 1,
+        "discount_factor": 1.0,
+        "first_block": 0,
+        "month": "april",
+        "uid": 1
+      }
+    ]
+  },
+  "system": {
+    "battery_array": [],
+    "bus_array": [
+      {
+        "name": "Bus1",
+        "reference_theta": 0.0,
+        "uid": 1,
+        "voltage": 1.0
+      }
+    ],
+    "capacity_profile_array": [],
+    "demand_array": [
+      {
+        "bus": 1,
+        "lmax": "lmax",
+        "name": "Bus1",
+        "uid": 1
+      }
+    ],
+    "future_cost_array": [
+      {
+        "name": "fcf",
+        "uid": 1
+      }
+    ],
+    "generator_array": [
+      {
+        "bus": 1,
+        "capacity": 100.0,
+        "gcost": 50.0,
+        "name": "Thermal1",
+        "pmax": 100.0,
+        "pmin": 0.0,
+        "type": "thermal",
+        "uid": 1
+      }
+    ],
+    "line_array": [],
+    "name": "plp2gtopt",
+    "version": "plp2gtopt 1.0.0, from plp_min_1bus"
+  }
+}

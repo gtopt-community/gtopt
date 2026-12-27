@@ -118,3 +118,31 @@ def test_run_result_outcome_uses_flags() -> None:
     res = RunResult(returncode=0, stop_requested=True)
     assert res.outcome().kind == "stopped"
     assert RunResult(returncode=0).outcome(stop_requested=True).kind == "stopped"
+
+
+@pytest.mark.parametrize(
+    ("cells", "expected"),
+    [
+        ([{"gap": 0.001}, {"gap": 0.02}], "gap to the proven bound 2%"),
+        (
+            [{"gap": 0.001, "approximate": False}, {"gap": 0.02, "approximate": True}],
+            "gap to the approximate bound 2%",
+        ),
+        (
+            [{"gap": 0.001}, {"objective": 1.0}],
+            "gap to the proven bound 0.1% (1 of 2 without bound)",
+        ),
+        ([{"objective": 1.0}], None),
+    ],
+)
+def test_monolithic_gap_to_the_proven_bound(cells, expected):
+    out = classify(
+        returncode=0,
+        status={"status": "done", "solve_bounds": cells},
+        solution={"status": 0},
+    )
+    text = "\n".join(out.lines)
+    if expected is None:
+        assert "gap" not in text
+    else:
+        assert expected in text

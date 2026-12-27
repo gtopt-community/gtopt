@@ -544,6 +544,8 @@ def test_is_free_unit() -> None:
     assert is_free_unit(slow, ScedConfig(recommit="fast", fast_start_hours=4))
     assert is_free_unit(slow, ScedConfig(recommit="all"))
     assert is_free_unit({}, ScedConfig(recommit="fast"))
+    typed = {**fast, "cold_min_up_time": 4.0}
+    assert not is_free_unit(typed, ScedConfig(recommit="fast"))
     assert not is_free_unit({"fast_start": False}, ScedConfig(recommit="fast"))
     assert is_free_unit({**slow, "fast_start": True}, ScedConfig(recommit="fast"))
     with pytest.raises(ValueError, match="recommit"):

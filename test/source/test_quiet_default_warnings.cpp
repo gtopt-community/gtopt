@@ -182,6 +182,129 @@ TEST_CASE("scan_bound_envelope skips structurally free columns")
   }
 }
 
+TEST_CASE("LP_QUALITY FREE column: one in no row and without cost is silent")
+{
+  auto& tally = LpDiagTally::instance();
+  // Column 0: used in the row or not.  Column 1: an ordinary column.
+  const auto free_total = [&tally](double coeff, double cost)
+  {
+    tally.reset();
+    LinearProblem lp("unused_free");
+    auto free_col = SparseCol {}.free();
+    free_col.cost = cost;
+    const auto f = lp.add_col(std::move(free_col));
+    const auto x = lp.add_col(SparseCol {
+        .uppb = 100.0,
+        .cost = 1.0,
+    });
+    SparseRow row;
+    if (coeff != 0.0) {
+      row[f] = coeff;
+    }
+    row[x] = 1.0;
+    row.greater_equal(1.0);
+    (void)lp.add_row(std::move(row));  // NOLINT
+    LpMatrixOptions opts;
+    opts.compute_stats = true;
+    (void)lp.flatten(opts);
+    const auto total = tally_entry(kFreeKind).total;
+    tally.reset();
+    return total;
+  };
+  CHECK(free_total(/*coeff=*/0.0, /*cost=*/0.0) == 0);
+  CHECK(free_total(/*coeff=*/1.0, /*cost=*/0.0) == 1);
+  // In no row but with a cost: the LP is unbounded, so it is reported.
+  CHECK(free_total(/*coeff=*/0.0, /*cost=*/2.0) == 1);
+}
+
+TEST_CASE("LP_QUALITY tiny matrix entries: one summary with count and names")
+{
+  auto& tally = LpDiagTally::instance();
+  constexpr std::string_view kind =
+      "LP_QUALITY tiny matrix entries |a| < 1e-10 at build";
+  const auto make_lp = [](double small)
+  {
+    LinearProblem lp("tiny");
+    for (int r = 0; r < 5; ++r) {
+      const auto x = lp.add_col(SparseCol {
+          .uppb = 10.0,
+          .cost = 1.0,
+          .class_name = "Line",
+          .variable_name = "flowp",
+          .variable_uid = Uid {r + 1},
+      });
+      const auto y = lp.add_col(SparseCol {
+          .uppb = 10.0,
+          .cost = 1.0,
+          .class_name = "Generator",
+          .variable_name = "generation",
+          .variable_uid = Uid {r + 1},
+      });
+      SparseRow row {
+          .class_name = "Bus",
+          .constraint_name = "balance",
+          .variable_uid = Uid {r + 1},
+      };
+      row[x] = r == 4 ? 0.5 : small;
+      row[y] = 2.0;
+      row.greater_equal(1.0);
+      (void)lp.add_row(std::move(row));  // NOLINT
+    }
+    return lp;
+  };
+  LpMatrixOptions opts;
+  opts.compute_stats = true;
+  opts.equilibration_method = LpEquilibrationMethod::none;
+
+  SUBCASE("rounding differences are counted and named")
+  {
+    tally.reset();
+    test::LogCapture logs;
+    const auto flat = make_lp(1.1e-20).flatten(opts);
+    CHECK(flat.stats_tiny == 4);
+    CHECK(flat.stats_min_abs / 1.1e-20 == doctest::Approx(1.0));
+    const auto e = tally_entry(kind);
+    CHECK(e.total == 4);
+    CHECK(e.cells == 1);
+    CHECK(e.first_example
+          == "Line[1].flowp in Bus[1].balance = 1.1e-20, "
+             "Line[2].flowp in Bus[2].balance = 1.1e-20, "
+             "Line[3].flowp in Bus[3].balance = 1.1e-20; "
+             "smallest 1.1e-20, smallest of the others 5.0e-01");
+    // The ratio is that of the other entries: no second warning.
+    CHECK(tally_entry("LP_QUALITY coefficient ratio EXCEEDS threshold").total
+          == 0);
+    CHECK_FALSE(has_warning(logs, "tiny matrix entries"));
+    (void)tally.flush("build");
+    CHECK(has_warning(logs, kind));
+  }
+
+  SUBCASE("the check looks at the matrix after the row scaling")
+  {
+    tally.reset();
+    opts.equilibration_method = LpEquilibrationMethod::row_max;
+    CHECK(make_lp(1.1e-20).flatten(opts).stats_tiny == 4);
+    CHECK(tally_entry(kind).total == 4);
+  }
+
+  SUBCASE("small but meaningful entries stay silent")
+  {
+    tally.reset();
+    const auto flat = make_lp(1e-6).flatten(opts);
+    CHECK(flat.stats_tiny == 0);
+    CHECK(tally_entry(kind).total == 0);
+  }
+
+  SUBCASE("validation off: counted, not reported")
+  {
+    tally.reset();
+    opts.validation.enable = false;
+    CHECK(make_lp(1.1e-20).flatten(opts).stats_tiny == 4);
+    CHECK(tally_entry(kind).total == 0);
+  }
+  tally.reset();
+}
+
 TEST_CASE("LP_QUALITY FREE column: structural silent, real one aggregated")
 {
   auto& tally = LpDiagTally::instance();

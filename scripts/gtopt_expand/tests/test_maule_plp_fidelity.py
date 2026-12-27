@@ -452,6 +452,7 @@ class TestCanelonIntake:
             _cfg(
                 anchor_gen_ref_canelon="waterway('BCanelon_gen_25_26').flow",
                 canelon_qmax=180.0,
+                irrigation_options={"maule_canelon_cost": "plp"},
             )
         )
         fr = _by_name(agreement.flow_rights)["maule_bocatoma_canelon"]
@@ -463,10 +464,20 @@ class TestCanelonIntake:
         """Without a resolved qmax no fmax is emitted: the C++ default
         for a target-0 usage cost is unbounded, never the target."""
         agreement = MauleAgreement(
-            _cfg(anchor_gen_ref_canelon="turbine('BCanelon').flow")
+            _cfg(
+                anchor_gen_ref_canelon="turbine('BCanelon').flow",
+                irrigation_options={"maule_canelon_cost": "plp"},
+            )
         )
         fr = _by_name(agreement.flow_rights)["maule_bocatoma_canelon"]
         assert "fmax" not in fr
+
+    def test_agreement_model_does_not_price_the_intake(self):
+        """No agreement asks for this cost: it is a PLP steering term."""
+        agreement = MauleAgreement(
+            _cfg(anchor_gen_ref_canelon="turbine('BCanelon').flow")
+        )
+        assert "maule_bocatoma_canelon" not in _by_name(agreement.flow_rights)
 
 
 class TestCompensationGate:

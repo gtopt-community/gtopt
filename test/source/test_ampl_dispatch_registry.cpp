@@ -183,6 +183,12 @@ TEST_CASE(  // NOLINT
       {"volume_right", "demand"},
       {"volume_right", "saving_rate"},
       {"volume_right", "fail_cost"},
+      // Flowgate
+      {"flowgate", "min_flow"},
+      {"flowgate", "max_flow"},
+      // FuelGroup
+      {"fuel_group", "max_offtake_day"},
+      {"fuel_group", "max_offtake_day_cost"},
       // EmissionZone — previously unreachable from user constraints.
       {"emission_zone", "cap"},
       {"emission_zone", "cap_cost"},
@@ -251,6 +257,8 @@ TEST_CASE(  // NOLINT
       "gas_compressor",
       "gas_turbine",
       "line_commitment",
+      "flowgate",
+      "fuel_group",
   });
 
   const PlanningOptionsLP options;
@@ -294,6 +302,7 @@ TEST_CASE(  // NOLINT
       {"demand_array", "demand"},
       {"generator_array", "generator"},
       {"line_array", "line"},
+      {"flowgate_array", "flowgate"},
       // ── Profiles: data carriers, no AMPL attributes ───────────
       {"generator_profile_array", nullptr},
       {"demand_profile_array", nullptr},
@@ -332,6 +341,7 @@ TEST_CASE(  // NOLINT
       {"reliability_zone_array", "reliability_zone"},
       // ── Fuel / emissions ──────────────────────────────────────
       {"fuel_array", "fuel"},
+      {"fuel_group_array", "fuel_group"},
       // Emission is a parameter dictionary (uid, name, density).  No
       // per-instance dispatch — explicitly excluded.
       {"emission_array", nullptr},
@@ -403,11 +413,11 @@ TEST_CASE(  // NOLINT
     CHECK(sc.find_ampl_iter(snake) != nullptr);
   }
 
-  // Cardinality pin: 61 arrays in System.hpp as of 2026-12-14.  When
+  // Cardinality pin: 63 arrays in System.hpp as of 2026-12-26.  When
   // someone adds a new `Array<X>` they must extend the inventory
   // above too (or the count moves, this assertion bites, and they
   // learn to think about whether the new class needs an iter).
-  static_assert(kInventory.size() == 61,
+  static_assert(kInventory.size() == 63,
                 "kInventory drifted vs include/gtopt/system.hpp — "
                 "every Array<X> in System must have an entry here, "
                 "either with a snake_case name (iter required) or "

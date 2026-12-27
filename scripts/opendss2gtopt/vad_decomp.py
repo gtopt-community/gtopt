@@ -849,8 +849,8 @@ def _add_master(
     (single-stage cases only).
 
     The head import is ``P_t = p_t + u_t - g_t``: ``p`` the fixed
-    profile, ``u`` the load of the ``<tag>_up`` demand (``fcost = 0``, a
-    free extra withdrawal) and ``g`` the output of the ``<tag>_dn``
+    profile, ``u`` the load of the ``<tag>_up`` demand (``sink_price =
+    0``, a free extra withdrawal) and ``g`` the output of the ``<tag>_dn``
     generator (``g <= p``, so ``P >= 0``); both at unity power factor,
     the reactive withdrawal stays the profile's.  A trust region caps
     ``u_t, g_t <= Delta_t``.  ``alpha_<tag>`` is one phase-scope column
@@ -895,7 +895,7 @@ def _add_master(
                 "name": up,
                 "bus": net.bus_of(h.tag),
                 "lmax": up_max,
-                "fcost": 0.0,
+                "sink_price": 0.0,
             }
         )
         alpha = alpha_name(h.tag)
@@ -1014,6 +1014,9 @@ def build_lagrangian(
         )
         u = _by_name(system["demand_array"], up_name(h.tag))
         u["lmax"] = stage_rows(template, [float(v) for v in room[h.tag]])
+        # priced as a curtailable load: the bound counts on the constant
+        # ``lam * room``, which a sink does not have
+        u.pop("sink_price", None)
         u["fcost"] = stage_rows(template, [float(v) for v in lam[h.tag]])
     return pl
 

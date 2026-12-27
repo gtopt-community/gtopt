@@ -190,6 +190,15 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "units without their own grid.",
             None,
         ),
+        (
+            "start_date",
+            _J_STR,
+            False,
+            "Calendar date of the stage start, YYYY-MM-DD (the clock hour is "
+            "start_hour). Only read by the week / month windows of user "
+            "constraints.",
+            None,
+        ),
     ],
     "scenario_array": [
         ("uid", _J_INT, True, "Unique scenario identifier", 1),
@@ -1559,6 +1568,32 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "When `true`, enforce the floor **per block** instead of summed over the stage.",
             None,
         ),
+        (
+            "max_offtake_day",
+            _J_SCHED,
+            False,
+            "Maximum fuel consumption per day [<fuel_unit>/day], per (stage, "
+            "block): one row per day of a chronological stage or of a typical "
+            "period, the mean day on a stage of load blocks.  A day cut by the "
+            "stage gets its share of hours.",
+            None,
+        ),
+        (
+            "max_offtake_day_cost",
+            _J_SCHED,
+            False,
+            "Per-unit penalty for exceeding `max_offtake_day` [$/<fuel_unit>]; "
+            "unset = hard",
+            None,
+        ),
+        (
+            "offtake_day_start_hour",
+            _J_NUM,
+            False,
+            "Clock hour at which the day of `max_offtake_day` starts [h], in "
+            "[0, 24); 6 for a gas day (default: 0)",
+            None,
+        ),
     ],
     # ------------------------------------------------------------------
     # System — commitment (unit-commitment data linked to Generator)
@@ -1583,6 +1618,16 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "of one unit) sharing ONE status y; entries {generator, name, "
             "pmin, noload_cost, startup_cost}; Σ u_k = y, "
             "pmin_k·u_k ≤ p_k ≤ pmax_k·u_k.",
+            None,
+        ),
+        (
+            "status_sum",
+            _J_ARR,
+            False,
+            "The status is a sum of other statuses, u = Σ coefficient·u_c; "
+            "entries {commitment, coefficient}. Without a target: a machine "
+            "commitment (gas / steam turbine shared by several "
+            "configurations), no output of its own.",
             None,
         ),
         (
@@ -1832,6 +1877,37 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_NUM,
             False,
             "Min offline hours for cold start [h].",
+            None,
+        ),
+        (
+            "hot_min_up_time",
+            _J_NUM,
+            False,
+            "Minimum up time after a hot start [h]; unset = min_up_time. "
+            "Needs hot_start_time and cold_start_time (not the tier costs).",
+            None,
+        ),
+        (
+            "warm_min_up_time",
+            _J_NUM,
+            False,
+            "Minimum up time after a warm start [h]; unset = min_up_time.",
+            None,
+        ),
+        (
+            "cold_min_up_time",
+            _J_NUM,
+            False,
+            "Minimum up time after a cold start [h]; unset = min_up_time.",
+            None,
+        ),
+        (
+            "initial_start_type",
+            _J_STR,
+            False,
+            "Type of the start of a unit online at t=0: ``hot``, ``warm`` or "
+            "``cold``; selects the minimum up time still to serve. Unset = "
+            "unknown: the longest of the three.",
             None,
         ),
         ("type", _J_STR, False, "Optional element type/category tag", None),
@@ -5349,6 +5425,22 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "output_min",
+            _J_SCHED,
+            False,
+            "Lowest output of the generator at which it gives this reserve [MW] "
+            "(unset = no limit)",
+            None,
+        ),
+        (
+            "output_max",
+            _J_SCHED,
+            False,
+            "Highest output of the generator, with its up reserve, at which it "
+            "gives this reserve [MW] (unset = no limit)",
+            None,
+        ),
+        (
             "ur_capacity_factor",
             _J_SCHED,
             False,
@@ -6577,9 +6669,21 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_STR,
             False,
             "What the cap limits: turbine (default; the per-block flow of "
-            "waterway / turbine) or net_drawdown (stage-average net storage "
-            "drawdown = turbine + spill net of inflows, PLP genpdralco qe; "
-            "no waterway / turbine reference needed).",
+            "waterway / turbine), net_drawdown (net storage drawdown [m³/s] = "
+            "turbine + spill net of inflows, PLP genpdralco qe) or net_rise "
+            "(the opposite: how fast the reservoir fills [m³/s]); the last two "
+            "need no waterway / turbine reference.",
+            None,
+        ),
+        (
+            "period",
+            _J_STR,
+            False,
+            "Over which time the cap holds: stage (default; the rows of "
+            "applies_to as they are; the stage mean for net_drawdown and "
+            "net_rise), day (the mean flow of each day; the stage mean on a "
+            "stage of load blocks) or block (the flow of each block, e.g. a "
+            "limit in hm³/h; 1 hm³/h = 277.78 m³/s).",
             None,
         ),
         (
@@ -8112,6 +8216,104 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "Lines (uid or name) this contingency monitors (default: every "
             "Line.monitored line)",
+            None,
+        ),
+    ],
+    "fuel_group_array": [
+        ("uid", _J_INT, True, "Unique identifier", 1),
+        ("name", _J_STR, True, "Human-readable element name", "elem1"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("description", _J_STR, False, "Optional free-text description", None),
+        (
+            "fuels",
+            _J_ARR,
+            True,
+            "Fuels (uid or name) that share the cap; a fuel that nobody burns "
+            "counts as 0",
+            None,
+        ),
+        (
+            "coefficients",
+            _J_ARR,
+            False,
+            "Units of the group per unit of each fuel [<group_unit>/<fuel_unit>], "
+            "in the order of `fuels`; > 0 (default: 1 each)",
+            None,
+        ),
+        (
+            "max_offtake_day",
+            _J_SCHED,
+            False,
+            "Maximum burn of the group per day [<group_unit>/day], per (stage, "
+            "block): one row per day of a chronological stage or of a typical "
+            "period, the mean day on a stage of load blocks.  A day cut by the "
+            "stage gets its share of hours (unset: no cap)",
+            None,
+        ),
+        (
+            "max_offtake_day_cost",
+            _J_SCHED,
+            False,
+            "Cost of the burn above `max_offtake_day` [$/<group_unit>]; unset = hard",
+            None,
+        ),
+        (
+            "offtake_day_start_hour",
+            _J_NUM,
+            False,
+            "Clock hour at which the day of `max_offtake_day` starts [h], in "
+            "[0, 24) (default: 0)",
+            None,
+        ),
+    ],
+    "flowgate_array": [
+        ("uid", _J_INT, True, "Unique identifier", 1),
+        ("name", _J_STR, True, "Human-readable element name", "elem1"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("description", _J_STR, False, "Optional free-text description", None),
+        (
+            "lines",
+            _J_ARR,
+            True,
+            "Lines (uid or name) whose flows are added; a line out of service "
+            "counts as 0",
+            None,
+        ),
+        (
+            "coefficients",
+            _J_ARR,
+            False,
+            "Coefficient of each line, in the order of `lines`; -1 counts the "
+            "flow from bus_b to bus_a (default: 1 each)",
+            None,
+        ),
+        (
+            "min_flow",
+            _J_SCHED,
+            False,
+            "Lower limit [MW] of the flowgate flow; negative for a limit in the "
+            "reverse direction (unset: none)",
+            None,
+        ),
+        (
+            "max_flow",
+            _J_SCHED,
+            False,
+            "Upper limit [MW] of the flowgate flow (unset: none)",
+            None,
+        ),
+        (
+            "penalty",
+            _J_NUM,
+            False,
+            "Cost [$/MWh] of a flow outside the limits (unset = hard limits)",
+            None,
+        ),
+        (
+            "penalty_mode",
+            _J_STR,
+            False,
+            '"hard" or "soft" (default: soft when `penalty` > 0)',
             None,
         ),
     ],

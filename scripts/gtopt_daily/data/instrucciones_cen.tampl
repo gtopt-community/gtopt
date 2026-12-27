@@ -65,6 +65,20 @@
 #                               elevation-volume functions of the Coordinador
 #   reserva('PLANT', 'CPF')     reserve, up and down, of all its units [MW];
 #                               CPF, CSF (AGC), CTF; no service = all of them
+#   fila_pcp('ROW')             left side of a constraint of the PCP (PLEXOS):
+#                               its units and weights, whatever their names in
+#                               that week.  The instruction gives the limit and
+#                               the hours, and replaces the row (which becomes
+#                               inactive) when it is in force all the week.
+#                               It holds in the PCP week, not in later stages.
+#                               fila_pcp('ROW', 'startup') = only the starts
+#   estado('UNIT')              units on; estado_previo() one hour before,
+#                               partida() starts and detencion() stops
+#   potencia_baja('UNIT', 'CSF')   power with its down reserve in use [MW];
+#   potencia_alta('UNIT', 'CSF')   with its up reserve; no service = all
+#   potencia_max('UNIT')        largest power in the week [MW], a number
+#   reserva_max('UNIT', 'CSF')  largest reserve in the week [MW], a number
+#   minimo_tecnico('UNIT')      Commitment.pmin, the target of a `let` (below)
 #   horas(a, b)                 for(...) with the hours in force from a:00 to
 #                               b:00; horas() = all, horas(22, 19) = overnight
 #     previa='PLANT'            leave out the first hour of the case when the
@@ -78,9 +92,29 @@
 #                               all, each in its form.  Also in dias().  With
 #                               a row for each kind an instruction can ask for
 #                               different limits
+#     fuera='PLANT'             only while that plant has no power
+#     por_hora=True             only blocks of one hour that follow another one
+#     primera=False             leave out the first hour of the case
+#   horas_uc(...)               the same, only in the hours of the PCP week,
+#                               and nothing in a case without commitments
 #   dias()                      for(...) with the whole days in force;
 #                               dias('domingo') = the Sundays only
-# PLANT can also be one unit, for example 'RAPEL_U3'.
+# PLANT can also be one unit, for example 'RAPEL_U3', or a machine with one
+# generator for every fuel: 'QUINTERO_1A_G*' (those with power in the week).
+#
+# Two more statements of AMPL:
+#   var x binary;               1 or 0 in every hour, for an either-or rule.
+#                               Every row that has it must use horas_uc().  If
+#                               one of its rows cannot be written, none is.
+#   let minimo_tecnico('UNIT') := param;   (the name between double braces)
+#                               a lower technical minimum.  A `let` holds in
+#                               all the hours of the case, so the build adds a
+#                               row with the old minimum in the hours where the
+#                               instruction is not in force.  It is not written
+#                               when the case already has that minimum, when the
+#                               unit has no Commitment, or when it is one of the
+#                               fuels of a configuration.  To raise a minimum
+#                               write a constraint with estado().
 #
 # Dates: `fecha` and `desde` are those of the first daily report that shows
 # the instruction, in a sample of two reports per month (January 2022 to
@@ -405,7 +439,7 @@ constraint cen_pehuenche_crecida "Pehuenche: no reserve [MW]":
 
 {% call instruccion(
      id='pehuenche_u1_sin_cpf',
-     descripcion='La unidad 1 de Pehuenche no presta control primario de frecuencia, por las vibraciones altas de su turbina. El mínimo técnico de 140 MW de la misma orden no se incluye.',
+     descripcion='La unidad 1 de Pehuenche no presta control primario de frecuencia, por las vibraciones altas de su turbina. El mínimo técnico de 140 MW de la misma orden está en pehuenche_u1_minimo.',
      fuente='Informe diario del Coordinador, sección 3.4; IL 2026002755',
      fecha='2026-09-05',
      desde='2026-09-05',
@@ -570,20 +604,817 @@ constraint cen_rucue_sin_ctf "Rucue: no tertiary reserve [MW]":
   {{ reserva('RUCUE', 'CTF') }} <= 0, {{ horas() }};
 {% endcall %}
 
+# ---- Rules that PLEXOS had as user constraints ----
+
+{% call instruccion(
+     id='nueva_ventanas_partidas',
+     descripcion='Nueva Ventanas no puede iniciar su proceso de puesta en servicio entre las 22:00 y las 05:00, por los límites de ruido ambiental de la comunidad vecina. El modelo ve la sincronización, no el inicio del proceso: como el PCP, permite sincronizar solo entre las 15:00 y las 20:00.',
+     fuente='Informe diario del Coordinador; IL 2021002403. Horario: restricción NVentanas_starting del PCP',
+     fecha='2025-05-05',
+     desde='2024-09-01',
+     bloques='no aplica: sin variables de encendido.') %}
+constraint cen_nueva_ventanas_partidas "Nueva Ventanas: no start out of 15:00 to 20:00":
+  {{ fila_pcp('NVentanas_starting') }} <= 0, {{ horas(20, 15, etapas='cronologica') }};
+{% endcall %}
+
+{% call instruccion(
+     id='campiche_partidas',
+     descripcion='Campiche no puede iniciar su proceso de puesta en servicio entre las 22:00 y las 05:00, por los límites de ruido ambiental de la comunidad vecina. El modelo ve la sincronización, no el inicio del proceso: como el PCP, permite sincronizar solo entre las 15:00 y las 20:00.',
+     fuente='Informe diario del Coordinador; IL 2025000727 (antes IL 2021002279). Horario: restricción Campiche_starting del PCP',
+     fecha='2025-09-05',
+     desde='2024-09-01',
+     bloques='no aplica: sin variables de encendido.') %}
+constraint cen_campiche_partidas "Campiche: no start out of 15:00 to 20:00":
+  {{ fila_pcp('Campiche_starting') }} <= 0, {{ horas(20, 15, etapas='cronologica') }};
+{% endcall %}
+
+{% call instruccion(
+     id='nueva_renca_partidas',
+     descripcion='Nueva Renca puede partir solo entre las 07:00 y las 19:00.',
+     fuente='Restricción IL_2023001676_NUEVA_RENCA_partidas del PCP; la instrucción IL 2023001676 no aparece en los informes diarios revisados. Fechas: semanas del PCP que la tienen activa',
+     fecha='2025-12-21',
+     desde='2025-12-21',
+     bloques='no aplica: sin variables de encendido.') %}
+constraint cen_nueva_renca_partidas "Nueva Renca: no start from 19:00 to 07:00":
+  {{ fila_pcp('IL_2023001676_NUEVA_RENCA_partidas') }} <= 0, {{ horas(19, 7, etapas='cronologica') }};
+{% endcall %}
+
+{% call instruccion(
+     id='guacolda_maniobras',
+     descripcion='Guacolda puede hacer a lo más dos maniobras por día, entre partidas y detenciones de todas sus unidades.',
+     fuente='Restricción Guacolda_Crew del PCP; no se encontró la instrucción de origen. Fechas: semanas del PCP con este límite',
+     fecha='2024-09-01',
+     desde='2024-09-01',
+     hasta='2026-06-04',
+     bloques='no aplica: sin variables de encendido.') %}
+param guacolda_maniobras >= 0, default 2;
+
+constraint cen_guacolda_maniobras "Guacolda: starts and stops in a day":
+  sum{b in day} ({{ fila_pcp('Guacolda_Crew') }}) <= guacolda_maniobras, {{ dias(etapas='cronologica') }};
+{% endcall %}
+
+{% call instruccion(
+     id='guacolda_partidas',
+     descripcion='Guacolda puede partir a lo más tres unidades de manera simultánea, por su capacidad de producir agua desalada; las restantes pueden partir 12 horas después. Se escribe como tres partidas en cualquier ventana de 12 horas; la ventana no ve las partidas anteriores al inicio de la semana. El PCP cuenta también las detenciones, que la orden no limita.',
+     fuente='Informe diario del Coordinador; IL 2026000235',
+     fecha='2026-06-05',
+     desde='2026-06-05',
+     bloques='no aplica: sin variables de encendido.') %}
+param guacolda_partidas >= 0, default 3;
+
+constraint cen_guacolda_partidas "Guacolda: starts in any 12 hours":
+  sum{b in rolling(12)} ({{ fila_pcp('Guacolda_Crew', 'startup') }}) <= guacolda_partidas, {{ horas(etapas='cronologica') }};
+{% endcall %}
+
+{% call instruccion(
+     id='seguridad_norte',
+     descripcion='Debe haber unidades síncronas suficientes en servicio: una unidad de Guacolda (peso 1), dos ciclos combinados (peso 0,55 cada unidad) o una combinación con Campiche y Nueva Ventanas (peso 0,45), hasta sumar 1.',
+     fuente='Restricción NorthSecurity del PCP; no se encontró la instrucción de origen. Fechas: semanas del PCP que la tienen activa',
+     fecha='2024-09-01',
+     desde='2024-09-01',
+     bloques='no aplica: sin variables de encendido.') %}
+param seguridad_norte >= 0, default 1;
+
+constraint cen_seguridad_norte "Weighted synchronous units in service":
+  {{ fila_pcp('NorthSecurity') }} >= seguridad_norte, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='charrua_ancoa',
+     descripcion='La transferencia por las líneas de 500 kV Charrúa - Ancoa y Entre Ríos - Ancoa no puede superar 1800 MW en ningún sentido.',
+     fuente='Restricciones MINUTA_1_DAOP_Charrua_Ancoa_EntreRios del PCP; la minuta de la DAOP no está entre los documentos revisados. Fechas: semanas del PCP que la tienen activa',
+     fecha='2025-10-19',
+     desde='2025-10-19',
+     bloques='aproximada: solo en la semana del PCP; el límite se aplica al promedio de cada bloque.') %}
+param charrua_ancoa_max >= 0, default 1800;
+
+constraint cen_charrua_ancoa_norte "Charrua and Entre Rios to Ancoa [MW]":
+  {{ fila_pcp('MINUTA_1_DAOP_Charrua_Ancoa_EntreRios_pos') }} <= charrua_ancoa_max, {{ horas() }};
+
+constraint cen_charrua_ancoa_sur "Ancoa to Charrua and Entre Rios [MW]":
+  {{ fila_pcp('MINUTA_1_DAOP_Charrua_Ancoa_EntreRios_neg') }} <= charrua_ancoa_max, {{ horas() }};
+{% endcall %}
+
+# ---- Orders with either-or rules or a change of a technical minimum ----
+#
+# They are written in the PCP week alone, where units start and stop.  A case
+# without commitments (`--no-commitments`) gets no variable and no `let`.
+
+{% call instruccion(
+     id='colbun_toma_418_420',
+     descripcion='Con el embalse Colbún entre las cotas 418 y 420 m s.n.m., las dos unidades no pueden tomar carga a la vez: mientras una sube, la otra está detenida o en una potencia fija. En cada hora sube a lo más una unidad; la orden permite que suban una después de la otra dentro de la misma hora, así que aquí la regla es más estricta. La cota es la del inicio de la semana. Se aplica en las horas que el caso tiene una por una.',
+     fuente='Informe diario del Coordinador; IL 2026000901 (antes IL 2025000840 y 2026000615)',
+     fecha='2026-04-20',
+     desde='2025-04-20',
+     hasta='2026-04-20',
+     bloques='no aplica: la toma de carga compara horas seguidas y los bloques simples no tienen orden ni variables de encendido.') %}
+var colbun_toma_418_420 binary "Colbun: unit 1 (1) or unit 2 (0) can take load";
+
+constraint cen_colbun_toma_418_420_u1 "Colbun U1: takes load only when it is its turn [MW/h]":
+  {{ generacion('COLBUN_U1') }} - ({{ generacion_previa('COLBUN_U1') }}) - {{ potencia_max('COLBUN_U1') }} * colbun_toma_418_420 <= 0, {{ horas_uc(previa='COLBUN', por_hora=True, bajo=('COLBUN', 420), sobre=('COLBUN', 418)) }};
+
+constraint cen_colbun_toma_418_420_u2 "Colbun U2: takes load only when it is its turn [MW/h]":
+  {{ generacion('COLBUN_U2') }} - ({{ generacion_previa('COLBUN_U2') }}) - {{ potencia_max('COLBUN_U2') }} * (1 - colbun_toma_418_420) <= 0, {{ horas_uc(previa='COLBUN', por_hora=True, bajo=('COLBUN', 420), sobre=('COLBUN', 418)) }};
+{% endcall %}
+
+{% call instruccion(
+     id='colbun_toma_418',
+     descripcion='Con el embalse Colbún bajo la cota 418 m s.n.m. y hasta la cota 400, las dos unidades no pueden tomar carga a la vez: mientras una sube, la otra está detenida o en una potencia fija. En cada hora sube a lo más una unidad; la orden permite que suban una después de la otra dentro de la misma hora, así que aquí la regla es más estricta. La cota es la del inicio de la semana. Se aplica en las horas que el caso tiene una por una.',
+     fuente='Informe diario del Coordinador; IL 2026001888 (antes IL 2025000940, 2025002012, 2026001054 y 2026001411)',
+     fecha='2026-07-05',
+     desde='2025-05-05',
+     hasta='2026-07-20',
+     bloques='no aplica: la toma de carga compara horas seguidas y los bloques simples no tienen orden ni variables de encendido.') %}
+var colbun_toma_418 binary "Colbun: unit 1 (1) or unit 2 (0) can take load";
+
+constraint cen_colbun_toma_418_u1 "Colbun U1: takes load only when it is its turn [MW/h]":
+  {{ generacion('COLBUN_U1') }} - ({{ generacion_previa('COLBUN_U1') }}) - {{ potencia_max('COLBUN_U1') }} * colbun_toma_418 <= 0, {{ horas_uc(previa='COLBUN', por_hora=True, bajo=('COLBUN', 418), sobre=('COLBUN', 400)) }};
+
+constraint cen_colbun_toma_418_u2 "Colbun U2: takes load only when it is its turn [MW/h]":
+  {{ generacion('COLBUN_U2') }} - ({{ generacion_previa('COLBUN_U2') }}) - {{ potencia_max('COLBUN_U2') }} * (1 - colbun_toma_418) <= 0, {{ horas_uc(previa='COLBUN', por_hora=True, bajo=('COLBUN', 418), sobre=('COLBUN', 400)) }};
+{% endcall %}
+
+{% call instruccion(
+     id='pangue_u1_minimo_2025',
+     descripcion='La unidad 1 de Pangue puede generar a una potencia mínima de 20 MW, bajo su mínimo técnico declarado de 80 MW, para cumplir el caudal mínimo de 40 m3/s. Bajo los 80 MW opera enclavada (potencia fija), lo que se escribe como: sin reserva. Cambia Commitment.pmin. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2026000006 (antes IL 2024000840 y 2025002627)',
+     fecha='2026-01-05',
+     desde='2024-06-05',
+     hasta='2026-01-20',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param pangue_u1_minimo_2025_mw >= 0, default 20;
+param pangue_u1_minimo_2025_declarado >= 0, default 80;
+
+let {{ minimo_tecnico('PANGUE_U1') }} := pangue_u1_minimo_2025_mw;
+
+var pangue_u1_minimo_2025_sobre binary "Pangue U1: gives the service";
+
+constraint cen_pangue_u1_minimo_2025_sobre_reserva "Pangue U1: the service, only when it is chosen [MW]":
+  {{ reserva('PANGUE_U1') }} - {{ reserva_max('PANGUE_U1') }} * pangue_u1_minimo_2025_sobre <= 0, {{ horas_uc() }};
+
+constraint cen_pangue_u1_minimo_2025_sobre_min "Pangue U1: smallest generation with the service [MW]":
+  {{ potencia_baja('PANGUE_U1') }} - pangue_u1_minimo_2025_declarado * pangue_u1_minimo_2025_sobre >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='pangue_u1_minimo',
+     descripcion='La unidad 1 de Pangue puede generar a una potencia mínima de 20 MW, bajo su mínimo técnico declarado de 80 MW, por los bajos caudales que llegan a Ralco. Bajo los 80 MW opera enclavada (potencia fija), lo que se escribe como: sin reserva. Cambia Commitment.pmin. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2026001637',
+     fecha='2026-06-20',
+     desde='2026-06-20',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param pangue_u1_minimo_mw >= 0, default 20;
+param pangue_u1_minimo_declarado >= 0, default 80;
+
+let {{ minimo_tecnico('PANGUE_U1') }} := pangue_u1_minimo_mw;
+
+var pangue_u1_minimo_sobre binary "Pangue U1: gives the service";
+
+constraint cen_pangue_u1_minimo_sobre_reserva "Pangue U1: the service, only when it is chosen [MW]":
+  {{ reserva('PANGUE_U1') }} - {{ reserva_max('PANGUE_U1') }} * pangue_u1_minimo_sobre <= 0, {{ horas_uc() }};
+
+constraint cen_pangue_u1_minimo_sobre_min "Pangue U1: smallest generation with the service [MW]":
+  {{ potencia_baja('PANGUE_U1') }} - pangue_u1_minimo_declarado * pangue_u1_minimo_sobre >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='pangue_u2_minimo',
+     descripcion='La unidad 2 de Pangue puede generar a una potencia mínima de 15 MW, bajo su mínimo técnico declarado de 80 MW (el de la unidad 1; la orden no repite el valor), para cumplir el caudal mínimo de 40 m3/s. Bajo los 80 MW opera enclavada (potencia fija), lo que se escribe como: sin reserva. Cambia Commitment.pmin. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2026001240 (antes IL 2026000026)',
+     fecha='2026-05-20',
+     desde='2026-02-05',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param pangue_u2_minimo_mw >= 0, default 15;
+param pangue_u2_minimo_declarado >= 0, default 80;
+
+let {{ minimo_tecnico('PANGUE_U2') }} := pangue_u2_minimo_mw;
+
+var pangue_u2_minimo_sobre binary "Pangue U2: gives the service";
+
+constraint cen_pangue_u2_minimo_sobre_reserva "Pangue U2: the service, only when it is chosen [MW]":
+  {{ reserva('PANGUE_U2') }} - {{ reserva_max('PANGUE_U2') }} * pangue_u2_minimo_sobre <= 0, {{ horas_uc() }};
+
+constraint cen_pangue_u2_minimo_sobre_min "Pangue U2: smallest generation with the service [MW]":
+  {{ potencia_baja('PANGUE_U2') }} - pangue_u2_minimo_declarado * pangue_u2_minimo_sobre >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='antuco_u2_minimo',
+     descripcion='La unidad 2 de Antuco puede generar a una potencia mínima de 30 MW, en vez de los 80 MW habituales, por la sequía. Es un permiso, no una obligación. Cambia Commitment.pmin.',
+     fuente='Informe diario del Coordinador; IL 2026002053',
+     fecha='2026-07-20',
+     desde='2026-07-20',
+     hasta='2026-10-20',
+     bloques='aproximada: el mínimo cambia en todo el caso mientras la orden está vigente; en los niveles LP, sin variables de encendido, no actúa.') %}
+param antuco_u2_minimo >= 0, default 30;
+
+let {{ minimo_tecnico('ANTUCO_U2') }} := antuco_u2_minimo;
+{% endcall %}
+
+{% call instruccion(
+     id='rapel_u3_u4_minimo',
+     descripcion='Las unidades 3 y 4 de Rapel tienen un mínimo técnico de 25 MW, y prestan control secundario de frecuencia (AGC) solo entre 35 MW y plena carga. Cambia Commitment.pmin. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2025002355',
+     fecha='2025-10-20',
+     desde='2025-10-20',
+     hasta='2026-05-20',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param rapel_minimo >= 0, default 25;
+param rapel_agc_minimo >= 0, default 35;
+
+let {{ minimo_tecnico('RAPEL_U3') }} := rapel_minimo;
+let {{ minimo_tecnico('RAPEL_U4') }} := rapel_minimo;
+
+var rapel_u3_agc binary "Rapel U3: gives the service";
+
+constraint cen_rapel_u3_agc_reserva "Rapel U3: the service, only when it is chosen [MW]":
+  {{ reserva('RAPEL_U3', 'CSF') }} - {{ reserva_max('RAPEL_U3', 'CSF') }} * rapel_u3_agc <= 0, {{ horas_uc() }};
+
+constraint cen_rapel_u3_agc_min "Rapel U3: smallest generation with the service [MW]":
+  {{ potencia_baja('RAPEL_U3', 'CSF') }} - rapel_agc_minimo * rapel_u3_agc >= 0, {{ horas_uc() }};
+
+var rapel_u4_agc binary "Rapel U4: gives the service";
+
+constraint cen_rapel_u4_agc_reserva "Rapel U4: the service, only when it is chosen [MW]":
+  {{ reserva('RAPEL_U4', 'CSF') }} - {{ reserva_max('RAPEL_U4', 'CSF') }} * rapel_u4_agc <= 0, {{ horas_uc() }};
+
+constraint cen_rapel_u4_agc_min "Rapel U4: smallest generation with the service [MW]":
+  {{ potencia_baja('RAPEL_U4', 'CSF') }} - rapel_agc_minimo * rapel_u4_agc >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='rapel_u3_minimo',
+     descripcion='La unidad 3 de Rapel tiene un mínimo técnico provisorio de 50 MW, y de 58 MW cuando presta control secundario de frecuencia (AGC). En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2024000924',
+     fecha='2024-06-20',
+     desde='2024-06-20',
+     hasta='2025-03-20',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param rapel_u3_minimo_mw >= 0, default 50;
+param rapel_u3_minimo_agc >= 0, default 58;
+
+constraint cen_rapel_u3_minimo "Rapel U3: technical minimum [MW]":
+  {{ potencia_baja('RAPEL_U3') }} - rapel_u3_minimo_mw * ({{ estado('RAPEL_U3') }}) >= 0, {{ horas_uc() }};
+
+var rapel_u3_agc_58 binary "Rapel U3: gives the service";
+
+constraint cen_rapel_u3_agc_58_reserva "Rapel U3: the service, only when it is chosen [MW]":
+  {{ reserva('RAPEL_U3', 'CSF') }} - {{ reserva_max('RAPEL_U3', 'CSF') }} * rapel_u3_agc_58 <= 0, {{ horas_uc() }};
+
+constraint cen_rapel_u3_agc_58_min "Rapel U3: smallest generation with the service [MW]":
+  {{ potencia_baja('RAPEL_U3', 'CSF') }} - rapel_u3_minimo_agc * rapel_u3_agc_58 >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='rapel_u4_minimo',
+     descripcion='La unidad 4 de Rapel tiene un mínimo técnico provisorio de 50 MW; cuando presta control secundario de frecuencia (AGC) su consigna es de al menos 58 MW. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2024001288',
+     fecha='2025-07-05',
+     desde='2025-07-05',
+     hasta='2025-09-05',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param rapel_u4_minimo_mw >= 0, default 50;
+param rapel_u4_minimo_agc >= 0, default 58;
+
+constraint cen_rapel_u4_minimo "Rapel U4: technical minimum [MW]":
+  {{ potencia_baja('RAPEL_U4') }} - rapel_u4_minimo_mw * ({{ estado('RAPEL_U4') }}) >= 0, {{ horas_uc() }};
+
+var rapel_u4_agc_58 binary "Rapel U4: gives the service";
+
+constraint cen_rapel_u4_agc_58_reserva "Rapel U4: the service, only when it is chosen [MW]":
+  {{ reserva('RAPEL_U4', 'CSF') }} - {{ reserva_max('RAPEL_U4', 'CSF') }} * rapel_u4_agc_58 <= 0, {{ horas_uc() }};
+
+constraint cen_rapel_u4_agc_58_min "Rapel U4: smallest generation with the service [MW]":
+  {{ generacion('RAPEL_U4') }} - rapel_u4_minimo_agc * rapel_u4_agc_58 >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='pehuenche_u1_minimo',
+     descripcion='La unidad 1 de Pehuenche tiene un mínimo técnico de 140 MW, por las vibraciones altas de su turbina. La reserva de bajada tampoco puede llevarla bajo ese valor. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2026002755',
+     fecha='2026-09-05',
+     desde='2026-09-05',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param pehuenche_u1_minimo >= 0, default 140;
+
+constraint cen_pehuenche_u1_minimo "Pehuenche U1: technical minimum [MW]":
+  {{ potencia_baja('PEHUENCHE_U1') }} - pehuenche_u1_minimo * ({{ estado('PEHUENCHE_U1') }}) >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='angostura_u3_minimo',
+     descripcion='La unidad 3 de Angostura genera al menos 40 MW cuando opera sola, por el caudal ecológico. Con otra unidad en servicio vale su mínimo técnico operacional de 24 MW. La orden permite bajar de 40 MW a la unidad sola si el embalse está en su cota mínima (316,05 m s.n.m.) y el afluente no alcanza; esa excepción no se incluye. Cambia Commitment.pmin. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2026003043 (antes IL 2024000017, 2025000721 y 2025001890)',
+     fecha='2026-10-20',
+     desde='2024-06-20',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param angostura_u3_sola >= 0, default 40;
+param angostura_u3_operacional >= 0, default 24;
+
+let {{ minimo_tecnico('ANGOSTURA_U3') }} := angostura_u3_operacional;
+
+constraint cen_angostura_u3_sola "Angostura U3: smallest generation when it runs alone [MW]":
+  {{ potencia_baja('ANGOSTURA_U3') }} - 2 * angostura_u3_sola * ({{ estado('ANGOSTURA_U3') }}) + angostura_u3_sola * ({{ estado('ANGOSTURA') }}) >= 0, {{ horas_uc() }};
+{% endcall %}
+
+# The orders of El Toro U1 give no power, and the minimum of the PCP is almost
+# zero (0.1 MW): write the technical minimum of a unit and the margin above it
+# [MW], and turn the instruction on.
+{% call instruccion(
+     id='eltoro_u1_no_con_tres',
+     descripcion='Mientras las cuatro unidades de El Toro estén en su mínimo técnico, la unidad 1 no debe operar junto con las otras tres. Se escribe así: con las cuatro en servicio, la central genera al menos cuatro mínimos más un margen. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2026000768',
+     fecha='2026-05-05',
+     desde='2026-05-05',
+     hasta='2026-06-20',
+     activa=False,
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param eltoro_minimo >= 0, default 0;
+param eltoro_margen >= 0, default 0;
+
+constraint cen_eltoro_u1_no_con_tres "El Toro: not the four units at the minimum [MW]":
+  {{ potencia_baja('ELTORO') }} - (eltoro_minimo + eltoro_margen) * ({{ estado('ELTORO') }}) >= -3 * eltoro_margen, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='eltoro_u1_no_en_minimo',
+     descripcion='La unidad 1 de El Toro se retira de servicio en vez de operar en su mínimo técnico. Se escribe así: en servicio genera al menos el mínimo más un margen. El control primario de frecuencia está en eltoro_sin_cpf. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2026001875 (antes IL 2026001873)',
+     fecha='2026-07-20',
+     desde='2026-07-05',
+     activa=False,
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param eltoro_u1_minimo >= 0, default 0;
+param eltoro_u1_margen >= 0, default 0;
+
+constraint cen_eltoro_u1_no_en_minimo "El Toro U1: technical minimum [MW]":
+  {{ potencia_baja('EL_TORO_U1') }} - (eltoro_u1_minimo + eltoro_u1_margen) * ({{ estado('EL_TORO_U1') }}) >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='sauzal_sin_sauzalito',
+     descripcion='Con Sauzalito fuera de servicio, Sauzal entrega a lo más 45 m3/s (45 MW), porque el contraestanque no puede verter más. La orden da los dos valores; el caudal solo se escribe si el caso tiene el agua de Sauzal. Sauzalito está fuera cuando el caso no le da potencia.',
+     fuente='Informe diario del Coordinador; IL 2026003507',
+     fecha='2026-12-05',
+     desde='2026-12-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param sauzal_caudal_max >= 0, default 45;
+param sauzal_potencia_max >= 0, default 45;
+
+constraint cen_sauzal_sin_sauzalito "Sauzal: largest flow while Sauzalito is out [m3/s]":
+  {{ caudal('SAUZAL') }} <= sauzal_caudal_max, {{ horas(fuera='SAUZALITO') }};
+
+constraint cen_sauzal_sin_sauzalito_mw "Sauzal: largest generation while Sauzalito is out [MW]":
+  {{ generacion('SAUZAL') }} <= sauzal_potencia_max, {{ horas(fuera='SAUZALITO') }};
+{% endcall %}
+
+{% call instruccion(
+     id='ralco_detiene_u2',
+     descripcion='Con las dos unidades de Ralco en servicio, si se debe detener una se detiene la unidad 2, por la válvula de protección de la unidad 1. Las otras frases de la orden (cuál unidad despachar en forma permanente o no permanente) son preferencias sin un límite y no se incluyen. Se aplica en las horas que el caso tiene una por una y en que la unidad 1 tiene potencia disponible.',
+     fuente='Informe diario del Coordinador; IL 2025002207',
+     fecha='2025-10-05',
+     desde='2025-10-05',
+     hasta='2026-09-05',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+constraint cen_ralco_detiene_u2 "Ralco: unit 1 does not stop while unit 2 goes on":
+  {{ detencion('RALCO_U1') }} + {{ estado('RALCO_U2') }} + {{ estado_previo('RALCO_U2') }} <= 2, {{ horas_uc(primera=False, por_hora=True, disponible='RALCO_U1') }};
+{% endcall %}
+
+{% call instruccion(
+     id='pangue_detiene_u2',
+     descripcion='Con las dos unidades de Pangue en servicio, si se debe detener una se detiene la unidad 2, por el desgaste del interruptor de la unidad 1. Las otras frases de la orden (cuál unidad despachar en forma permanente o no permanente) son preferencias sin un límite y no se incluyen. Se aplica en las horas que el caso tiene una por una y en que la unidad 1 tiene potencia disponible.',
+     fuente='Informe diario del Coordinador; IL 2025002208',
+     fecha='2025-10-05',
+     desde='2025-10-05',
+     hasta='2026-06-05',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+constraint cen_pangue_detiene_u2 "Pangue: unit 1 does not stop while unit 2 goes on":
+  {{ detencion('PANGUE_U1') }} + {{ estado('PANGUE_U2') }} + {{ estado_previo('PANGUE_U2') }} <= 2, {{ horas_uc(primera=False, por_hora=True, disponible='PANGUE_U1') }};
+{% endcall %}
+
+{% call instruccion(
+     id='curillinque_ctf',
+     descripcion='Curillinque genera al menos 15 MW cuando presta control terciario de frecuencia, para no cortar el caudal hacia Loma Alta. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2026001737',
+     fecha='2026-06-20',
+     desde='2026-06-20',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param curillinque_minimo >= 0, default 15;
+
+var curillinque_ctf binary "Curillinque: gives the service";
+
+constraint cen_curillinque_ctf_reserva "Curillinque: the service, only when it is chosen [MW]":
+  {{ reserva('CURILLINQUE', 'CTF') }} - {{ reserva_max('CURILLINQUE', 'CTF') }} * curillinque_ctf <= 0, {{ horas_uc() }};
+
+constraint cen_curillinque_ctf_min "Curillinque: smallest generation with the service [MW]":
+  {{ potencia_baja('CURILLINQUE', 'CTF') }} - curillinque_minimo * curillinque_ctf >= 0, {{ horas_uc() }};
+{% endcall %}
+
+# Thermal, wind and solar plants.  `UNIT_G*` = the same machine with every gas.
+
+{% call instruccion(
+     id='san_isidro_csf',
+     descripcion='San Isidro I en ciclo combinado presta control secundario de frecuencia (AGC) solo entre 200 y 260 MW. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2024000720',
+     fecha='2024-05-20',
+     desde='2024-05-20',
+     hasta='2025-11-05',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param san_isidro_csf_min >= 0, default 200;
+param san_isidro_csf_max >= 0, default 260;
+
+var san_isidro_csf binary "San Isidro I: gives the service";
+
+constraint cen_san_isidro_csf_reserva "San Isidro I: the service, only when it is chosen [MW]":
+  {{ reserva('SAN_ISIDRO-TG+TV*', 'CSF') }} - {{ reserva_max('SAN_ISIDRO-TG+TV*', 'CSF') }} * san_isidro_csf <= 0, {{ horas_uc() }};
+
+constraint cen_san_isidro_csf_min "San Isidro I: smallest generation with the service [MW]":
+  {{ potencia_baja('SAN_ISIDRO-TG+TV*', 'CSF') }} - san_isidro_csf_min * san_isidro_csf >= 0, {{ horas_uc() }};
+
+constraint cen_san_isidro_csf_max "San Isidro I: largest generation with the service [MW]":
+  {{ potencia_alta('SAN_ISIDRO-TG+TV*', 'CSF') }} + ({{ potencia_max('SAN_ISIDRO-TG+TV*') }} - san_isidro_csf_max) * san_isidro_csf <= {{ potencia_max('SAN_ISIDRO-TG+TV*') }}, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='san_isidro_2_minimo',
+     descripcion='San Isidro II en ciclo combinado tiene un mínimo técnico provisorio de 145 MW, por su sistema de control de emisiones. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2026000406',
+     fecha='2026-04-20',
+     desde='2026-04-20',
+     hasta='2026-05-20',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param san_isidro_2_minimo >= 0, default 145;
+
+constraint cen_san_isidro_2_minimo "San Isidro II: technical minimum [MW]":
+  {{ potencia_baja('SAN_ISIDRO_2-TG+TV*') }} - san_isidro_2_minimo * ({{ estado('SAN_ISIDRO_2-TG+TV*') }}) >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='quintero_1a_csf',
+     descripcion='La unidad 1A de Quintero presta control secundario de frecuencia (AGC) solo entre 90 y 120 MW, por la falla de una válvula. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2025001050',
+     fecha='2025-05-20',
+     desde='2025-05-20',
+     hasta='2025-09-05',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param quintero_1a_csf_min >= 0, default 90;
+param quintero_1a_csf_max >= 0, default 120;
+
+var quintero_1a_csf binary "Quintero 1A: gives the service";
+
+constraint cen_quintero_1a_csf_reserva "Quintero 1A: the service, only when it is chosen [MW]":
+  {{ reserva('QUINTERO_1A_G*', 'CSF') }} - {{ reserva_max('QUINTERO_1A_G*', 'CSF') }} * quintero_1a_csf <= 0, {{ horas_uc() }};
+
+constraint cen_quintero_1a_csf_min "Quintero 1A: smallest generation with the service [MW]":
+  {{ potencia_baja('QUINTERO_1A_G*', 'CSF') }} - quintero_1a_csf_min * quintero_1a_csf >= 0, {{ horas_uc() }};
+
+constraint cen_quintero_1a_csf_max "Quintero 1A: largest generation with the service [MW]":
+  {{ potencia_alta('QUINTERO_1A_G*', 'CSF') }} + ({{ potencia_max('QUINTERO_1A_G*') }} - quintero_1a_csf_max) * quintero_1a_csf <= {{ potencia_max('QUINTERO_1A_G*') }}, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='quintero_1b_minimo',
+     descripcion='La unidad 1B de Quintero tiene un mínimo técnico eventual de 95 MW, por la falla de una válvula. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2026003072',
+     fecha='2026-10-20',
+     desde='2026-10-20',
+     hasta='2026-11-05',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param quintero_1b_minimo >= 0, default 95;
+
+constraint cen_quintero_1b_minimo "Quintero 1B: technical minimum [MW]":
+  {{ potencia_baja('QUINTERO_1B_G*') }} - quintero_1b_minimo * ({{ estado('QUINTERO_1B_G*') }}) >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='quintero_cpf_o_csf',
+     descripcion='Las unidades 1A y 1B de Quintero no pueden prestar a la vez control primario y secundario de frecuencia.',
+     fuente='Informe diario del Coordinador; IL 2026001822 y 2026003088 (antes IL 2026001821)',
+     fecha='2026-07-05',
+     desde='2026-07-05',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+var quintero_1a_cpf binary "Quintero 1A: CPF (1) or CSF (0)";
+
+constraint cen_quintero_1a_cpf_si "Quintero 1A: CPF [MW]":
+  {{ reserva('QUINTERO_1A_G*', 'CPF') }} - {{ reserva_max('QUINTERO_1A_G*', 'CPF') }} * quintero_1a_cpf <= 0, {{ horas_uc() }};
+
+constraint cen_quintero_1a_cpf_no "Quintero 1A: CSF [MW]":
+  {{ reserva('QUINTERO_1A_G*', 'CSF') }} + {{ reserva_max('QUINTERO_1A_G*', 'CSF') }} * quintero_1a_cpf <= {{ reserva_max('QUINTERO_1A_G*', 'CSF') }}, {{ horas_uc() }};
+
+var quintero_1b_cpf binary "Quintero 1B: CPF (1) or CSF (0)";
+
+constraint cen_quintero_1b_cpf_si "Quintero 1B: CPF [MW]":
+  {{ reserva('QUINTERO_1B_G*', 'CPF') }} - {{ reserva_max('QUINTERO_1B_G*', 'CPF') }} * quintero_1b_cpf <= 0, {{ horas_uc() }};
+
+constraint cen_quintero_1b_cpf_no "Quintero 1B: CSF [MW]":
+  {{ reserva('QUINTERO_1B_G*', 'CSF') }} + {{ reserva_max('QUINTERO_1B_G*', 'CSF') }} * quintero_1b_cpf <= {{ reserva_max('QUINTERO_1B_G*', 'CSF') }}, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='nueva_renca_minimo',
+     descripcion='Nueva Renca con gas tiene un mínimo técnico provisorio de 200 MW, y presta control primario de frecuencia solo si su carga, con la reserva de bajada en uso, no baja de 240 MW. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2025001669',
+     fecha='2025-08-05',
+     desde='2025-08-05',
+     hasta='2025-10-05',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param nueva_renca_minimo >= 0, default 200;
+param nueva_renca_cpf_min >= 0, default 240;
+
+constraint cen_nueva_renca_minimo "Nueva Renca: technical minimum [MW]":
+  {{ potencia_baja('NUEVA_RENCA-TG+TV_G*') }} - nueva_renca_minimo * ({{ estado('NUEVA_RENCA-TG+TV_G*') }}) >= 0, {{ horas_uc() }};
+
+var nueva_renca_cpf binary "Nueva Renca: gives the service";
+
+constraint cen_nueva_renca_cpf_reserva "Nueva Renca: the service, only when it is chosen [MW]":
+  {{ reserva('NUEVA_RENCA-TG+TV_G*', 'CPF') }} - {{ reserva_max('NUEVA_RENCA-TG+TV_G*', 'CPF') }} * nueva_renca_cpf <= 0, {{ horas_uc() }};
+
+constraint cen_nueva_renca_cpf_min "Nueva Renca: smallest generation with the service [MW]":
+  {{ potencia_baja('NUEVA_RENCA-TG+TV_G*', 'CPF') }} - nueva_renca_cpf_min * nueva_renca_cpf >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='tocopilla_u16_minimo_junio',
+     descripcion='La unidad 16 de Tocopilla tiene un mínimo técnico provisorio de 140 MW, por una anormalidad mecánica de la turbina a gas. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2025001171',
+     fecha='2025-06-05',
+     desde='2025-06-05',
+     hasta='2025-07-05',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param tocopilla_u16_minimo_junio >= 0, default 140;
+
+constraint cen_tocopilla_u16_minimo_junio "Tocopilla U16: technical minimum [MW]":
+  {{ potencia_baja('TOCOPILLA_U16-TG+TV*') }} - tocopilla_u16_minimo_junio * ({{ estado('TOCOPILLA_U16-TG+TV*') }}) >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='tocopilla_u16_minimo_julio',
+     descripcion='La unidad 16 de Tocopilla tiene un mínimo técnico de 130 MW. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2025001395',
+     fecha='2025-07-20',
+     desde='2025-07-20',
+     hasta='2025-08-04',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param tocopilla_u16_minimo_julio >= 0, default 130;
+
+constraint cen_tocopilla_u16_minimo_julio "Tocopilla U16: technical minimum [MW]":
+  {{ potencia_baja('TOCOPILLA_U16-TG+TV*') }} - tocopilla_u16_minimo_julio * ({{ estado('TOCOPILLA_U16-TG+TV*') }}) >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='tocopilla_u16_minimo',
+     descripcion='La unidad 16 de Tocopilla tiene un mínimo técnico de 130 MW, y de 144 MW cuando presta control primario o secundario de frecuencia. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2025001624',
+     fecha='2025-08-05',
+     desde='2025-08-05',
+     hasta='2025-09-05',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param tocopilla_u16_minimo >= 0, default 130;
+param tocopilla_u16_minimo_reserva >= 0, default 144;
+
+constraint cen_tocopilla_u16_minimo "Tocopilla U16: technical minimum [MW]":
+  {{ potencia_baja('TOCOPILLA_U16-TG+TV*') }} - tocopilla_u16_minimo * ({{ estado('TOCOPILLA_U16-TG+TV*') }}) >= 0, {{ horas_uc() }};
+
+var tocopilla_u16_reserva binary "Tocopilla U16: gives the service";
+
+constraint cen_tocopilla_u16_reserva_reserva "Tocopilla U16: the service, only when it is chosen [MW]":
+  {{ reserva('TOCOPILLA_U16-TG+TV*', 'CPF', 'CSF') }} - {{ reserva_max('TOCOPILLA_U16-TG+TV*', 'CPF', 'CSF') }} * tocopilla_u16_reserva <= 0, {{ horas_uc() }};
+
+constraint cen_tocopilla_u16_reserva_min "Tocopilla U16: smallest generation with the service [MW]":
+  {{ potencia_baja('TOCOPILLA_U16-TG+TV*', 'CPF', 'CSF') }} - tocopilla_u16_minimo_reserva * tocopilla_u16_reserva >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='nehuenco_2_rango',
+     descripcion='Nehuenco II con gas opera entre 250 y 350 MW, y presta control secundario de frecuencia (AGC) solo entre 285 y 350 MW. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2025002776',
+     fecha='2025-11-20',
+     desde='2025-11-20',
+     hasta='2025-11-20',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param nehuenco_2_min >= 0, default 250;
+param nehuenco_2_max >= 0, default 350;
+param nehuenco_2_csf_min >= 0, default 285;
+
+constraint cen_nehuenco_2_min "Nehuenco II: technical minimum [MW]":
+  {{ potencia_baja('NEHUENCO_2-TG+TV_G*') }} - nehuenco_2_min * ({{ estado('NEHUENCO_2-TG+TV_G*') }}) >= 0, {{ horas_uc() }};
+
+constraint cen_nehuenco_2_max "Nehuenco II: largest generation [MW]":
+  {{ potencia_alta('NEHUENCO_2-TG+TV_G*') }} <= nehuenco_2_max, {{ horas_uc() }};
+
+var nehuenco_2_csf binary "Nehuenco II: gives the service";
+
+constraint cen_nehuenco_2_csf_reserva "Nehuenco II: the service, only when it is chosen [MW]":
+  {{ reserva('NEHUENCO_2-TG+TV_G*', 'CSF') }} - {{ reserva_max('NEHUENCO_2-TG+TV_G*', 'CSF') }} * nehuenco_2_csf <= 0, {{ horas_uc() }};
+
+constraint cen_nehuenco_2_csf_min "Nehuenco II: smallest generation with the service [MW]":
+  {{ potencia_baja('NEHUENCO_2-TG+TV_G*', 'CSF') }} - nehuenco_2_csf_min * nehuenco_2_csf >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='los_vientos_minimo',
+     descripcion='Los Vientos tiene un mínimo técnico de 70 MW con gas y de 68 MW con diésel, por sus límites de emisiones. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2025000535 (antes IL 2024001199)',
+     fecha='2025-04-05',
+     desde='2024-08-05',
+     hasta='2025-04-20',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param los_vientos_minimo_gas >= 0, default 70;
+param los_vientos_minimo_diesel >= 0, default 68;
+
+constraint cen_los_vientos_minimo_gas "Los Vientos, gas: technical minimum [MW]":
+  {{ potencia_baja('LOS_VIENTOS_G*') }} - los_vientos_minimo_gas * ({{ estado('LOS_VIENTOS_G*') }}) >= 0, {{ horas_uc() }};
+
+constraint cen_los_vientos_minimo_diesel "Los Vientos, diesel: technical minimum [MW]":
+  {{ potencia_baja('LOS_VIENTOS') }} - los_vientos_minimo_diesel * ({{ estado('LOS_VIENTOS') }}) >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='taltal_2_zona',
+     descripcion='La unidad 2 de Taltal con gas no presta servicios complementarios entre 70 y 85 MW, por la temperatura del túnel de carga. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2025000441',
+     fecha='2025-03-20',
+     desde='2025-03-20',
+     hasta='2025-09-05',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param taltal_2_zona_desde >= 0, default 70;
+param taltal_2_zona_hasta >= 0, default 85;
+
+var taltal_2_zona_abajo binary "Taltal 2: gives the service below the zone";
+var taltal_2_zona_arriba binary "Taltal 2: gives the service above the zone";
+
+constraint cen_taltal_2_zona_lado "Taltal 2: on one side of the zone":
+  taltal_2_zona_abajo + taltal_2_zona_arriba <= 1, {{ horas_uc() }};
+
+constraint cen_taltal_2_zona_reserva "Taltal 2: the service, only out of the zone [MW]":
+  {{ reserva('TALTAL_2_G*') }} - {{ reserva_max('TALTAL_2_G*') }} * (taltal_2_zona_abajo + taltal_2_zona_arriba) <= 0, {{ horas_uc() }};
+
+constraint cen_taltal_2_zona_max "Taltal 2: largest generation below the zone [MW]":
+  {{ potencia_alta('TALTAL_2_G*') }} + ({{ potencia_max('TALTAL_2_G*') }} - taltal_2_zona_desde) * taltal_2_zona_abajo <= {{ potencia_max('TALTAL_2_G*') }}, {{ horas_uc() }};
+
+constraint cen_taltal_2_zona_min "Taltal 2: smallest generation above the zone [MW]":
+  {{ potencia_baja('TALTAL_2_G*') }} - taltal_2_zona_hasta * taltal_2_zona_arriba >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='taltal_1_zona',
+     descripcion='La unidad 1 de Taltal con gas no presta control secundario de frecuencia (AGC) entre 70 y 90 MW, por la temperatura del túnel de carga. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2025001152',
+     fecha='2025-06-05',
+     desde='2025-06-05',
+     hasta='2025-09-05',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param taltal_1_zona_desde >= 0, default 70;
+param taltal_1_zona_hasta >= 0, default 90;
+
+var taltal_1_zona_abajo binary "Taltal 1: gives the service below the zone";
+var taltal_1_zona_arriba binary "Taltal 1: gives the service above the zone";
+
+constraint cen_taltal_1_zona_lado "Taltal 1: on one side of the zone":
+  taltal_1_zona_abajo + taltal_1_zona_arriba <= 1, {{ horas_uc() }};
+
+constraint cen_taltal_1_zona_reserva "Taltal 1: the service, only out of the zone [MW]":
+  {{ reserva('TALTAL_1_G*', 'CSF') }} - {{ reserva_max('TALTAL_1_G*', 'CSF') }} * (taltal_1_zona_abajo + taltal_1_zona_arriba) <= 0, {{ horas_uc() }};
+
+constraint cen_taltal_1_zona_max "Taltal 1: largest generation below the zone [MW]":
+  {{ potencia_alta('TALTAL_1_G*', 'CSF') }} + ({{ potencia_max('TALTAL_1_G*') }} - taltal_1_zona_desde) * taltal_1_zona_abajo <= {{ potencia_max('TALTAL_1_G*') }}, {{ horas_uc() }};
+
+constraint cen_taltal_1_zona_min "Taltal 1: smallest generation above the zone [MW]":
+  {{ potencia_baja('TALTAL_1_G*', 'CSF') }} - taltal_1_zona_hasta * taltal_1_zona_arriba >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='atacama_diesel',
+     descripcion='Las turbinas a gas de Atacama con diésel, en ciclo abierto, regulan frecuencia (CPF y CSF) solo sobre 50 MW: entre 31 y 48 MW la inyección de agua que controla las emisiones es inestable. En ciclo combinado el caso no separa la potencia de la turbina a gas, y no se incluye. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2026002059, 2026002060, 2026002061 y 2026002062',
+     fecha='2026-07-20',
+     desde='2026-07-20',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param atacama_diesel_minimo >= 0, default 50;
+
+var atacama_tg1a binary "Atacama TG1A: gives the service";
+
+constraint cen_atacama_tg1a_reserva "Atacama TG1A: the service, only when it is chosen [MW]":
+  {{ reserva('ATA-TG1A_DIE*', 'CPF', 'CSF') }} - {{ reserva_max('ATA-TG1A_DIE*', 'CPF', 'CSF') }} * atacama_tg1a <= 0, {{ horas_uc() }};
+
+constraint cen_atacama_tg1a_min "Atacama TG1A: smallest generation with the service [MW]":
+  {{ potencia_baja('ATA-TG1A_DIE*', 'CPF', 'CSF') }} - atacama_diesel_minimo * atacama_tg1a >= 0, {{ horas_uc() }};
+
+var atacama_tg1b binary "Atacama TG1B: gives the service";
+
+constraint cen_atacama_tg1b_reserva "Atacama TG1B: the service, only when it is chosen [MW]":
+  {{ reserva('ATA-TG1B_DIE*', 'CPF', 'CSF') }} - {{ reserva_max('ATA-TG1B_DIE*', 'CPF', 'CSF') }} * atacama_tg1b <= 0, {{ horas_uc() }};
+
+constraint cen_atacama_tg1b_min "Atacama TG1B: smallest generation with the service [MW]":
+  {{ potencia_baja('ATA-TG1B_DIE*', 'CPF', 'CSF') }} - atacama_diesel_minimo * atacama_tg1b >= 0, {{ horas_uc() }};
+
+var atacama_tg2a binary "Atacama TG2A: gives the service";
+
+constraint cen_atacama_tg2a_reserva "Atacama TG2A: the service, only when it is chosen [MW]":
+  {{ reserva('ATA-TG2A_DIE*', 'CPF', 'CSF') }} - {{ reserva_max('ATA-TG2A_DIE*', 'CPF', 'CSF') }} * atacama_tg2a <= 0, {{ horas_uc() }};
+
+constraint cen_atacama_tg2a_min "Atacama TG2A: smallest generation with the service [MW]":
+  {{ potencia_baja('ATA-TG2A_DIE*', 'CPF', 'CSF') }} - atacama_diesel_minimo * atacama_tg2a >= 0, {{ horas_uc() }};
+
+var atacama_tg2b binary "Atacama TG2B: gives the service";
+
+constraint cen_atacama_tg2b_reserva "Atacama TG2B: the service, only when it is chosen [MW]":
+  {{ reserva('ATA-TG2B_DIE*', 'CPF', 'CSF') }} - {{ reserva_max('ATA-TG2B_DIE*', 'CPF', 'CSF') }} * atacama_tg2b <= 0, {{ horas_uc() }};
+
+constraint cen_atacama_tg2b_min "Atacama TG2B: smallest generation with the service [MW]":
+  {{ potencia_baja('ATA-TG2B_DIE*', 'CPF', 'CSF') }} - atacama_diesel_minimo * atacama_tg2b >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='san_gabriel_cpf',
+     descripcion='El parque San Gabriel no presta control primario de frecuencia a la vez que control secundario o terciario.',
+     fuente='Informe diario del Coordinador; IL 2026002933 (antes IL 2026001099)',
+     fecha='2026-10-05',
+     desde='2026-05-20',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+var san_gabriel_cpf binary "San Gabriel: CPF (1) or CSF CTF (0)";
+
+constraint cen_san_gabriel_cpf_si "San Gabriel: CPF [MW]":
+  {{ reserva('SAN_GABRIEL_EO', 'CPF') }} - {{ reserva_max('SAN_GABRIEL_EO', 'CPF') }} * san_gabriel_cpf <= 0, {{ horas_uc() }};
+
+constraint cen_san_gabriel_cpf_no "San Gabriel: CSF and CTF [MW]":
+  {{ reserva('SAN_GABRIEL_EO', 'CSF', 'CTF') }} + {{ reserva_max('SAN_GABRIEL_EO', 'CSF', 'CTF') }} * san_gabriel_cpf <= {{ reserva_max('SAN_GABRIEL_EO', 'CSF', 'CTF') }}, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='ceme1_cpf_o_ctf',
+     descripcion='El parque CEME 1 no presta a la vez control primario y terciario de frecuencia.',
+     fuente='Informe diario del Coordinador; IL 2026000775',
+     fecha='2026-04-05',
+     desde='2026-04-05',
+     hasta='2026-05-20',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+var ceme1_cpf_o_ctf binary "CEME 1: CPF (1) or CTF (0)";
+
+constraint cen_ceme1_cpf_o_ctf_si "CEME 1: CPF [MW]":
+  {{ reserva('CEME1_FV', 'CPF') }} - {{ reserva_max('CEME1_FV', 'CPF') }} * ceme1_cpf_o_ctf <= 0, {{ horas_uc() }};
+
+constraint cen_ceme1_cpf_o_ctf_no "CEME 1: CTF [MW]":
+  {{ reserva('CEME1_FV', 'CTF') }} + {{ reserva_max('CEME1_FV', 'CTF') }} * ceme1_cpf_o_ctf <= {{ reserva_max('CEME1_FV', 'CTF') }}, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='ceme1_cpf_minimo',
+     descripcion='El parque CEME 1 presta control primario de frecuencia solo desde una potencia de 36 MW. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2026002352',
+     fecha='2026-08-20',
+     desde='2026-08-20',
+     hasta='2026-08-20',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param ceme1_cpf_minimo >= 0, default 36;
+
+var ceme1_cpf binary "CEME 1: gives the service";
+
+constraint cen_ceme1_cpf_reserva "CEME 1: the service, only when it is chosen [MW]":
+  {{ reserva('CEME1_FV', 'CPF') }} - {{ reserva_max('CEME1_FV', 'CPF') }} * ceme1_cpf <= 0, {{ horas_uc() }};
+
+constraint cen_ceme1_cpf_min "CEME 1: smallest generation with the service [MW]":
+  {{ generacion('CEME1_FV') }} - ceme1_cpf_minimo * ceme1_cpf >= 0, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='horizonte_minimo',
+     descripcion='Los parques Horizonte Norte y Horizonte Sur prestan control primario y terciario de frecuencia solo cuando su potencia es de 110 MW o más. En las horas que el caso junta en un bloque, el límite se aplica al promedio del bloque.',
+     fuente='Informe diario del Coordinador; IL 2026003451 y 2026003452',
+     fecha='2026-12-05',
+     desde='2026-12-05',
+     bloques='no aplica: las reglas de una unidad en servicio se escriben solo en la semana del PCP.') %}
+param horizonte_minimo >= 0, default 110;
+
+var horizonte_norte binary "Horizonte Norte: gives the service";
+
+constraint cen_horizonte_norte_reserva "Horizonte Norte: the service, only when it is chosen [MW]":
+  {{ reserva('HORIZONTE_NORTE_EO', 'CPF', 'CTF') }} - {{ reserva_max('HORIZONTE_NORTE_EO', 'CPF', 'CTF') }} * horizonte_norte <= 0, {{ horas_uc() }};
+
+constraint cen_horizonte_norte_min "Horizonte Norte: smallest generation with the service [MW]":
+  {{ generacion('HORIZONTE_NORTE_EO') }} - horizonte_minimo * horizonte_norte >= 0, {{ horas_uc() }};
+
+var horizonte_sur binary "Horizonte Sur: gives the service";
+
+constraint cen_horizonte_sur_reserva "Horizonte Sur: the service, only when it is chosen [MW]":
+  {{ reserva('HORIZONTE_SUR_EO', 'CPF', 'CTF') }} - {{ reserva_max('HORIZONTE_SUR_EO', 'CPF', 'CTF') }} * horizonte_sur <= 0, {{ horas_uc() }};
+
+constraint cen_horizonte_sur_min "Horizonte Sur: smallest generation with the service [MW]":
+  {{ generacion('HORIZONTE_SUR_EO') }} - horizonte_minimo * horizonte_sur >= 0, {{ horas_uc() }};
+{% endcall %}
+
+# CANUTILLARreserve of the PCP (4120 MWh per day) stays there: it is 171.7 MW
+# of mean, the capacity of the plant (172 MW), so it orders nothing.
+#
 # Hydro instructions of 2025 and 2026 that are not written as constraints:
 #
-# They need `var` or `let` (gtopt 1.6):
-#   Colbun between 420 and 400 m: one unit takes load at a time (IL 2025000840,
-#     2026000615, 2026000901, 2026001054, 2026001888).
-#   Lower minimum of a unit: Pangue U1 20 MW and U2 15 MW (IL 2026001637,
-#     2026001240), Antuco U2 30 MW (IL 2026002053), Rapel U3 and U4 25 MW
-#     (IL 2025002355).
-#   Higher minimum of a unit: Pehuenche U1 140 MW (IL 2026002755), Angostura U3
-#     40 MW when it runs alone (IL 2026003043).
-#   El Toro U1 out at the technical minimum (IL 2026000768, 2026001875).
-#   Sauzal: 45 m3/s while Sauzalito is out (IL 2026003507).
-#   Which unit goes first: Ralco, Pangue, Pehuenche, Rapel U3 (IL 2025002207,
-#     2025002208, 2026002820, 2025002387).
+# They are a preference, without a limit:
+#   Ralco and Pangue: unit 1 first for a permanent dispatch, unit 2 first for a
+#     dispatch that is not permanent (IL 2025002207, 2025002208; the rule on
+#     which unit stops is written).
+#   Pehuenche: unit 2 starts before unit 1 (IL 2026002820): an order inside the
+#     same hour, the model has hours.
+#   Rapel: units 3 and 4 first (IL 2025002387, 2025002388): no limit is given.
 #
 # They need a part of the river that the model does not have:
 #   Pangue: more than 83.3 m3/s at the Rucalhue station (IL 2026003179).
@@ -599,3 +1430,15 @@ constraint cen_rucue_sin_ctf "Rucue: no tertiary reserve [MW]":
 # DOH (IL 2025000512).
 #
 # Ralco: largest drop of the level per day (order B-06), see --daily-drawdown.
+#
+# Orders of thermal plants that are not written:
+#   Nehuenco 9B: at most 3 h per day at the technical minimum (IL 2025000642,
+#     2026000011, 2026000820): the order does not say up to which power it is
+#     "at the minimum".
+#   Nueva Renca: CTF with the additional fires from 40 MW (IL 2024000680,
+#     2026003337): the model does not know when the additional fires are on.
+#   Nehuenco II in service (IL 2020000259): no limit is given.
+#   Load rates in MW/min (Candelaria, San Isidro): no effect in an hour.
+#   La Higuera, La Confluencia, Chacayes: a minimum only while the generation
+#     is shared out ("prorrata"), which is not known before the week.
+#   San Juan, Luz del Norte: a technical minimum, without commitment in the case.

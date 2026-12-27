@@ -134,6 +134,7 @@ PCP_ARRAYS = (
     "inertia_zone_array",
     "inertia_provision_array",
     "fuel_array",
+    "fuel_group_array",
     "emission_array",
     "emission_zone_array",
     "emission_source_array",
@@ -141,6 +142,7 @@ PCP_ARRAYS = (
     "plant_array",
     "user_constraint_array",
     "contingency_array",
+    "flowgate_array",
     "line_commitment_array",
 )
 
@@ -157,6 +159,7 @@ CLASS_OF = {
     "inertia_zone_array": "InertiaZone",
     "inertia_provision_array": "InertiaProvision",
     "fuel_array": "Fuel",
+    "fuel_group_array": "FuelGroup",
     "emission_array": "Emission",
     "emission_zone_array": "EmissionZone",
     "emission_source_array": "EmissionSource",
@@ -164,6 +167,7 @@ CLASS_OF = {
     "plant_array": "Plant",
     "user_constraint_array": "UserConstraint",
     "contingency_array": "Contingency",
+    "flowgate_array": "Flowgate",
     "line_commitment_array": "LineCommitment",
 }
 
@@ -959,6 +963,42 @@ def expand_split_refs(text: str, record: Mapping[str, Mapping[str, Any]]) -> str
     return _FLOW_REF_RX.sub(one, text)
 
 
+_RIVER_RULE_RX = re.compile(r"^(?P<plant>[A-Z0-9_]+?)_caudal_(?:min|ecologico)")
+
+
+def count_river_spill(name: str, expr: str, base: Mapping[str, Any]) -> str:
+    """The smallest river flow *name* with the spill of the river network.
+
+    plexos2gtopt writes ``<PLANT>_caudal_*`` with the spill routes of the PCP
+    (``--plexos-hydro-ucs``).  The network of this case can have others: they
+    are the same river and count too.
+    """
+    rule = _RIVER_RULE_RX.match(name)
+    if rule is None or ">=" not in expr:
+        return expr
+    plant = rule["plant"]
+    routes = [
+        ("reservoir", r["name"], "drain")
+        for r in base.get("reservoir_array", [])
+        if r["name"] == plant
+        and r.get("spillway_cost") is not None
+        and r.get("spillway_capacity") != 0.0
+    ] + [
+        ("waterway", w["name"], "flow")
+        for w in base.get("waterway_array", [])
+        if w.get("junction_a") == plant
+        and str(w["name"]).startswith((f"{plant}_ver_", f"Vert_{plant}"))
+    ]
+    lhs, sep, rhs = expr.partition(">=")
+    for cls, element, attr in routes:
+        there = re.compile(
+            rf"""{cls}\((["']){re.escape(element)}\1\)\.(?:{attr}|spill)\b"""
+        )
+        if not there.search(lhs):
+            lhs = f'{lhs.rstrip()} + 1 * {cls}("{element}").{attr} '
+    return f"{lhs}{sep}{rhs}"
+
+
 def _expand_split_rows(
     base: dict[str, Any], out_dir: Path, record: Mapping[str, Mapping[str, Any]]
 ) -> list[str]:
@@ -1730,7 +1770,7 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
         if new is None:
             disabled.append(u["name"])
             continue
-        u["expression"] = new
+        u["expression"] = count_river_spill(str(u["name"]), new, base)
         ucs_out.append(u)
     sysp["user_constraint_array"] = ucs_out
 
@@ -1764,6 +1804,14 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
             grid.n0,
         )
         disabled += dis
+        text = PAMPL_STMT_RX.sub(
+            lambda m: (
+                m[0]
+                if m["head"].startswith("inactive")
+                else m["head"] + count_river_spill(m["name"], m["body"], base) + ";"
+            ),
+            text,
+        )
         (out_dir / f).write_text(text, encoding="utf-8")
         files.append(f)
     rep.lists["constraints_disabled_hydro_unit_uc"] = sorted(disabled)
@@ -1917,7 +1965,7 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
             + ", ".join(no_cost[:20])
         )
     rep.lists["fuel_offtake_per_stage"] = stage_offtake(
-        sysp, later, stage_hours.tolist(), n_p0, hourly
+        sysp, later, stage_hours.tolist(), n_p0, hourly, grid.n_blocks
     )
     _pcp_schedules(sysp, grid, out_dir, later, phase0_only, rep, inp.phase0_plp)
 

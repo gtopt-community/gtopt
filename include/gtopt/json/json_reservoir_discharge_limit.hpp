@@ -34,6 +34,7 @@ struct json_data_contract<ReservoirDischargeLimit>
       json_variant_null<"turbine", OptSingleId, jvtl_SingleId>,
       json_variant<"reservoir", SingleId>,
       json_string_null<"applies_to", OptName>,
+      json_string_null<"period", OptName>,
       json_array_null<"segments",
                       std::vector<ReservoirDischargeLimitSegment>,
                       ReservoirDischargeLimitSegment>>;
@@ -47,6 +48,7 @@ struct json_data_contract<ReservoirDischargeLimit>
                                  ddl.turbine,
                                  ddl.reservoir,
                                  ddl.applies_to,
+                                 ddl.period,
                                  ddl.segments);
   }
 };

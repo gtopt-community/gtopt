@@ -2,23 +2,22 @@
 """Residual loss-arbitrage exposure of the ``loss_thermal_cost`` guard.
 
 The default loss model keeps ``tangent_signed_flow`` with a per-MWh loss
-price ``ε = loss_thermal_cost`` (0.1 $/MWh).  Dumping energy into the loss
+price ``ε = loss_thermal_cost`` (0.1 USD/MWh).  Dumping energy into the loss
 column of line ``l`` (ends ``a``, ``b``) earns ``−(λ_a + λ_b)/2`` per MWh,
-so the guard only holds while ``ε ≥ ½·|λ_a + λ_b|``.  This check counts
+so the guard only holds while ``ε ≥ −(λ_a + λ_b)/2``.  This check counts
 the (line, block) cells where it does not:
 
-* **exposed**: a negative LMP at either end (``λ_a < −tol`` or
-  ``λ_b < −tol``) or a negative dual sum, AND ``ε < ½·|λ_a + λ_b|``.
+* **exposed**: ``ε < −(λ_a + λ_b)/2``.  A pair of prices with a positive
+  sum is never exposed, also when one of them is negative: the loss would
+  cost more at one end than it earns at the other.
   ``linear`` and ``piecewise_direct`` have no loss column, so their
   effective ε is 0 (any negative price exposes them); the SOS2 λ-form
   (``loss_use_sos2`` with ``loss_secant_segments ≥ 2``) closes the
   channel exactly and is never exposed.
 * **realised** (needs ``Line/loss_sol``): an exposed cell whose booked
-  loss exceeds the physical ``r·f²`` (``r = R/V²``) beyond
-  ``abs_tol + rel_tol·r·f²`` plus, for the secant (piecewise-family)
-  modes, the secant overstatement ``r·(E/K)²/4`` (``E`` the loss
-  envelope or rating, ``K`` the segments).  ``idle`` = realised at
-  ``|f| < abs_tol``.
+  loss is above the loss model of the line for its flow
+  (:mod:`._loss_model`), beyond ``abs_tol`` + ``rel_tol`` × the physical
+  loss.  ``idle`` = realised at ``|f| < abs_tol``.
 * **phantom bidirectional flow** (needs ``Line/flown_sol``, written only
   with ``--write-out ...,extras:Line``): an exposed cell with both
   directional flows above ``abs_tol``.  ``tangent_signed_flow`` has a
@@ -42,35 +41,31 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
+from ._loss_model import SOS2_LABEL, LineSpec, resolve_line_specs
 from ._partition_pool import map_chunks, uses_threads
+from ._price_tol import PriceTol
 from ._reader import (
+    BlockWeights,
     dataset_layout,
+    energy_weights,
     fragment_cell_key,
-    get_block_durations,
+    map_ints,
     open_dataset,
 )
+from ._resolve import fields_of
+from ._store import MemStream, block_of_key, time_key
 
 CHECK_ID = "loss_thermal_cost_exposure"
 STATUS_PREFIX = "loss thermal cost exposure: "
 
-#: gtopt's built-in ``model_options.loss_thermal_cost`` [$/MWh].
-DEFAULT_LOSS_THERMAL_COST = 0.1
-#: ``λ < −tol`` threshold for a negative LMP [$/MWh].
-DEFAULT_DUAL_TOL = 1e-6
+#: A price sum ``λ_a + λ_b`` is negative below ``-PAIR_TOL`` [$/MWh].
+PAIR_TOL = 1e-6
 #: Absolute flow / loss tolerance [MW].
 DEFAULT_ABS_TOL = 1e-3
-#: Relative loss tolerance over ``r·f²``.
+#: Relative loss tolerance over the physical loss.
 DEFAULT_REL_TOL = 0.05
 #: Lines listed in the report.
 DEFAULT_TOP_N = 10
-
-#: Modes without a loss column: ε cannot price them.
-UNGUARDED_MODES = frozenset({"linear", "piecewise_direct"})
-#: Secant (piecewise-family) modes: loss may legally exceed ``r·f²``.
-SECANT_MODES = frozenset(
-    {"piecewise", "bidirectional", "adaptive", "dynamic", "piecewise_direct"}
-)
-SOS2_LABEL = "tangent_signed_flow+sos2"
 
 ENABLE_HINT = (
     "enable with write_out / --write-out including 'sol' for Line and "
@@ -86,20 +81,6 @@ FLOWN_NA = (
 )
 
 _STB = ["scenario", "stage", "block"]
-
-
-@dataclass(frozen=True)
-class LineSpec:
-    """Resolved loss configuration of one lossy line."""
-
-    uid: int
-    name: str
-    bus_a: int | None
-    bus_b: int | None
-    mode: str
-    thermal_cost: float
-    coef: float
-    allowance: float
 
 
 @dataclass
@@ -120,115 +101,6 @@ class _State:
     lines: dict[int, _LineAcc] = field(default_factory=dict)
     has_loss: bool = False
     has_flown: bool = False
-
-
-# ── planning resolution ──────────────────────────────────────────────
-
-
-def _num(value: object, default: float = 0.0) -> float:
-    """Scalar float of a JSON field (schedules / strings -> *default*)."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return default
-    return float(value)
-
-
-def _bus_uid_map(planning: dict) -> dict[str, int]:
-    out: dict[str, int] = {}
-    for bus in planning.get("system", {}).get("bus_array", []) or []:
-        uid = int(bus.get("uid", 0))
-        out[str(uid)] = uid
-        if bus.get("name") is not None:
-            out[str(bus["name"])] = uid
-    return out
-
-
-def _resolve_bus(ref: object, names: dict[str, int]) -> int | None:
-    if isinstance(ref, bool) or ref is None:
-        return None
-    if isinstance(ref, int):
-        return ref
-    return names.get(str(ref))
-
-
-def _resolve_mode(line: dict, mopts: dict) -> str:
-    """Configured loss mode of *line*: line > model option > ``adaptive``
-    (the compiled default), honouring the deprecated ``use_line_losses``
-    switches."""
-    own = line.get("line_losses_mode")
-    if own:
-        return str(own)
-    if mopts.get("line_losses_mode"):
-        global_mode = str(mopts["line_losses_mode"])
-    elif mopts.get("use_line_losses") is False:
-        global_mode = "none"
-    else:
-        global_mode = "adaptive"
-    use = line.get("use_line_losses")
-    if use is None:
-        return global_mode
-    if not use:
-        return "none"
-    return global_mode if global_mode != "none" else "adaptive"
-
-
-def resolve_line_specs(planning: dict) -> dict[int, LineSpec]:
-    """Per-line mode, ε, ``r = R/V²`` and secant allowance, mirroring
-    ``line_losses::make_config``'s fall-backs (``K ≤ 0`` → none; PWL with
-    ``R ≤ 0`` or ``K < 2`` → linear).  Lossless lines are omitted."""
-    opts = planning.get("options", {}) or {}
-    mopts = opts.get("model_options", {}) or {}
-    thermal_cost_default = _num(
-        mopts.get("loss_thermal_cost"), DEFAULT_LOSS_THERMAL_COST
-    )
-    nseg_default = int(_num(mopts.get("loss_segments"), 1.0))
-    sos2_default = bool(mopts.get("loss_use_sos2", False))
-    secant_default = int(_num(mopts.get("loss_secant_segments"), 1.0))
-    names = _bus_uid_map(planning)
-    out: dict[int, LineSpec] = {}
-    for line in planning.get("system", {}).get("line_array", []) or []:
-        uid = int(line.get("uid", 0))
-        mode = _resolve_mode(line, mopts)
-        resistance = _num(line.get("resistance"))
-        voltage = _num(line.get("voltage")) or 1.0
-        lossfactor = _num(line.get("lossfactor"))
-        nseg = int(_num(line.get("loss_segments"), nseg_default))
-        coef = resistance / (voltage * voltage) if resistance > 0.0 else 0.0
-        if mode == "none" or (mode != "linear" and nseg <= 0):
-            continue
-        if mode != "linear" and (coef <= 0.0 or nseg < 2):
-            mode = "linear"
-        if mode == "linear" and coef <= 0.0 and lossfactor <= 0.0:
-            continue
-        sos2 = line.get("loss_use_sos2")
-        sos2 = sos2_default if sos2 is None else bool(sos2)
-        secant = int(_num(line.get("loss_secant_segments"), secant_default))
-        if mode == "tangent_signed_flow" and sos2 and secant >= 2:
-            mode = SOS2_LABEL
-        own_thermal_cost = line.get("loss_thermal_cost")
-        thermal_cost = (
-            thermal_cost_default if own_thermal_cost is None else _num(own_thermal_cost)
-        )
-        if mode in UNGUARDED_MODES:
-            thermal_cost = 0.0
-        allowance = 0.0
-        if mode in SECANT_MODES and nseg >= 1:
-            env = _num(line.get("loss_envelope")) or max(
-                _num(line.get("tmax_ab")),
-                _num(line.get("tmax_ba")),
-                _num(line.get("tmax")),
-            )
-            allowance = coef * (env / nseg) ** 2 / 4.0
-        out[uid] = LineSpec(
-            uid=uid,
-            name=str(line.get("name", f"uid:{uid}")),
-            bus_a=_resolve_bus(line.get("bus_a"), names),
-            bus_b=_resolve_bus(line.get("bus_b"), names),
-            mode=mode,
-            thermal_cost=max(thermal_cost, 0.0),
-            coef=coef,
-            allowance=allowance,
-        )
-    return out
 
 
 # ── streaming over (scene, phase) partitions ─────────────────────────
@@ -257,6 +129,13 @@ def _read_long(
     """Long ``(scenario, stage, block, uid, value)`` frame of *frags*,
     reading only the ``uid:N`` columns in *uids* (wide) / filtering them
     (long).  Missing time columns become 1."""
+    if isinstance(dataset, MemStream):  # read whole: *frags* is everything
+        whole = dataset.frame()
+        if whole is None or uids is None:
+            return whole
+        found = whole[whole["uid"].isin(uids)]
+        wide_stream = dataset_layout(dataset) == "wide"
+        return None if wide_stream and found.empty else found
     names = set(dataset.schema.names)
     tcols = [c for c in _STB if c in names]
     if dataset_layout(dataset) == "long":
@@ -302,7 +181,7 @@ def _process_chunk(
     specs: dict[int, LineSpec],
     durations: dict[int, float],
     state: _State,
-    tols: tuple[float, float, float],
+    tols: tuple[PriceTol, float, float],
 ) -> None:
     _fold_agg(state, _partition_agg(frames, specs, durations, tols))
 
@@ -311,17 +190,23 @@ def _partition_agg(
     frames: dict[str, pd.DataFrame | None],
     specs: dict[int, LineSpec],
     durations: dict[int, float],
-    tols: tuple[float, float, float],
+    tols: tuple[PriceTol, float, float],
 ) -> pd.DataFrame | None:
     """Per-line tallies of one partition (``None`` without data)."""
-    dual_tol, abs_tol, rel_tol = tols
+    price_tol, abs_tol, rel_tol = tols
     duals = frames["dual"]
     flow = frames["flow"]
     if duals is None or flow is None:
         return None
-    times = pd.concat(
-        [f[_STB] for f in frames.values() if f is not None], ignore_index=True
-    ).drop_duplicates()
+    times = np.unique(
+        np.concatenate([time_key(f) for f in frames.values() if f is not None])
+    )
+    if times.size == 0:
+        return None
+    hours = float(map_ints(block_of_key(times), durations, 1.0).sum())
+    duals = price_tol.clean(duals)
+    # Only a time cell with a negative price can be exposed.
+    neg_times = np.unique(time_key(duals[duals["value"] < 0.0]))
     spec_df = pd.DataFrame(
         {
             "uid": list(specs),
@@ -330,43 +215,51 @@ def _partition_agg(
             "thermal_cost": [s.thermal_cost for s in specs.values()],
             "coef": [s.coef for s in specs.values()],
             "allow": [s.allowance for s in specs.values()],
-            "realisable": [s.mode != "linear" for s in specs.values()],
+            "slope": [s.slope for s in specs.values()],
             "closed": [s.mode == SOS2_LABEL for s in specs.values()],
         }
     )
-    grid = times.merge(spec_df, how="cross")
+    grid = pd.DataFrame({"tk": neg_times}).merge(spec_df, how="cross")
+
+    def _at_neg(frame: pd.DataFrame, uid: str, value: str) -> pd.DataFrame:
+        keys = time_key(frame)
+        hit = np.isin(keys, neg_times)
+        return pd.DataFrame(
+            {
+                "tk": keys[hit],
+                uid: frame["uid"].to_numpy()[hit],
+                value: frame["value"].to_numpy()[hit],
+            }
+        )
+
     for key, col in (("flow", "flow"), ("loss", "loss"), ("flown", "flow_n")):
         frame = frames.get(key)
         if frame is None:
             grid[col] = 0.0
             continue
-        grid = grid.merge(
-            frame.rename(columns={"value": col}), on=_STB + ["uid"], how="left"
-        )
+        grid = grid.merge(_at_neg(frame, "uid", col), on=["tk", "uid"], how="left")
         grid[col] = grid[col].fillna(0.0)
-    dual = duals.rename(columns={"uid": "bus", "value": "lam"})
+    dual = _at_neg(duals, "bus", "lam")
     dual["bus"] = dual["bus"].astype("float64")
     for end in ("a", "b"):
         grid = grid.merge(
             dual.rename(columns={"bus": f"bus_{end}", "lam": f"lam_{end}"}),
-            on=_STB + [f"bus_{end}"],
+            on=["tk", f"bus_{end}"],
             how="left",
         )
         grid[f"lam_{end}"] = grid[f"lam_{end}"].fillna(0.0)
 
     pair = grid["lam_a"] + grid["lam_b"]
-    negative = (
-        (grid["lam_a"] < -dual_tol) | (grid["lam_b"] < -dual_tol) | (pair < -dual_tol)
+    exposed = (
+        (pair < -PAIR_TOL) & (grid["thermal_cost"] < -0.5 * pair) & ~grid["closed"]
     )
-    exposed = negative & (grid["thermal_cost"] < 0.5 * pair.abs()) & ~grid["closed"]
-    weight = grid["block"].map(durations).fillna(1.0)
-    physical = grid["coef"] * grid["flow"] ** 2
+    weight = pd.Series(
+        map_ints(block_of_key(grid["tk"].to_numpy()), durations, 1.0), index=grid.index
+    )
+    energy = energy_weights(grid["tk"].to_numpy(), durations)
+    physical = grid["coef"] * grid["flow"] ** 2 + grid["slope"] * grid["flow"].abs()
     excess = grid["loss"] - physical
-    realised = (
-        exposed
-        & grid["realisable"]
-        & (excess > abs_tol + rel_tol * physical + grid["allow"])
-    )
+    realised = exposed & (excess > abs_tol + rel_tol * physical + grid["allow"])
     idle = realised & (grid["flow"].abs() < abs_tol)
     flow_p = grid["flow"] + grid["flow_n"]
     phantom = exposed & (grid["flow_n"] > abs_tol) & (flow_p > abs_tol)
@@ -374,19 +267,16 @@ def _partition_agg(
     work = pd.DataFrame(
         {
             "uid": grid["uid"],
-            "w": weight,
             "exp": exposed,
             "exp_w": weight.where(exposed, 0.0),
             "sum": pair.where(exposed, np.inf),
             "real": realised,
-            "excess_mwh": (excess * weight).where(realised, 0.0),
+            "excess_mwh": (excess * energy).where(realised, 0.0),
             "idle": idle,
             "phantom": phantom,
         }
     )
     agg = work.groupby("uid").agg(
-        cells=("w", "size"),
-        hours=("w", "sum"),
         exp_cells=("exp", "sum"),
         exp_hours=("exp_w", "sum"),
         worst_sum=("sum", "min"),
@@ -395,6 +285,10 @@ def _partition_agg(
         idle_cells=("idle", "sum"),
         phantom_cells=("phantom", "sum"),
     )
+    agg = agg.reindex(list(specs), fill_value=0)
+    agg["worst_sum"] = agg["worst_sum"].where(agg["exp_cells"] > 0, np.inf)
+    agg.insert(0, "hours", hours)
+    agg.insert(0, "cells", times.size)
     return agg
 
 
@@ -402,7 +296,7 @@ def _fold_agg(state: _State, agg: pd.DataFrame | None) -> None:
     """Fold one partition's tallies into *state* (partition order)."""
     if agg is None:
         return
-    for uid, row in agg.iterrows():
+    for uid, row in zip(agg.index, agg.to_dict("records")):
         acc = state.lines.setdefault(int(str(uid)), _LineAcc())
         acc.cells += int(row["cells"])
         acc.hours += float(row["hours"])
@@ -427,7 +321,7 @@ def compute_loss_thermal_cost_exposure(  # pylint: disable=too-many-locals
     results_dir: Path,
     planning: dict,
     *,
-    dual_tol: float = DEFAULT_DUAL_TOL,
+    dual_tol: float | None = None,
     abs_tol: float = DEFAULT_ABS_TOL,
     rel_tol: float = DEFAULT_REL_TOL,
     top_n: int = DEFAULT_TOP_N,
@@ -442,7 +336,7 @@ def compute_loss_thermal_cost_exposure(  # pylint: disable=too-many-locals
     (:mod:`._partition_pool`) and folds them in partition order: same
     result.
     """
-    specs = resolve_line_specs(planning)
+    specs = resolve_line_specs(planning, fields_of(planning, results_dir))
     if not specs:
         return _not_available("no lossy line in the planning")
     dual_ds = open_dataset(results_dir, "Bus/balance_dual")
@@ -453,15 +347,18 @@ def compute_loss_thermal_cost_exposure(  # pylint: disable=too-many-locals
         if ds is None
     ]
     if missing or dual_ds is None or flow_ds is None:
-        return _not_available(f"{', '.join(missing)} not written; {ENABLE_HINT}")
+        return {
+            **_not_available(f"{', '.join(missing)} not written; {ENABLE_HINT}"),
+            "missing": missing,
+        }
     loss_ds = open_dataset(results_dir, "Line/loss_sol")
     flown_ds = open_dataset(results_dir, "Line/flown_sol")
     state = _State(has_loss=loss_ds is not None, has_flown=flown_ds is not None)
 
-    durations = get_block_durations(planning)
+    durations = BlockWeights(planning)
     end_buses = {b for s in specs.values() for b in (s.bus_a, s.bus_b) if b is not None}
     line_uids = set(specs)
-    tols = (dual_tol, abs_tol, rel_tol)
+    tols = (PriceTol(planning, dual_tol), abs_tol, rel_tol)
     flow_groups = _group_fragments(flow_ds)
     if workers > 1 and len(flow_groups) > 1:
         shared = (flow_ds, dual_ds, loss_ds, flown_ds) if uses_threads() else None
@@ -513,7 +410,7 @@ def _exposure_aggs(  # pylint: disable=too-many-arguments,too-many-positional-ar
     shared: tuple | None,
     specs: dict[int, LineSpec],
     durations: dict[int, float],
-    tols: tuple[float, float, float],
+    tols: tuple[PriceTol, float, float],
 ) -> list[pd.DataFrame | None]:
     """Worker (:func:`._partition_pool.map_chunks`): the per-line tallies
     of the partitions *keys*, in order.  *shared* are the caller's open
@@ -631,7 +528,7 @@ def _summarise(
     if exp_cells == 0:
         status, message = (
             "OK",
-            f"OK (thermal_cost >= 1/2|lambda_a+lambda_b| on all {basis})",
+            f"OK (thermal_cost >= -(lambda_a+lambda_b)/2 on all {basis})",
         )
     elif real_cells or phantom_cells:
         status = "WARN"
@@ -692,7 +589,7 @@ def format_exposure_lines(stats: dict) -> list[str]:
     if real["available"]:
         lines.append(
             f"realised fictitious loss: {real['cells']} cell(s), "
-            f"{real['excess_mwh']:.3f} MWh above r*f^2 ({real['idle_cells']} idle)"
+            f"{real['excess_mwh']:.3f} MWh above the loss model ({real['idle_cells']} idle)"
         )
     else:
         lines.append(LOSS_NA)

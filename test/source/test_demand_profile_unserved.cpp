@@ -102,9 +102,12 @@ struct DpuResult
   const auto& block = stage.blocks().front();
   const auto& dem = sys.element<DemandLP>(DemandLPSId {Uid {1}});
   const auto sol = li.get_col_sol();
+  // `lp_reduction`: no column when the demand asks for nothing.
+  const auto& load_cols = dem.lookup_load_cols(scenario, stage);
+  const auto load_it = load_cols.find(block.uid());
   return {
       .objective = li.get_obj_value(),
-      .load = sol[dem.load_cols_at(scenario, stage).at(block.uid())],
+      .load = load_it != load_cols.end() ? sol[load_it->second] : 0.0,
       .fail = dem.fail_sol_at(scenario, stage, block, sol),
       .requested =
           dem.requested_load_at(scenario, stage, block.uid()).value_or(-1.0),

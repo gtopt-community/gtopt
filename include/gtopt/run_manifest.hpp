@@ -122,8 +122,15 @@ public:
   void begin_run();
 
   /// Turn hashing on (idempotent): hashes every entry recorded so far and
-  /// records the gtopt binary.
+  /// records the gtopt binary (`enable_inputs` + `record_binary`).
   void enable();
+  /// `enable` without the binary, whose hash takes seconds when it has
+  /// debug symbols: the cheap input checks can stop the run before it.
+  /// @return false when hashing was already on.
+  bool enable_inputs();
+  /// Record and hash the gtopt binary.  Must run before the policy check
+  /// and before anything is written.
+  void record_binary();
   [[nodiscard]] bool enabled() const noexcept
   {
     return m_enabled_.load(std::memory_order_acquire);

@@ -491,7 +491,7 @@ def slack_range(net: Network) -> float:
     operating point) in either direction.  gtopt clamps a negative
     ``pmin`` to 0, so the range is ``[0, S]`` with ``S = Σ|p0| + Σ|load|``
     (never binding) plus an ``absorb_<unit>`` demand of ``lmax = S`` and
-    ``fcost = 0`` at the reference bus for the surplus direction.  Both
+    ``sink_price = 0`` at the reference bus for the surplus direction.  Both
     sit on the slack bus, whose net injection the AC check recomputes.
     """
     return sum(abs(u.p0) for u in net.units) + sum(abs(ld.p) for ld in net.loads) + 1.0
@@ -661,7 +661,7 @@ def build_planning(net: Network, opt: WriterOptions) -> tuple[dict[str, Any], Ui
                         f"absorb_{unit.name}",
                         maps.bus[unit.bus],
                         lmax=[[_r(slack, 9)]],
-                        fcost=[[0.0]],
+                        sink_price=0.0,
                         description="fixed dispatch: surplus absorber at the reference bus",
                     )
                 )

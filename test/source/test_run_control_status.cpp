@@ -170,7 +170,16 @@ TEST_CASE("run control: confidential redaction of the status document")
               },
       },
   };
+  doc.solve_bounds = std::vector<StatusSolveBound> {
+      StatusSolveBound {
+          .scene = 1,
+          .phase = 1,
+          .objective = 10.0,
+          .best_bound = 9.0,
+      },
+  };
   redact_confidential_status(doc);
+  CHECK_FALSE(doc.solve_bounds.has_value());
   CHECK_FALSE(doc.lower_bound.has_value());
   CHECK_FALSE(doc.lower_bound_raw.has_value());
   CHECK_FALSE(doc.upper_bound.has_value());

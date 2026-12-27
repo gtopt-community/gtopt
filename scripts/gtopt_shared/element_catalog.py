@@ -57,6 +57,7 @@ DOMAINS: tuple[Domain, ...] = (
             "line_commitment_array",
             "capacitor_array",
             "contingency_array",
+            "flowgate_array",
             "reliability_zone_array",
         ),
     ),
@@ -71,6 +72,7 @@ DOMAINS: tuple[Domain, ...] = (
             "simple_commitment_array",
             "plant_array",
             "fuel_array",
+            "fuel_group_array",
         ),
     ),
     Domain(
@@ -202,6 +204,8 @@ INPUT_SECTIONS: dict[str, tuple[str, str]] = {
     "line_array": ("input-data.md", "3.4 Line"),
     "line_commitment_array": ("input-data.md", "3.31 Line Commitment"),
     "contingency_array": ("input-data.md", "3.37 Contingency"),
+    "flowgate_array": ("input-data.md", "3.47 Flowgate"),
+    "fuel_group_array": ("input-data.md", "3.48 Fuel Group"),
     "capacitor_array": (
         "input-data.md",
         "Capacitor banks (`capacitor_array`, LinDistFlow)",

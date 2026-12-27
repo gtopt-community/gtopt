@@ -82,6 +82,28 @@ def test_week_fits() -> None:
     assert not find_long_units(p)
 
 
+def test_times_by_start_type() -> None:
+    """A cold start cannot occur in a day: its 36 h is not a long time."""
+    p = _planning()
+    p["system"]["commitment_array"] = [
+        {
+            "uid": 1,
+            "name": "uc_u3",
+            "cycle": "stage",
+            "hot_start_time": 8.0,
+            "cold_start_time": 48.0,
+            "hot_min_up_time": 20.0,
+            "warm_min_up_time": 20.0,
+            "cold_min_up_time": 36.0,
+        }
+    ]
+    assert not find_long_units(p)
+    p["system"]["commitment_array"][0]["warm_min_up_time"] = 30.0
+    assert [(u.constraint, u.hours) for u in find_long_units(p)] == [
+        ("min_up_time", 30.0)
+    ]
+
+
 def test_invalid_mode() -> None:
     with pytest.raises(ValueError):
         apply_uc_cycle(_planning(), cycle="stage", long_transition="maybe")

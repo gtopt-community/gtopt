@@ -103,6 +103,7 @@ bool TurbineLP::add_to_lp(SystemContext& sc,
   auto&& blocks = stage.blocks();
 
   BIndexHolder<RowIndex> rrows;
+  BIndexHolder<BoundFold> folds;
   BIndexHolder<RowIndex> crows;
   map_reserve(rrows, blocks.size());
   map_reserve(crows, blocks.size());
@@ -131,6 +132,29 @@ bool TurbineLP::add_to_lp(SystemContext& sc,
         continue;
       }
       if (!dcol_opt) {
+        // `lp_reduction`: the flow is the constant d, not a column, and
+        // the conversion row is `gen ≤ rate · d`.
+        if (const auto d =
+                flow_lp.lookup_folded_discharge(scenario, stage, buid))
+        {
+          const double available = stage_conversion_rate * *d;
+          if (const auto fold = generator.fold_upper_bound(
+                  sc, scenario, stage, buid, available, lp))
+          {
+            folds[buid] = *fold;
+          } else {
+            auto row = SparseRow {
+                .class_name = Element::class_name.full_name(),
+                .constraint_name = ConversionName,
+                .variable_uid = uid(),
+                .context =
+                    make_block_context(scenario.uid(), stage.uid(), buid),
+            };
+            row[*gcol_opt] = 1.0;
+            rrows[buid] = lp.add_row(std::move(row.less_equal(available)));
+          }
+          continue;
+        }
         // No flow column (flow inactive or without data): no water.
         close_producing_col(lp, *gcol_opt);
         continue;
@@ -388,6 +412,9 @@ bool TurbineLP::add_to_lp(SystemContext& sc,
 
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
   conversion_rows[st_key] = std::move(rrows);
+  if (!folds.empty()) {
+    conversion_folds_[st_key] = std::move(folds);
+  }
   capacity_rows[st_key] = std::move(crows);
 
   // Hydropeaking ramp / daily band of the turbined flow (`flow_ramp`):
@@ -450,7 +477,26 @@ bool TurbineLP::add_to_output(OutputContext& out) const
 {
   static constexpr std::string_view cname = Element::class_name.full_name();
 
-  out.add_row_dual(cname, ConversionName, id(), conversion_rows);
+  if (conversion_folds_.empty() || !out.has_col_costs() || !out.has_row_duals())
+  {
+    out.add_row_dual(cname, ConversionName, id(), conversion_rows);
+  } else {
+    // `lp_reduction`: some rows are bounds of the generation column.
+    STBIndexHolder<double> duals;
+    for (const auto& [st_key, rows] : conversion_rows) {
+      auto& values = duals[st_key];
+      for (const auto& [buid, row] : rows) {
+        values[buid] = out.dual(row);
+      }
+    }
+    for (const auto& [st_key, folds] : conversion_folds_) {
+      auto& values = duals[st_key];
+      for (const auto& [buid, fold] : folds) {
+        values[buid] = fold.row_dual(out.primal(fold.col), out.cost(fold.col));
+      }
+    }
+    out.add_row_dual_values(cname, ConversionName, id(), duals);
+  }
   out.add_row_dual(cname, CapacityName, id(), capacity_rows);
 
   // Built-in waterway mode: emit the turbine-owned flow solution (empty

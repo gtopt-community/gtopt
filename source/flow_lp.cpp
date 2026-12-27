@@ -27,7 +27,9 @@
 #include <gtopt/flow_lp.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/logging.hpp>
+#include <gtopt/operating_map_lp.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/reservoir_production_factor_lp.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/turbine_lp.hpp>
@@ -61,6 +63,38 @@ bool FlowLP::is_built(const SystemContext& sc, const StageLP& stage) const
   return is_active(stage)
       && (!has_junction()
           || sc.element<JunctionLP>(junction_sid()).is_active(stage));
+}
+
+FlowLP::TurbineUse FlowLP::find_turbine_use(const SystemContext& sc) const
+{
+  auto use = TurbineUse::none;
+  for (const auto& t : sc.elements<TurbineLP>()) {
+    if (!t.uses_flow() || &sc.element<FlowLP>(t.flow_sid()) != this) {
+      continue;
+    }
+    use = TurbineUse::constant;
+    const auto is_turbine = [&](const SingleId& sid)
+    {
+      const auto* const ref_uid = std::get_if<Uid>(&sid);
+      return ref_uid != nullptr ? *ref_uid == t.uid()
+                                : std::get<Name>(sid) == t.turbine().name;
+    };
+    if (std::ranges::any_of(sc.elements<ReservoirProductionFactorLP>(),
+                            [&](const ReservoirProductionFactorLP& pf)
+                            { return is_turbine(pf.turbine_sid()); })
+        || std::ranges::any_of(sc.elements<OperatingMapLP>(),
+                               [&](const OperatingMapLP& map)
+                               {
+                                 const auto& m = map.operating_map();
+                                 return map_host_class(m)
+                                     == MapHostClass::turbine
+                                     && is_turbine(m.host);
+                               }))
+    {
+      return TurbineUse::needs_column;
+    }
+  }
+  return use;
 }
 
 bool FlowLP::add_to_lp(SystemContext& sc,
@@ -104,19 +138,17 @@ bool FlowLP::add_to_lp(SystemContext& sc,
   // inflow has no column and would silently keep the base scenario's
   // hydrology in every aperture / sampled LP.
   //
-  // Also never for a flow a flow-mode Turbine converts: its conversion
-  // row `gen ≤ rate · flow` needs the column.  Folding it left the turbine
-  // with no flow column, so it closed its generator (lp_reduction turned
-  // the plant off — not optimum-neutral).
-  if (!m_feeds_turbine_.has_value()) {
-    m_feeds_turbine_ = std::ranges::any_of(
-        sc.elements<TurbineLP>(),
-        [&](const TurbineLP& t)
-        { return t.uses_flow() && &sc.element<FlowLP>(t.flow_sid()) == this; });
+  // A flow-mode Turbine reads the folded value (`lookup_folded_discharge`)
+  // and writes `gen ≤ rate · d` as a bound of the generation column.  Not
+  // when a head curve moves the rate of the turbine: its update rewrites
+  // the coefficient of the flow column in the conversion row.
+  if (!m_turbine_use_.has_value()) {
+    m_turbine_use_ = find_turbine_use(sc);
   }
-  const bool reduce_fixed_flow = sc.options().lp_reduction()
-      && !has_inflow_model && !*m_feeds_turbine_
-      && sc.options().method_type_enum() == MethodType::monolithic;
+  const bool reduce_fixed_flow = sc.options().lp_reduction_of_scenario_data()
+      && !has_inflow_model && *m_turbine_use_ != TurbineUse::needs_column;
+  const bool fold_flow = reduce_fixed_flow
+      && (junction_ptr != nullptr || *m_turbine_use_ == TurbineUse::constant);
 
   // ── AR(1) inflow model: resolve this stage's lag ─────────────────────
   //
@@ -222,7 +254,7 @@ bool FlowLP::add_to_lp(SystemContext& sc,
   std::optional<ColIndex> ar_last_flow_col;
 
   BIndexHolder<double> folded_discharge;
-  if (reduce_fixed_flow && junction_ptr != nullptr) {
+  if (fold_flow) {
     map_reserve(folded_discharge, blocks.size());
   }
   for (auto&& block : blocks) {
@@ -250,18 +282,21 @@ bool FlowLP::add_to_lp(SystemContext& sc,
     // emit a fixed [d, d] singleton column (PaPILO-style singleton
     // substitution).  Dual-transparent: the balance row's dual (water value /
     // LMP) is unchanged.  Skipped when fcost is set (a soft slack stays a
-    // column) or there is no junction (flow-turbine mode keeps the column).
-    if (reduce_fixed_flow && junction_ptr != nullptr
-        && block_discharge_opt.has_value() && !block_fcost.has_value())
+    // column).
+    if (fold_flow && block_discharge_opt.has_value()
+        && !block_fcost.has_value())
     {
       const double d = *block_discharge_opt;
-      const auto& balance_rows = junction_ptr->balance_rows_at(scenario, stage);
-      auto& brow = lp.row_at(balance_rows.at(buid));
-      // The balance LHS would receive (is_input ? +1 : -1)·d; moving that
-      // constant to the RHS gives (is_input ? -d : +d).
-      const double delta = is_input() ? -d : d;
-      brow.lowb += delta;
-      brow.uppb += delta;
+      if (junction_ptr != nullptr) {
+        const auto& balance_rows =
+            junction_ptr->balance_rows_at(scenario, stage);
+        auto& brow = lp.row_at(balance_rows.at(buid));
+        // The balance LHS would receive (is_input ? +1 : -1)·d; moving that
+        // constant to the RHS gives (is_input ? -d : +d).
+        const double delta = is_input() ? -d : d;
+        brow.lowb += delta;
+        brow.uppb += delta;
+      }
       // Keep `flow('X').flow` resolvable in user constraints: the
       // folded block registers as a constant (no column).
       folded_discharge[buid] = d;
@@ -395,7 +430,19 @@ bool FlowLP::add_to_output(OutputContext& out) const
 {
   static constexpr std::string_view cname = Element::class_name.full_name();
 
-  out.add_col_sol(cname, FlowName, id(), flow_cols);
+  if (folded_discharges.empty()) {
+    out.add_col_sol(cname, FlowName, id(), flow_cols);
+  } else {
+    // `lp_reduction`: a folded flow is the constant itself.
+    auto flows = folded_discharges;
+    for (const auto& [st_key, cols] : flow_cols) {
+      auto& values = flows[st_key];
+      for (const auto& [buid, col] : cols) {
+        values[buid] = out.primal(col);
+      }
+    }
+    out.add_col_sol_values(cname, FlowName, id(), flows);
+  }
   out.add_col_cost(cname, FlowName, id(), flow_cols);
 
   return true;

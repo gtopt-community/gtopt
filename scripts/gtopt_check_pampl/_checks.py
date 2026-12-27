@@ -82,7 +82,9 @@ ELEMENT_TYPES = {
     "firewood_supply",
     "flow",
     "flow_right",
+    "flowgate",
     "fuel",
+    "fuel_group",
     "fuel_oil_demand",
     "fuel_oil_generator_link",
     "fuel_oil_node",
@@ -310,6 +312,8 @@ PARAM_ATTRIBUTES = {
     "max_flow",
     "max_offtake",
     "max_offtake_cost",
+    "max_offtake_day",
+    "max_offtake_day_cost",
     "max_rating",
     "max_ratio",
     "max_sulfur",
@@ -1792,7 +1796,7 @@ class _LinearityAnalyser:
         nxt = self._peek()[1]
         if value == "if":
             raise _LinAbort
-        if value == "sum" and nxt == "{":
+        if value in _TIME_AGGREGATES and nxt == "{":
             self._skip_group("{", "}")
             inner = self.mul_expr()
             return _Degree(max(inner.variables, 1), False)
@@ -1902,6 +1906,70 @@ def check_linearity(
     return findings
 
 
+#: ``sum{b in W}`` / ``mean{b in W}`` (``parse_time_agg_expr`` in C++).
+_TIME_AGGREGATES = frozenset({"sum", "mean"})
+_TIME_WINDOWS = ("stage", "day", "week", "month")
+#: Longest ``rolling(H)`` window [h] (``max_rolling_hours``).
+_MAX_ROLLING_HOURS = 8784.0
+_RE_TIME_AGG = re.compile(
+    r"\b(?P<func>sum|mean)\s*\{\s*(?P<index>\w+)\s+in\s+(?P<window>[^{}]*?)\s*\}"
+    r"\s*(?P<dur>dur\b)?"
+)
+_RE_ROLLING = re.compile(r"rolling\s*\(\s*(?P<hours>[^()\s]+)\s*\)")
+
+
+def _time_window_error(window: str) -> str | None:
+    """What is wrong in the text of a time window (None = valid)."""
+    if window in _TIME_WINDOWS:
+        return None
+    if not window.startswith("rolling"):
+        return f"unknown time window '{window}'"
+    rolling = _RE_ROLLING.fullmatch(window)
+    hours = _lin_number(rolling["hours"]) if rolling else None
+    if hours is None or not 0.0 < hours <= _MAX_ROLLING_HOURS:
+        return (
+            f"'{window}' needs a number of hours in "
+            f"(0, {_MAX_ROLLING_HOURS:g}], e.g. rolling(12)"
+        )
+    return None
+
+
+def check_time_windows(
+    source: str,
+    filename: str = "",
+) -> list[Finding]:
+    """Check the windows of ``sum{b in W}`` and ``mean{b in W}``.
+
+    Whether a stage has the dates or the order that a window needs depends
+    on the case: gtopt checks it when it builds the LP.
+    """
+    findings: list[Finding] = []
+    # Quoted text is blanked, so that positions and lines do not change.
+    clean = "\n".join(
+        _RE_QUOTED.sub(lambda m: " " * len(m.group(0)), _strip_comments(line))
+        for line in _strip_template_syntax(source).splitlines()
+    )
+    for match in _RE_TIME_AGG.finditer(clean):
+        line = clean.count("\n", 0, match.start()) + 1
+        error = _time_window_error(match["window"])
+        action = "Valid windows: stage, day, week, month, rolling(<hours>)."
+        if error is None and match["func"] == "mean" and match["dur"]:
+            error = "'mean{...}' already weights every block by its hours"
+            action = "Drop 'dur[...] *', or write 'sum{...} dur[...] * ...'."
+        if error is not None:
+            findings.append(
+                Finding(
+                    check_id="time_windows",
+                    severity=Severity.CRITICAL,
+                    message=f"Line {line}: {error}",
+                    line=line,
+                    file=filename,
+                    action=action,
+                )
+            )
+    return findings
+
+
 _CHECK_FUNCTIONS: dict[str, CheckFunction] = {
     "limits": check_limits,
     "syntax": check_syntax,
@@ -1916,6 +1984,7 @@ _CHECK_FUNCTIONS: dict[str, CheckFunction] = {
     "inactive_constraints": check_inactive_constraints,
     "linearity": check_linearity,
     "filter_keys": check_filter_keys,
+    "time_windows": check_time_windows,
 }
 
 

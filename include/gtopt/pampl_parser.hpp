@@ -93,16 +93,26 @@
  *
  * value_list      := '[' VALUE_EXPR (',' VALUE_EXPR)* ']'
  *
- * var_stmt        := 'var' IDENT (',' IDENT)* ';'
- *                    # AMPL-style free-variable declarations.  Today these
- *                    # are bookkeeping only: every name is captured in
+ * let_stmt        := 'let' CLASS '(' (STRING | UID) ')' '.' IDENT
+ *                    ':=' VALUE_EXPR ';'
+ *                    # changes one field of an element in every stage and
+ *                    # block (element_let.hpp has the fields)
+ *
+ * var_stmt        := 'var' var_decl (',' var_decl)* ';'
+ * var_decl        := IDENT (var_attr [','])*
+ * var_attr        := '>=' VALUE_EXPR | '<=' VALUE_EXPR | 'binary'
+ *                  | 'integer' | 'scope' SCOPE | STRING (doc)
+ *                    # With attributes: an LP column (DecisionVariable);
+ *                    # constraints of the file use the bare name.  No
+ *                    # `>=` means a lower bound of 0.
+ *                    # Without attributes: no column, the name only labels
+ *                    # a slack.  Every such name is captured in
  *                    # PamplParseResult.declared_vars; by naming convention
  *                    # ``var slack_<NAME>;`` also populates
  *                    # ``UserConstraint::slack_name`` on the matching
  *                    # constraint, so a soft constraint's auto-created
  *                    # slack column gets a user-controlled LP-internal
- *                    # label (CPLEX logs, .lp dumps).  No new LP columns
- *                    # are introduced by the declaration itself.
+ *                    # label (CPLEX logs, .lp dumps).
  *
  * constraint_expr := <same syntax as UserConstraint::expression>
  *                    e.g. generator('G1').generation + ... <= 300,
@@ -168,6 +178,8 @@
 #include <vector>
 
 #include <gtopt/ampl_options.hpp>
+#include <gtopt/decision_variable.hpp>
+#include <gtopt/element_let.hpp>
 #include <gtopt/pampl_limits.hpp>
 #include <gtopt/resource_limits.hpp>
 #include <gtopt/user_constraint.hpp>
@@ -209,6 +221,11 @@ struct PamplParseResult
   std::vector<UserConstraint> constraints {};
   std::vector<UserParam> params {};
   std::vector<std::string> declared_vars {};
+  /// `var` declarations with attributes (`var x binary;`): real LP
+  /// columns.  The uids are unset; the loader assigns them.
+  std::vector<DecisionVariable> decision_vars {};
+  /// `let class('id').field := value;` statements, file order.
+  std::vector<ElementLet> lets {};
   std::vector<PamplSet> sets {};
   /// Numeric sets (`set S := 22 24.21;`, or filled by a `table`).
   std::vector<UserSet> user_sets {};

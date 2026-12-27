@@ -72,6 +72,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from gtopt_shared.download import user_cache_dir
 from gtopt_shared.json_input import find_json_file, json_files_in, load_json
 
 logger = logging.getLogger(__name__)
@@ -245,9 +246,7 @@ def _normalize(name: str) -> str:
 #: no dependency on plexos2gtopt at all (the registry is a
 #: filesystem-only contract).  If the location ever changes, update
 #: BOTH constants in lockstep.
-_PLEXOS_RUN_REGISTRY: Path = (
-    Path.home() / ".cache" / "gtopt" / "plexos2gtopt" / "runs.jsonl"
-)
+_PLEXOS_RUN_REGISTRY: Path = user_cache_dir("plexos2gtopt") / "runs.jsonl"
 
 
 def _resolve_latest_run() -> Path:

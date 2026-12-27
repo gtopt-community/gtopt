@@ -633,9 +633,9 @@ TEST_CASE(
 
   lp.set_coeff(r0, c0, 100.0);  // largest coefficient
   lp.set_coeff(r1, c1, 0.5);  // medium
-  lp.set_coeff(r2, c2, 1e-12);  // tiny — below stats_eps default (1e-10)
+  lp.set_coeff(r2, c2, 1e-12);  // tiny: below coeff_warn_min (1e-10)
 
-  SUBCASE("compute_stats=true with default stats_eps=1e-10")
+  SUBCASE("compute_stats=true: a tiny entry counts for the minimum")
   {
     const auto flat = lp.flatten({
         .col_with_names = true,
@@ -645,18 +645,18 @@ TEST_CASE(
 
     // All three pass the default eps=0 filter → nnz=3
     CHECK(flat.stats_nnz == 3);
-    // The 1e-12 value is below stats_eps=1e-10, so it is NOT counted as zeroed
-    // (zeroed = filtered by eps, not by stats_eps)
+    // The 1e-12 value stays in the matrix: tiny, not zeroed.
     CHECK(flat.stats_zeroed == 0);
+    CHECK(flat.stats_tiny == 1);
 
     // max = 100.0 from c0 (col index 0)
     CHECK(flat.stats_max_abs == doctest::Approx(100.0));
     CHECK(flat.stats_max_col == 0);
     CHECK(flat.stats_max_col_name.empty());
 
-    // min from stats tracking: 1e-12 < stats_eps=1e-10, so min = 0.5 (c1)
-    CHECK(flat.stats_min_abs == doctest::Approx(0.5));
-    CHECK(flat.stats_min_col == 1);
+    // The solver gets the 1e-12 entry of c2: that is the minimum.
+    CHECK(flat.stats_min_abs / 1e-12 == doctest::Approx(1.0));
+    CHECK(flat.stats_min_col == 2);
     CHECK(flat.stats_min_col_name.empty());
   }
 
@@ -696,7 +696,8 @@ TEST_CASE(
 
     CHECK(flat.stats_max_col == 0);
     CHECK(flat.stats_max_col_name.empty());
-    CHECK(flat.stats_min_col == 1);
+    // The 1e-12 entry of c2 is in the matrix, so it is the minimum.
+    CHECK(flat.stats_min_col == 2);
     CHECK(flat.stats_min_col_name.empty());
   }
 

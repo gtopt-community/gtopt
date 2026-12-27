@@ -459,7 +459,7 @@ TEST_CASE(  // NOLINT
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error().code == ErrorCode::SolverError);
     CHECK(result.error().message.contains("verified MIP start kept"));
-    CHECK(result.error().message.contains("above the LP relaxation"));
+    CHECK(result.error().message.contains("lower bound"));
 
     auto& sys = plp.systems().front().front();
     const auto& li = sys.linear_interface();
@@ -469,6 +469,9 @@ TEST_CASE(  // NOLINT
     const auto& report = sys.last_mip_start_report();
     REQUIRE(report.has_value());
     CHECK((report && report->start_verified));
+    // The gap is written whenever the relaxation gave a bound.
+    CHECK(result.error().message.contains("% above the ")
+          == (report && report->relax_bound.has_value()));
     CHECK(li.get_obj_value()
           == doctest::Approx(report ? report->start_obj.value_or(-1.0) : -1.0));
 

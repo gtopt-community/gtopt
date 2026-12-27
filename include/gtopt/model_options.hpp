@@ -578,8 +578,12 @@ struct ModelOptions
   ///
   /// Elements that reduce: Generator, Demand (zero-bound blocks),
   /// Reservoir (zero extraction), Waterway (`fmin = fmax = 0` blocks),
-  /// Flow (fixed discharge folded into the junction RHS; monolithic, not
-  /// for a flow a flow-mode Turbine converts), Turbine and Pump (the
+  /// Flow (fixed discharge folded into the junction RHS and into the bound
+  /// of the generator of a flow-mode Turbine; monolithic, not when a head
+  /// curve moves the rate of that turbine), GeneratorProfile and
+  /// CapacityProfile of a generator (the row `gen ≤ profile · capacity`
+  /// becomes a bound of the generation column, and a block with profile 0
+  /// has no column; monolithic), Turbine and Pump (the
   /// `flow ≤ capacity` row becomes a column bound), Junction (a drain
   /// with `drain_capacity = 0`), ReserveProvision / InertiaProvision
   /// (zero ceiling), ReserveZone (the [0, 0] column of a priced zero
@@ -592,18 +596,14 @@ struct ModelOptions
   /// angles through KVL), Battery / Converter (a lossy round trip is not
   /// provably zero; their grid columns belong to other elements),
   /// water rights (a `RightBoundRule` may raise a zero bound in
-  /// `update_lp`), profiles (an aperture may raise a zero profile).
+  /// `update_lp`), profiles under SDDP / cascade (an aperture rewrites
+  /// them), profiles with a spillover cost or an expansion of the unit.
   ///
-  /// DEFAULT OFF — the un-reduced LP is the honest model and a modern
-  /// solver's presolve (CPLEX / Gurobi) reduces it to the same core, often
-  /// marginally faster (PLEXOS 20260517: CPLEX presolve takes
-  /// both LPs to ~555k×820k; the un-reduced solve comes out ahead).  Enable
-  /// with
-  /// `--lp-reduction` (or `model_options.lp_reduction = true`) for the
-  /// weak-presolve backends (CLP / CBC / HiGHS) that benefit from the
-  /// smaller LP up front — they will not otherwise strip the provably
-  /// zero columns, and a serial-barrier solver (HiGHS IPM) factorizes the
-  /// bigger matrix on one core.
+  /// DEFAULT ON, for every method and solver: the solver receives a
+  /// smaller LP, so CPLEX needs less memory and HiGHS, whose presolve is
+  /// weaker, is faster and has fewer degenerate rows.
+  /// `--no-lp-reduction` (or `model_options.lp_reduction = false`) builds
+  /// the full LP.
   ///
   /// NOT strictly optimum-neutral: the reservoir / provision / requirement
   /// skips are pure `[0,0]` columns or `Σ≥0` rows and never move the
@@ -619,7 +619,7 @@ struct ModelOptions
   /// block, while the un-reduced LP keeps `0 = c + s·efin` (seepage) /
   /// `0 ≤ b + s·efin` (limit), which constrain — or make infeasible —
   /// the end volume; the reduced LP reads "no seepage flow ⇒ no seepage
-  /// relation".  Leaving it OFF keeps the faithful model.  Consumers never
+  /// relation".  Consumers never
   /// need this flag — the switch lives ONLY at the source.
   OptBool lp_reduction {};
 

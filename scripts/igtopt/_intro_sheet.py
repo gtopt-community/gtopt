@@ -61,6 +61,8 @@ SHEET_DESCRIPTIONS: dict[str, str] = {
     "line_commitment_array": "Transmission switching: binary in-service status of a line",
     "capacitor_array": "Shunt capacitor / reactor banks (reactive power)",
     "contingency_array": "Branch outage sets (N-1 / N-k security)",
+    "flowgate_array": "Joint limits on the flows of several lines (interface)",
+    "fuel_group_array": "Daily cap on the burn of several fuels",
     # Generation
     "generator_array": "Thermal / renewable / hydro generators",
     "generator_profile_array": "Time-varying capacity-factor profiles for generators",

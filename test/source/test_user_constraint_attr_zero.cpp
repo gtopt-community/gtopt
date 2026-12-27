@@ -227,6 +227,7 @@ TEST_CASE(  // NOLINT
   SUBCASE("without lp_reduction the column exists in both stages")
   {
     auto p2 = make_planning(kWaterwayDrop);
+    p2.options.model_options.lp_reduction = false;
     add_uc(p2, "ww_cap", "waterway('ww1').flow <= 3");
     const auto plp2 = build_and_solve(std::move(p2), &err);
     REQUIRE_MESSAGE(plp2 != nullptr, err);

@@ -825,6 +825,7 @@ class TestMauleBocatomaCanelon:
 
     def test_bocatoma_emitted(self):
         cfg = _minimal_maule_config()
+        cfg["irrigation_options"] = {"maule_canelon_cost": "plp"}
         cfg["anchor_gen_ref_canelon"] = "waterway('BCanelon_gen').flow"
         writer = MauleWriter(cfg)
         canelon = next(

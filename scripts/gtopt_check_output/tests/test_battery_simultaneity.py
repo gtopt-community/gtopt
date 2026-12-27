@@ -118,7 +118,7 @@ def test_resolve_battery_specs() -> None:
 def test_negative_price_blocks_warn(tmp_path: Path) -> None:
     stats = compute_battery_simultaneity(_results(tmp_path), _PLANNING)
     assert stats["status"] == "WARN"
-    assert stats["cells"] == 3
+    assert stats["cells"] == 4  # 2 batteries x 2 blocks, missing rows are 0
     assert stats["flagged_cells"] == 2
     assert stats["negative_price_cells"] == 1
     # min(p_c, p_d): 5 MW x 1 h + 2 MW x 2 h.
@@ -183,12 +183,36 @@ def test_not_available(tmp_path: Path) -> None:
     _write(res / "Battery" / "finp_sol", _CHARGE, scene=0)
     _write(res / "Battery" / "fout_sol", _DISCHARGE, scene=1)
     stats = compute_battery_simultaneity(res, _PLANNING)
+    assert stats["status"] == "OK"
+    # Streams of other batteries only.
+    planning["system"]["battery_array"] = [{"uid": 77, "name": "other"}]
+    wide = tmp_path / "w" / "results"
+    for stem in ("finp_sol", "fout_sol"):
+        part = wide / "Battery" / f"{stem}.parquet" / "scene=0" / "phase=0"
+        part.mkdir(parents=True)
+        pd.DataFrame(
+            {"scenario": [1], "stage": [1], "block": [1], "uid:1": [1.0]}
+        ).to_parquet(part / "part.parquet", index=False)
+    stats = compute_battery_simultaneity(wide, planning)
     assert "no (battery, block) cell" in stats["message"]
     # Same partition, no common (scenario, stage, block, uid) row.
     stats = compute_battery_simultaneity(
         _results(tmp_path / "c", discharge=((1, 1, 9, 1, 1.0),)), _PLANNING
     )
-    assert stats["status"] == "N/A"
+    assert stats["status"] == "OK" and stats["cells"] == 2 * 3
+
+
+def test_sparse_outputs_that_never_overlap(tmp_path: Path) -> None:
+    """Sparse streams drop the zeros: charging in one block (or partition)
+    and discharging in another is a battery that works well, not a missing
+    output."""
+    res = tmp_path / "results"
+    _write(res / "Battery" / "finp_sol", ((1, 1, 1, 1, 5.0),), scene=0)
+    _write(res / "Battery" / "fout_sol", ((2, 1, 2, 1, 4.0),), scene=1)
+    for workers in (1, 2):
+        stats = compute_battery_simultaneity(res, _PLANNING, workers=workers)
+        assert stats["status"] == "OK"
+        assert stats["cells"] == 4
 
 
 def test_wide_layout_and_unknown_uid(tmp_path: Path) -> None:
@@ -207,11 +231,11 @@ def test_wide_layout_and_unknown_uid(tmp_path: Path) -> None:
     stats = compute_battery_simultaneity(res, _PLANNING)
     assert stats["status"] == "WARN"
     assert stats["flagged_cells"] == 1
-    # No column of a planning battery: nothing to check.
+    # No column of a planning battery: it neither charges nor discharges.
     planning = copy.deepcopy(_PLANNING)
     planning["system"]["battery_array"] = [{"uid": 5, "name": "B5", "bus": 1}]
     stats = compute_battery_simultaneity(res, planning)
-    assert stats["status"] == "N/A"
+    assert stats["status"] == "OK"
 
 
 def test_duals_in_another_partition(tmp_path: Path) -> None:

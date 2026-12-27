@@ -21,9 +21,9 @@ Infotécnica machine data by :mod:`plexos2gtopt.infotecnica_pmin`) sets
 * whose PLEXOS data give no Min Stable Level (no ``pmin`` emitted).
 
 A ``pmin_mw`` of 0 leaves the commitment untouched (the unit has no
-minimum and is declared available).  A forced-ON PLEXOS pin on a block
-whose ``pmax`` is below the new minimum is released (``u`` left free
-there).  A small machine minimum (below ``small_pmin_mw``,
+minimum and is declared available).  A forced-ON PLEXOS pin
+(``fixed_status`` or ``must_run``) on a block whose ``pmax`` is below the
+new minimum is released (``u`` left free there).  A small machine minimum (below ``small_pmin_mw``,
 ``--uc-small-pmin-mw``, default 2 MW) is not filled: the unit stays as
 the PCP has it, with commitment minimum 0, and is declared available.
 The exception never touches a unit with a PLEXOS Min Stable Level.
@@ -284,21 +284,42 @@ def _with_pmin(entry: Mapping[str, Any], pmin: float) -> dict[str, Any]:
 def _release_on_pins(
     entry: dict[str, Any], pmax: list[list[float]] | None, pmin: float
 ) -> int:
-    """Free the forced-ON blocks of *entry* whose ``pmax`` is below *pmin*."""
-    fixed = entry.get("fixed_status")
-    if pmax is None or len(pmax) != 1 or not isinstance(fixed, list):
+    """Free the forced-ON blocks of *entry* whose ``pmax`` is below *pmin*.
+
+    ``must_run`` (ON in every block) becomes the equivalent
+    ``fixed_status`` table when some block is released."""
+    if pmax is None:
         return 0
-    if len(fixed) != 1 or not isinstance(fixed[0], list):
+    forced = bool(entry.get("must_run")) and "fixed_status" not in entry
+    fixed = [[1.0] * len(r) for r in pmax] if forced else entry.get("fixed_status")
+    if not isinstance(fixed, list) or not all(isinstance(r, list) for r in fixed):
         return 0
-    if len(fixed[0]) != len(pmax[0]):
+    if [len(r) for r in fixed] != [len(r) for r in pmax]:
         return 0
-    row = [
-        -1.0 if (float(v) == 1.0 and pmax[0][b] < pmin) else float(v)
-        for b, v in enumerate(fixed[0])
+    table = [
+        [
+            -1.0 if (float(v) == 1.0 and top < pmin) else float(v)
+            for v, top in zip(row, tops, strict=True)
+        ]
+        for row, tops in zip(fixed, pmax, strict=True)
     ]
-    released = sum(1 for a, b in zip(fixed[0], row, strict=True) if float(a) != b)
-    if released:
-        entry["fixed_status"] = [row]
+    released = sum(
+        1
+        for row, new in zip(fixed, table, strict=True)
+        for v, n in zip(row, new, strict=True)
+        if float(v) != n
+    )
+    if not released:
+        return 0
+    if forced:
+        items = [
+            ("fixed_status", table) if k == "must_run" else (k, v)
+            for k, v in entry.items()
+        ]
+        entry.clear()
+        entry.update(items)
+    else:
+        entry["fixed_status"] = table
     return released
 
 

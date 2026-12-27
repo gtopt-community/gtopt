@@ -15,6 +15,7 @@ from gtopt_daily.builder import BuildOptions, build_case
 from gtopt_daily.calendar import LayoutOptions
 from gtopt_daily.names import DEFAULT_ALIASES, match_names
 from gtopt_daily.pcp_base import (
+    count_river_spill,
     expand_split_refs,
     Grid,
     IsolationNetworks,
@@ -1037,3 +1038,28 @@ def test_volume_map_of_a_cyclic_pond() -> None:
     out = volume_map({"reservoir_array": [pond]}, {"reservoir_array": [plp]}, None)
     assert out["PANGUE"]["frame"] == "useful"
     assert out["PANGUE"]["b"] == pytest.approx(10.0)
+
+
+def test_smallest_river_flow_counts_the_spill_of_this_network() -> None:
+    base = {
+        "reservoir_array": [
+            {"name": "PANGUE", "spillway_cost": 0.0, "spillway_capacity": 6000.0},
+            {"name": "SHUT", "spillway_cost": 0.0, "spillway_capacity": 0.0},
+        ],
+        "waterway_array": [
+            {"name": "MACHICURA_ver_33_34", "junction_a": "MACHICURA"},
+            {"name": "MACHICURA_gen_33_35", "junction_a": "MACHICURA"},
+        ],
+    }
+    count = count_river_spill
+    row = "1.4 * generator('U1').generation >= 960, for(stage in 1..1)"
+    assert count("PANGUE_caudal_min_diario", row, base) == (
+        "1.4 * generator('U1').generation"
+        ' + 1 * reservoir("PANGUE").drain >= 960, for(stage in 1..1)'
+    )
+    once = "2 * generator('U1').generation + 1 * reservoir('PANGUE').spill >= 40"
+    assert count("PANGUE_caudal_min", once, base) == once
+    assert count("MACHICURA_caudal_min", row, base).count("waterway") == 1
+    assert count("SHUT_caudal_min", row, base) == row
+    assert count("PANGUE_CSF", row, base) == row
+    assert count("PANGUE_caudal_min", "x <= 1", base) == "x <= 1"

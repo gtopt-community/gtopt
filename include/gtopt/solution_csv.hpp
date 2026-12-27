@@ -20,6 +20,7 @@
 
 #include <cstddef>
 #include <format>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -58,6 +59,19 @@ struct SolutionRow
   /// (e.g. the golden comparator `tools/gtopt_compare_csv.py`) can convert
   /// between raw and physical units without re-reading the case options.
   double scale_objective;
+  /// Lower bound of the cell's optimum that the solver gives, in the units
+  /// of `obj_value`, its distance to `obj_value` (same units) and that
+  /// distance relative to |obj_value|.  Empty cells when there is none,
+  /// and for SDDP / cascade cells (a cell's bound says nothing about the
+  /// policy; the run's is `gap`).
+  std::optional<double> best_bound {};
+  std::optional<double> bound_gap_abs {};
+  std::optional<double> bound_gap {};
+  /// The bound holds only within the solver's tolerances, it is no proof
+  /// (`SolverBound::approximate`); meaningful with `best_bound`.
+  bool bound_approximate {false};
+  /// The solution was accepted at a relaxed tolerance; empty: unknown.
+  std::optional<bool> relaxed_tolerance {};
   /// The gtopt build that wrote the file (`build_info()`): the version,
   /// e.g. "1.1.0" or "1.2.0-dev", and the `git describe` revision of its
   /// source tree ("unknown" outside a git checkout).  Same on every row.
@@ -146,10 +160,15 @@ inline constexpr int solution_status_limit_incumbent = 6;
                                  "solve_time_s",
                                  "solve_calls",
                                  "infeasible_count",
-                                 "scale_objective"})
+                                 "scale_objective",
+                                 "best_bound",
+                                 "bound_gap_abs",
+                                 "bound_gap"})
   {
     cols.push_back({.name = name, .kind = N});
   }
+  cols.push_back({.name = "bound_kind", .kind = T});
+  cols.push_back({.name = "relaxed_tolerance", .kind = N});
   cols.push_back({.name = "gtopt_version", .kind = T});
   cols.push_back({.name = "gtopt_revision", .kind = T});
   return cols;
@@ -173,13 +192,17 @@ inline constexpr int solution_status_limit_incumbent = 6;
 
 /// The text of each cell of @p row, in the order of
 /// `solution_csv_columns(with_kappa)`.  Numbers use `std::format("{}")`
-/// (shortest round-trip), as `solution.csv` always did.  @p omit_objective
-/// leaves `obj_value` empty (confidential market mode: the objective holds
+/// (shortest round-trip), as `solution.csv` always did.  A missing bound is
+/// an empty cell, never 0; `bound_kind` is `exact`, `approximate` or empty.
+/// @p omit_objective leaves `obj_value`, `best_bound` and `bound_gap_abs`
+/// empty (confidential market mode: the objective holds
 /// the offer-cost term, docs/security/encrypted-inputs.md).
 [[nodiscard]] inline std::vector<std::string> solution_csv_cells(
     const SolutionRow& row, bool with_kappa = true, bool omit_objective = false)
 {
   const auto f = [](const auto& v) { return std::format("{}", v); };
+  const auto opt = [&](const std::optional<double>& v)
+  { return v.has_value() ? f(*v) : std::string {}; };
   std::vector<std::string> cells {
       f(row.scene_uid),
       f(row.phase_uid),
@@ -198,6 +221,15 @@ inline constexpr int solution_status_limit_incumbent = 6;
   cells.push_back(f(row.solve_calls));
   cells.push_back(f(row.infeasible_count));
   cells.push_back(f(row.scale_objective));
+  cells.push_back(omit_objective ? std::string {} : opt(row.best_bound));
+  cells.push_back(omit_objective ? std::string {} : opt(row.bound_gap_abs));
+  cells.push_back(opt(row.bound_gap));
+  cells.emplace_back(!row.best_bound.has_value() ? ""
+                         : row.bound_approximate ? "approximate"
+                                                 : "exact");
+  cells.emplace_back(!row.relaxed_tolerance.has_value() ? ""
+                         : *row.relaxed_tolerance       ? "1"
+                                                        : "0");
   cells.emplace_back(row.gtopt_version);
   cells.emplace_back(row.gtopt_revision);
   return cells;

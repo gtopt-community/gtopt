@@ -26,14 +26,18 @@ it, its own per-family ``MRU`` / ``MRD`` cap.  User-constraint references to
 the old name are rewritten: a row whose name names one family (``*_CPF_*``,
 ``*ActCSFLW``) takes that family's column; any other row (``Reserve Units``
 gates "any reserve", ``CFRS_*``, ``Max_Tx_*``) takes the sum of the
-families, i.e. exactly the old single column.  BESS provisions are already
-one per zone (``provision_<bat>_gen__<ZONE>``) and stay untouched.
+families, i.e. exactly the old single column.
+
+BESS provisions are already one per zone (``provision_<bat>_gen__<ZONE>``):
+:func:`share_battery_headroom` flags them ``shared_headroom`` too, so a
+battery cannot offer the same MW to several products.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 
@@ -182,3 +186,39 @@ def split_provisions_by_family(
         n_rewritten,
     )
     return replace(case, reserve_provisions=tuple(out), user_constraints=ucs)
+
+
+def share_battery_headroom(case: PlexosCase) -> PlexosCase:
+    """One headroom row for all the reserve provisions of a battery.
+
+    Without it each provision has its own row ``g + r_k <= pmax`` and none
+    holds the sum.  A battery with ``reserve_sustain_hours`` is left as it
+    is: gtopt's native rows already sum its provisions.  Offline provisions
+    use no online headroom.
+    """
+    owners = {
+        f"{b.name}_gen" for b in case.batteries if b.reserve_sustain_hours is None
+    }
+    online = Counter(
+        rp.generator_name
+        for rp in case.reserve_provisions
+        if rp.generator_name in owners and not rp.offline
+    )
+    shared = {gen for gen, n in online.items() if n > 1}
+    if not shared:
+        return case
+    logger.info(
+        "reserve provisions: one shared headroom for the provisions of %d "
+        "battery(ies): %s",
+        len(shared),
+        ", ".join(sorted(shared)),
+    )
+    return replace(
+        case,
+        reserve_provisions=tuple(
+            replace(rp, shared_headroom=True)
+            if rp.generator_name in shared and not rp.offline
+            else rp
+            for rp in case.reserve_provisions
+        ),
+    )

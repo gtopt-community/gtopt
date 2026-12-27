@@ -120,6 +120,27 @@ KITCHEN_SINK: dict[str, list[dict[str, Any]]] = {
             "penalty": 5000,
         }
     ],
+    "fuel_group_array": [
+        {
+            "uid": 1,
+            "name": "group_gas",
+            "fuels": _J(["gas"]),
+            "coefficients": _J([1.0]),
+            "max_offtake_day": 500,
+            "max_offtake_day_cost": 1000,
+            "offtake_day_start_hour": 6,
+        }
+    ],
+    "flowgate_array": [
+        {
+            "uid": 1,
+            "name": "fg_l1",
+            "lines": _J(["l1"]),
+            "coefficients": _J([1.0]),
+            "min_flow": -300,
+            "max_flow": 300,
+        }
+    ],
     "generator_profile_array": [
         {"uid": 1, "name": "gp1", "generator": "g1", "profile": 1.0}
     ],

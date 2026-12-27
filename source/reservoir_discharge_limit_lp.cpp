@@ -15,10 +15,14 @@
  */
 
 #include <algorithm>
+#include <cstddef>
 #include <functional>
 #include <ranges>
+#include <utility>
+#include <vector>
 
 #include <gtopt/active_ref.hpp>
+#include <gtopt/day_windows.hpp>
 #include <gtopt/input_context.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
@@ -100,6 +104,104 @@ bool ReservoirDischargeLimitLP::add_to_lp(const SystemContext& sc,
         .reservoir_cache = *reservoir_cache,
     };
   };
+
+  // ── The mean flow of each window w: a day, a block, or the stage ──
+  //   Σ_{b∈w} (dur_b / Σ_w dur) · flow_b − slope · V_w ≤ intercept
+  // with the flow of `applies_to` and V_w the volume at the end of the
+  // window (efin when the blocks of the stage are not one real sequence).
+  // `net_rise` is the same flow as `net_drawdown` with the sign changed.
+  const bool net_rise = applies_to() == DischargeLimitScope::net_rise;
+  if (period() != DischargeLimitPeriod::stage || net_rise) {
+    std::vector<const BIndexHolder<ColIndex>*> flows;
+    if (net_rise || applies_to() == DischargeLimitScope::net_drawdown) {
+      flows = {
+          reservoir.find_extraction_cols(scenario, stage),
+          reservoir.find_drain_cols(scenario, stage),
+      };
+    } else if (uses_turbine()) {
+      flows = {
+          &sc.element<TurbineLP>(turbine_sid()).flow_cols_at(scenario, stage),
+      };
+    } else {
+      flows = {
+          &sc.element<WaterwayLP>(waterway_sid()).flow_cols_at(scenario, stage),
+      };
+    }
+    std::erase(flows, nullptr);
+    const double sign = net_rise ? -1.0 : 1.0;
+
+    std::vector<DayWindow> windows;
+    if (period() == DischargeLimitPeriod::day) {
+      windows = day_windows(stage, 0.0);
+    } else if (period() == DischargeLimitPeriod::block) {
+      for (const auto k : std::views::iota(std::size_t {0}, blocks.size())) {
+        windows.push_back({
+            k,
+        });
+      }
+    } else if (!blocks.empty()) {
+      windows.push_back(std::views::iota(std::size_t {0}, blocks.size())
+                        | std::ranges::to<DayWindow>());
+    }
+
+    const auto& energy_cols = reservoir.energy_cols_at(scenario, stage);
+    const bool chronological =
+        stage_kind_of(stage.is_chronological(), stage.is_periodic())
+        == StageKind::Chronological;
+
+    BIndexHolder<RowIndex> rows;
+    BIndexHolder<ColIndex> volume_cols;
+    for (const auto& window : windows) {
+      double hours = 0.0;
+      for (const auto k : window) {
+        hours += blocks[k].duration();
+      }
+      if (hours <= 0.0) {
+        continue;
+      }
+      const auto key = blocks[window.back()].uid();
+      auto row =
+          SparseRow {
+              // A row of a mean: the dual is per m³/s of the mean, with no
+              // block duration in it.  A row of a block: per m³/s and hour.
+              .cost_scale_type = period() == DischargeLimitPeriod::block
+                  ? ConstraintScaleType::Power
+                  : ConstraintScaleType::Energy,
+              .class_name = cname,
+              .constraint_name = DvolName,
+              .variable_uid = uid(),
+              .context = make_block_context(scenario.uid(), stage.uid(), key),
+          }
+              .less_equal(coeffs.intercept);
+      bool has_flow = false;
+      for (const auto k : window) {
+        for (const auto* cols : flows) {
+          if (const auto it = cols->find(blocks[k].uid()); it != cols->end()) {
+            row[it->second] += sign * blocks[k].duration() / hours;
+            has_flow = true;
+          }
+        }
+      }
+      if (!has_flow) {
+        continue;
+      }
+      auto volume_col = efin_col;
+      if (chronological) {
+        if (const auto it = energy_cols.find(key); it != energy_cols.end()) {
+          volume_col = it->second;
+          volume_cols[key] = volume_col;
+        }
+      }
+      row[volume_col] = -lp_slope;
+      rows[key] = lp.add_row(std::move(row));
+    }
+    if (!rows.empty()) {
+      vol_rows[st_key] = std::move(rows);
+      store_state();
+      m_states_[st_key].volume_cols = std::move(volume_cols);
+    }
+    return true;
+  }
 
   // ── applies_to = net_drawdown (PLP `genpdralco.f`) ──
   // One stage row on the stage-average net storage drawdown rate
@@ -276,7 +378,11 @@ int ReservoirDischargeLimitLP::update_lp(SystemLP& sys,
   const auto& brows = brows_it->second;
 
   for (const auto& [buid, row] : brows) {
-    li.set_coeff(row, state.efin_col, -new_slope);
+    const auto vol_it = state.volume_cols.find(buid);
+    li.set_coeff(
+        row,
+        vol_it != state.volume_cols.end() ? vol_it->second : state.efin_col,
+        -new_slope);
     // Use ``set_row_upp`` (not ``set_rhs``).  The row was constructed
     // in ``add_to_lp`` with ``.less_equal(coeffs.intercept)`` — i.e.
     // a ``<=`` row with ``lowb = -DblMax, uppb = intercept``.

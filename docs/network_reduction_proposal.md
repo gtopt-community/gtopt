@@ -333,6 +333,8 @@ original LP** being available:
 
 * `busmap.csv` — `original_bus, cluster_bus`
 * `linemap.csv` — `original_line, reduced_line | intra_cluster, F_orig, X_orig`
+* `line_conversion.csv` — `original_line, reduced_line, factor, loss_share, rule`
+  (`flow_original = factor * flow_reduced`)
 * `aggregator_table.csv` — `component_id, kind, original_bus, cluster_bus, share`
 * `reducer_config.json` — exact CLI / config used (target K, distance metric,
   anchor list, transformer-cap policy) so a re-run is bit-reproducible.

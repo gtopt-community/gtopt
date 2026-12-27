@@ -478,6 +478,24 @@ def test_helpers() -> None:
     assert cp.peak_pmax({"pmax": 3.0}, [2]) == 3.0
 
 
+def test_must_run_is_released_below_the_minimum() -> None:
+    """ON all week, but some blocks cannot reach the new minimum."""
+    entry: dict[str, Any] = {"name": "u", "must_run": True, "type": "x"}
+    assert cp._release_on_pins(entry, [[3.0, 1.6, 0.8]], 2.45) == 2  # noqa: SLF001
+    assert entry == {"name": "u", "fixed_status": [[1.0, -1.0, -1.0]], "type": "x"}
+    assert list(entry) == ["name", "fixed_status", "type"]
+    # Enough capacity everywhere: must_run stays.
+    entry = {"must_run": True}
+    assert cp._release_on_pins(entry, [[3.0, 2.45]], 2.45) == 0  # noqa: SLF001
+    assert entry == {"must_run": True}
+    # Several stages, one of them short of capacity.
+    entry = {"must_run": True}
+    assert cp._release_on_pins(entry, [[3.0], [1.0]], 2.0) == 1  # noqa: SLF001
+    assert entry == {"fixed_status": [[1.0], [-1.0]]}
+    # must_run false forces nothing.
+    assert cp._release_on_pins({"must_run": False}, [[1.0]], 2.0) == 0  # noqa: SLF001
+
+
 # ---------------------------------------------------------------------------
 # Documented minimums (priority 1)
 # ---------------------------------------------------------------------------

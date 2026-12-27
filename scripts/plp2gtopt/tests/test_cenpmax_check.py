@@ -243,7 +243,7 @@ def test_production_factor_mode_reaches_the_case(tmp_path: Path) -> None:
         cases = [
             json.loads(f.read_text(encoding="utf-8"))
             for f in work.rglob("*.json")
-            if "plp/" not in str(f)
+            if "plp" not in f.relative_to(work).parts
         ]
         found = {
             c["options"]["model_options"].get("production_factor_mode")

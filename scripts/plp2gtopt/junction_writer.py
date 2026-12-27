@@ -2446,7 +2446,7 @@ class JunctionWriter(BaseWriter):
             # ``--soft-efin`` (hard_first): the efin target only.
             self._apply_soft_efin(reservoir, central_name, central)
 
-            self._apply_daily_cycle(reservoir, central_name)
+            self._apply_daily_cycle(reservoir, central)
             self._apply_periodic_bounds(reservoir, central)
 
             # vmin is hard from the first block: a reservoir that starts
@@ -2950,23 +2950,31 @@ class JunctionWriter(BaseWriter):
                 floor = float(emin)
         return floor
 
-    def _apply_daily_cycle(self, reservoir: Reservoir, central_name: str) -> None:
+    def _apply_daily_cycle(self, reservoir: Reservoir, central: Dict[str, Any]) -> None:
         """``--daily-cycle-reservoirs``: no volume state between stages.
 
-        The level closes inside every stage, so the initial and final
-        volumes (and the price of the final one) have no meaning.  The
+        Every stage starts and ends with the PLP initial volume
+        (``plpcnfce.dat``, inside the volume limits of the central); the
+        final volume and its price have no meaning.  The
         spill goes to the river, so it is an overflow (never more than the
         inflow) unless ``--spill-mode`` already set a law: a free drain
         would release a day of storage in one block to feed the plant below.
         """
+        central_name = str(central["name"])
         if _spillway_key(central_name) not in self._daily_cycle_reservoirs:
             return
-        drop_volume_state(cast(Dict[str, Any], reservoir))
+        drop_volume_state(
+            cast(Dict[str, Any], reservoir),
+            emin=central.get("emin"),
+            emax=central.get("emax"),
+        )
         if "spillway_cost" in reservoir:
             reservoir.setdefault("spill_mode", "overflow")
         _logger.info(
-            "daily cycle: reservoir '%s' has no volume state between stages",
+            "daily cycle: reservoir '%s' has no volume state between stages, "
+            "every stage starts and ends at %g hm3",
             central_name,
+            reservoir.get("eini"),
         )
 
     def _apply_periodic_bounds(
@@ -2998,8 +3006,12 @@ class JunctionWriter(BaseWriter):
         ramp replaces the floor by the level deliverable from ``eini``
         until it reaches vmin (``emin_ramp.hpp``); reservoirs that start
         at or above vmin are left alone.  Nothing is written when the
-        case selects the lax mode (no floor to ramp).
+        case selects the lax mode (no floor to ramp), nor on a daily-cycle
+        reservoir: it ends every stage where it starts, so it never climbs
+        out of a ramp, and gtopt brings its volume into the band of the stage.
         """
+        if reservoir.get("daily_cycle"):
+            return
         mo = (self.options or {}).get("model_options") or {}
         if not bool(mo.get("strict_storage_emin", True)):
             return

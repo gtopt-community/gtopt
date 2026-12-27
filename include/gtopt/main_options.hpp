@@ -460,9 +460,10 @@ inline constexpr std::array deprecated_cli_flags {
       ("check-options",
        po::value<bool>().implicit_value(/*v=*/true),
        "resolve the options from every source (.gtopt.conf, planning JSON, "
-       "--set, CLI flags), validate them and the planning, print the "
-       "effective merged `options` block as JSON on stdout and exit "
-       "(0 = valid, 2 = invalid) without building or solving any LP")  //
+       "--set, CLI flags), run every input check on the planning and its "
+       "tables, print the effective merged `options` block as JSON on "
+       "stdout and exit (0 = valid, 2 = invalid) without building or "
+       "solving any LP")  //
       ("list-ampl-options",
        po::value<bool>().implicit_value(/*v=*/true),
        "load the case (its PAMPL files included) and print every declared "
@@ -765,21 +766,16 @@ inline constexpr std::array deprecated_cli_flags {
        "Overrides JSON values for the affected fields.")  //
       ("lp-reduction",
        po::value<bool>().implicit_value(/*v=*/true),
-       "eliminate provably-zero LP columns/rows at the SOURCE element "
-       "(generator pmax==pmin==0, reservoir zero extraction, "
-       "reserve/inertia zero-ceiling provision, inertia zero requirement). "
-       "Shorthand for `--set model_options.lp_reduction=true`.  DEFAULT "
-       "OFF: the un-reduced LP is the honest model and CPLEX/Gurobi "
-       "presolve reduces it equivalently.  Enable for weak-presolve "
-       "backends (CLP / CBC / HiGHS) that benefit from the smaller LP up "
-       "front.  Note: enabling it drops commitment u/v/w for pmax=0 units "
-       "(no ancillary participation), which can shift the optimum "
-       "slightly.")  //
+       "build the reduced LP (default: on): no column or row that is "
+       "provably zero (a unit with pmax = pmin = 0, a reserve requirement "
+       "of 0) and, with the monolithic method, single-variable rows as "
+       "column bounds.  Less memory and a faster solve.  A unit out of "
+       "service for the whole phase has no commitment and gives no reserve "
+       "or inertia.  Shorthand for `--set model_options.lp_reduction=true`; "
+       "`--lp-reduction=false` turns it off.")  //
       ("no-lp-reduction",
        po::value<bool>().implicit_value(/*v=*/true),
-       "force-disable the SOURCE zero-column/row elimination (the default "
-       "already-OFF behaviour) — useful to override a JSON file that sets "
-       "`model_options.lp_reduction=true`.  Shorthand for "
+       "build the full LP, with every zero column and row.  Shorthand for "
        "`--set model_options.lp_reduction=false`.")  //
       ("allow-oversupply",
        po::value<bool>().implicit_value(/*v=*/true),
@@ -1683,17 +1679,12 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
     planning.options.model_options.auto_scale = false;
   }
 
-  if (opts.lp_reduction.value_or(DefaultRef<Bool> {"model", "lp-reduction"})) {
-    // `--lp-reduction` turns ON the SOURCE zero-column/row elimination
-    // (default is OFF).  Intended for weak-presolve backends (CLP / CBC /
-    // HiGHS) that benefit from the smaller LP; CPLEX/Gurobi presolve
-    // reduces the un-reduced LP equivalently so they gain nothing.
-    planning.options.model_options.lp_reduction = true;
+  // The default (on) lives in `ModelOptions`: only an explicit flag may
+  // replace the value of the JSON file.  `--no-lp-reduction` wins.
+  if (opts.lp_reduction.has_value()) {
+    planning.options.model_options.lp_reduction = opts.lp_reduction;
   }
   if (opts.no_lp_reduction.value_or(false)) {
-    // `--no-lp-reduction` force-disables it (the default), overriding a
-    // JSON `model_options.lp_reduction=true`.  Applied last so it wins if
-    // both flags are passed.
     planning.options.model_options.lp_reduction = false;
   }
   if (opts.no_line_losses.value_or(false)) {

@@ -167,7 +167,7 @@ pf2gtopt IEEE_39.dgs --legacy-profile powerfactory --reference-unit "G 02"
   the reference machine is pinned at its load-flow dispatch (`pgini`,
   negative ones become fixed `chg_` demands), thermal ratings are
   omitted, and the reference machine absorbs the losses: its range is
-  widened and an `absorb_<unit>` demand with `fcost = 0` takes any
+  widened and an `absorb_<unit>` demand with `sink_price = 0` takes any
   surplus (gtopt clamps a negative `pmin` to 0).  With `--ac-check
   report` gtopt then runs its Newton AC load flow on that dispatch.
 

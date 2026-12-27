@@ -17,6 +17,7 @@ import pandas as pd
 import pytest
 
 from gtopt_check_output import _negative_dual_attribution as na
+from gtopt_check_output._price_tol import PriceTol
 from gtopt_check_output._checks import check_negative_duals, run_all_checks
 
 # Two blocks: block 1 (1 h) has the negative b2; block 2 (3 h) does not.
@@ -115,7 +116,9 @@ def test_must_run_at_negative_bus_is_class_b(tmp_path: Path) -> None:
         res, "Generator/generation_sol", {"uid:1": [150.0, 0.0], "uid:2": [20.0, 0.0]}
     )
     plan = _planning(
-        generator_array=[{"uid": 2, "name": "g2", "bus": "b2", "gcost": 5.0}]
+        generator_array=[
+            {"uid": 2, "name": "g2", "bus": "b2", "gcost": 5.0, "pmin": 20.0}
+        ]
     )
     attr = na.compute_negative_dual_attribution(res, plan)
     assert attr["classes"]["B"]["cells"] == 1
@@ -167,12 +170,112 @@ def test_generator_kinds(  # pylint: disable=too-many-arguments,too-many-positio
     assert [(c["kind"], c["element"]) for c in attr["b_causes"]] == [(kind, element)]
 
 
+@pytest.mark.parametrize(
+    ("gen", "system", "kind"),
+    [
+        ({}, {}, na.KIND_FORCED),
+        ({"pmin": 10.0}, {}, na.KIND_FORCED),
+        ({"pmin": [[20.0, 0.0]]}, {}, na.KIND_MUST_RUN),
+        (
+            {},
+            {
+                "commitment_array": [
+                    {"uid": 1, "generator": "g2", "pmin": 20.0},
+                    {"uid": 2, "generator": "ghost", "pmin": 20.0},
+                ]
+            },
+            na.KIND_MUST_RUN,
+        ),
+    ],
+)
+def test_must_run_only_at_the_minimum_output(
+    tmp_path: Path, gen: dict, system: dict, kind: str
+) -> None:
+    res = _loop(tmp_path)
+    _write(res, "Generator/generation_sol", {"uid:2": [20.0, 0.0]})
+    plan = _planning(
+        generator_array=[{"uid": 2, "name": "g2", "bus": "b2", **gen}], **system
+    )
+    attr = na.compute_negative_dual_attribution(res, plan)
+    assert attr["b_causes"][0]["kind"] == kind
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_user_constraint_on_a_looped_flow_is_class_a(
+    tmp_path: Path, workers: int
+) -> None:
+    """The row that sets the price at b2 limits the flow of l1_3; no line
+    is at its own limit."""
+    res = tmp_path / "results"
+    prices = {"uid:1": [10.0, 10.0], "uid:2": [-80.0, 10.0], "uid:3": [100.0, 10.0]}
+    flows = {"uid:1": [1.0, 1.0], "uid:2": [1.0, 1.0], "uid:3": [40.0, 1.0]}
+    for scene in (0, 1):
+        for stem, data in (
+            ("Bus/balance_dual", prices),
+            ("Line/flow_sol", flows),
+            ("UserConstraint/constraint_dual", {"uid:5": [-90.0, 0.0]}),
+            ("Flowgate/flow_dual", {"uid:5": [-10.0, 0.0]}),
+        ):
+            part = res / f"{stem}.parquet" / f"scene={scene}" / "phase=0"
+            part.mkdir(parents=True)
+            pd.DataFrame({**_T, "scenario": scene + 1, **data}).to_parquet(
+                part / "part.parquet", index=False
+            )
+    plan = _planning(
+        user_constraint_array=[
+            {"uid": 5, "name": "n1", "expression": "line('l1_3').flow <= 40"},
+            {"uid": 6, "name": "other", "expression": "line('nope').flow <= 40"},
+        ],
+        flowgate_array=[
+            {"uid": 5, "name": "gate", "lines": ["l1_3"], "max_flow": 40},
+            {"uid": 6, "name": "other", "lines": ["nope"]},
+        ],
+    )
+    attr = na.compute_negative_dual_attribution(res, plan, workers=workers)
+    assert attr["classes"]["A"]["cells"] == 2
+    assert attr["a_user_constraints"] == [{"uid": 5, "name": "n1", "cells": 2}]
+    assert attr["a_flowgates"] == [{"uid": 5, "name": "gate", "cells": 2}]
+    text = na.format_attribution_lines(attr)[0]
+    assert "user constraints on looped flows: n1 (2)" in text
+    assert "flowgates on looped flows: gate (2)" in text
+
+
+def test_flowgate_with_a_line_at_the_bus(tmp_path: Path) -> None:
+    res = _loop(tmp_path)
+    _write(res, "Flowgate/flow_dual", {"uid:1": [2.0, 0.0]})
+    plan = _planning(flowgate_array=[{"uid": 1, "name": "gate", "lines": ["l1_2"]}])
+    attr = na.compute_negative_dual_attribution(res, plan)
+    assert [(c["kind"], c["element"]) for c in attr["b_causes"]] == [
+        (na.KIND_FLOWGATE, "gate")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("dual", "kind"), [(1.5, na.KIND_RESERVE), (0.0, na.KIND_FORCED)]
+)
+def test_output_min_of_a_reserve(tmp_path: Path, dual: float, kind: str) -> None:
+    """No requirement dual is written: the range row of the provision
+    alone tells what holds the unit."""
+    res = _loop(tmp_path)
+    _write(res, "Generator/generation_sol", {"uid:2": [20.0, 0.0]})
+    _write(res, "ReserveProvision/range_lower_dual", {"uid:4": [dual, 0.0]})
+    plan = _planning(
+        generator_array=[{"uid": 2, "name": "g2", "bus": "b2"}],
+        reserve_provision_array=[
+            {"uid": 4, "generator": "g2", "output_min": 20.0},
+            {"uid": 5, "generator": "ghost"},
+        ],
+    )
+    attr = na.compute_negative_dual_attribution(res, plan)
+    assert attr["b_causes"][0]["kind"] == kind
+
+
 def test_reserve_zone_not_binding_is_plain_must_run(tmp_path: Path) -> None:
     res = _loop(tmp_path)
     _write(res, "Generator/generation_sol", {"uid:2": [20.0, 0.0]})
     _write(res, "ReserveZone/urequirement_dual", {"uid:7": [0.0, 4.0]})
     plan = _planning(
-        generator_array=[{"uid": 2, "name": "g2", "bus": "b2"}],
+        generator_array=[{"uid": 2, "name": "g2", "bus": "b2", "pmin": 20}],
         reserve_zone_array=[{"uid": 7, "name": "z7"}],
         reserve_provision_array=[{"uid": 1, "generator": 2, "reserve_zones": [7]}],
     )
@@ -361,7 +464,7 @@ def test_read_negative_cells_fills_time_columns(tmp_path: Path) -> None:
     )
 
     ds = open_dataset(res, "Bus/balance_dual")
-    frame = na.read_negative_cells(ds, list(ds.get_fragments()), 1e-6)
+    frame = na.read_negative_cells(ds, list(ds.get_fragments()), PriceTol({}, 1e-6))
     assert frame.to_dict("records") == [
         {"scenario": 1, "stage": 1, "block": 1, "uid": 3, "value": -2.0}
     ]
@@ -406,9 +509,12 @@ def test_check_negative_duals_carries_attribution(tmp_path: Path) -> None:
     assert ind["attribution"]["classes"]["A"]["cells"] == 1
     msgs = [f.message for f in findings if f.severity == "WARNING"]
     assert msgs[0].startswith("negative duals: WARN")
-    assert msgs[1].startswith("negative duals: top 1 bus(es): b2")
-    assert msgs[2].startswith("negative duals A (KVL angular coupling")
-    assert msgs[3].startswith("negative duals B (other, actionable)")
+    assert msgs[1].startswith("negative price cause: line limit l2_3")
+    info = [f.message for f in findings if f.severity == "INFO"]
+    assert info[0].startswith("negative price causes: residual p50 ")
+    assert info[1].startswith("negative duals A (KVL angular coupling")
+    assert info[2].startswith("negative duals B (other, actionable)")
+    assert info[3].startswith("negative duals: top 1 bus(es): b2")
 
     _, ind = check_negative_duals(_loop(tmp_path), _PLANNING, attribution=False)
     assert "attribution" not in ind

@@ -81,8 +81,10 @@ void SDDPMethod::initialize_alpha_variables(SceneIndex scene_index)
       m_boundary_phi_count_,
       m_options_.release_after_alpha,
       [this] { return setup_stop_requested(); },
-      m_options_.dependent_hydrology_mode
-          == DependentHydrologyMode::persistent);
+      m_options_.dependent_hydrology_mode == DependentHydrologyMode::persistent,
+      /*terminal_alpha_per_scenario=*/!suppress
+          && !m_options_.boundary_cuts_file.empty()
+          && m_options_.boundary_cuts_mode != BoundaryCutsMode::noload);
 
   // Bootstrap pin for the USER α (dynamic AmplFutureCost, piece 5 step 2c).
   // The built-in α is pinned `lowb = uppb = 0` until a cut frees it (see
@@ -180,51 +182,16 @@ namespace
   const double own = masses[to_size(scene_index)];
   return own > 0.0 ? own / total : 0.0;
 }
-}  // namespace
 
-// Free-function implementation declared in <gtopt/sddp_types.hpp>.
-// THE single mode-aware accessor for the per-column α pricing vector —
-// `register_alpha_variables` (column pricing) and the forward-pass UB
-// strip both call it, so the priced objective term and the stripped
-// future-cost term are structurally unable to diverge.
-std::vector<double> alpha_col_weights(const SimulationLP& sim,
-                                      CutSharingMode cut_sharing,
-                                      const MarkovChainConfig* markov,
-                                      SceneIndex scene_index,
-                                      std::size_t n_alpha,
-                                      bool terminal_phase,
-                                      std::size_t terminal_phi_count,
-                                      bool own_only)
+/// Weights of one α set outside the Markov / own-only rules: the
+/// φ-expectation price on the terminal phase (@p terminal_phi_count > 0),
+/// else the uniform M4 weight.
+[[nodiscard]] std::vector<double> terminal_set_weights(
+    const SimulationLP& sim,
+    SceneIndex scene_index,
+    std::size_t n_alpha,
+    std::size_t terminal_phi_count)
 {
-  // `DependentHydrologyMode::persistent` on a dependent (non-terminal)
-  // multicut phase: PLP prices only the simulation's own future-cost
-  // column there (`FijaVar`, plp-fijasimu.f: `ScalePhi/ScaleObj` on
-  // `varphi_ISimul`, 0 on the others — identity transition).  The cut of
-  // scene s on `varphi_s` is p_s-folded (it is built from the p_s-folded
-  // scene LP), so the folded future term `p_s·Q_s` is `varphi_s` itself:
-  // weight 1 on the own column, 0 elsewhere.  The multicut layout has one
-  // column per scene in scene order, so the own column is `scene_index`.
-  // Any other layout (single α, markov, terminal) keeps its own rule.
-  if (own_only && !terminal_phase && cut_sharing == CutSharingMode::multicut
-      && n_alpha > 1 && std::cmp_equal(n_alpha, sim.scene_count())
-      && std::cmp_less(to_size(scene_index), n_alpha))
-  {
-    std::vector<double> weights(n_alpha, 0.0);
-    weights[to_size(scene_index)] = 1.0;
-    return weights;
-  }
-  // Markov-chain SDDP prices only NON-terminal phases with the MK1
-  // per-state weights `w_{s,m'} = p_s·P[m(s)][m']/pi_{m'}` — the
-  // terminal phase follows `boundary_cut_sharing` (uniform M4 pricing),
-  // exactly as under multicut.  The `num_states == n_alpha` guard
-  // doubles as a layout-consistency check: a column layout that does
-  // not match the Markov configuration falls back to the same uniform
-  // M4 rule the pricing would have used for that layout.
-  if (!terminal_phase && markov_active(cut_sharing, markov)
-      && markov->num_states == n_alpha)
-  {
-    return markov_alpha_weights(sim, *markov, scene_index);
-  }
   // Terminal φ-expectation layout (`BoundaryCutsMode::phi_expectation`):
   // the NVarPhi φ_j columns carry RAW (unfolded) per-hydrology boundary
   // cuts, so the whole probability composition rides on the column
@@ -238,7 +205,7 @@ std::vector<double> alpha_col_weights(const SimulationLP& sim,
   // probability, so no terminal future either); only a degenerate
   // total ≤ 0 falls back to the uniform 1/scene_count (over SCENES, not
   // over the φ columns).
-  if (terminal_phase && terminal_phi_count > 0) {
+  if (terminal_phi_count > 0) {
     // The φ-expectation pricing requires the registered terminal layout
     // (`n_alpha`) to match the boundary CSV's NVarPhi (`terminal_phi_count`)
     // exactly — `register_alpha_variables` lays down `terminal_phi_count`
@@ -277,6 +244,126 @@ std::vector<double> alpha_col_weights(const SimulationLP& sim,
   }
   return std::vector<double>(n_alpha,
                              alpha_unit_cost(sim, scene_index, n_alpha));
+}
+}  // namespace
+
+// Free-function implementation declared in <gtopt/sddp_types.hpp>.
+double terminal_shift_weight(const SimulationLP& sim,
+                             SceneIndex scene_index,
+                             std::size_t n_source,
+                             std::size_t n_shifted,
+                             std::size_t terminal_phi_count)
+{
+  if (!terminal_alpha_priced_by_probability(n_source, terminal_phi_count)) {
+    return 1.0;  // one cost-1 α (per scenario: the shares add up to 1)
+  }
+  if (terminal_phi_count == 0) {
+    return alpha_unit_cost(sim, scene_index, n_source)
+        * static_cast<double>(n_shifted);
+  }
+  const auto masses = scene_probability_masses(sim);
+  double total = 0.0;
+  for (const double p : masses) {
+    total += p;
+  }
+  if (!(total > 0.0)) {
+    return 0.0;  // no scene
+  }
+  return (masses[to_size(scene_index)] / total)
+      * (static_cast<double>(n_shifted)
+         / static_cast<double>(terminal_phi_count));
+}
+
+// Free-function implementation declared in <gtopt/sddp_types.hpp>.
+std::vector<double> scenario_shares(const SceneLP& scene)
+{
+  const auto n = scene.scenarios().size();
+  if (n <= 1) {
+    return {1.0};
+  }
+  std::vector<double> shares;
+  shares.reserve(n);
+  double total = 0.0;
+  for (const auto& scenario : scene.scenarios()) {
+    shares.push_back(std::max(scenario.probability_factor(), 0.0));
+    total += shares.back();
+  }
+  for (auto& share : shares) {
+    share = total > 0.0 ? share / total : 1.0 / static_cast<double>(n);
+  }
+  return shares;
+}
+
+// Free-function implementation declared in <gtopt/sddp_types.hpp>.
+// THE single mode-aware accessor for the per-column α pricing vector —
+// `register_alpha_variables` (column pricing) and the forward-pass UB
+// strip both call it, so the priced objective term and the stripped
+// future-cost term are structurally unable to diverge.
+std::vector<double> alpha_col_weights(const SimulationLP& sim,
+                                      CutSharingMode cut_sharing,
+                                      const MarkovChainConfig* markov,
+                                      SceneIndex scene_index,
+                                      std::size_t n_alpha,
+                                      bool terminal_phase,
+                                      std::size_t terminal_phi_count,
+                                      bool own_only)
+{
+  // One α set per scenario on the last phase (boundary cuts and K > 1
+  // scenarios in the scene): weights of ONE set, repeated per scenario.
+  // Where the weight carries the scene probability it is split between
+  // the scenarios; with cost 1 the cuts carry the scenario probability.
+  if (terminal_phase) {
+    const auto n_sets = sim.terminal_alpha_scenarios(scene_index);
+    if (n_sets > 1 && n_alpha >= n_sets && n_alpha % n_sets == 0) {
+      const auto n_source = n_alpha / n_sets;
+      const auto one_set =
+          terminal_set_weights(sim, scene_index, n_source, terminal_phi_count);
+      const bool split =
+          terminal_alpha_priced_by_probability(n_source, terminal_phi_count);
+      const auto shares = scenario_shares(sim.scenes()[scene_index]);
+      std::vector<double> weights;
+      weights.reserve(n_alpha);
+      for (std::size_t k = 0; k < n_sets; ++k) {
+        const double share = split && k < shares.size() ? shares[k] : 1.0;
+        for (const double w : one_set) {
+          weights.push_back(w * share);
+        }
+      }
+      return weights;
+    }
+  }
+
+  // `DependentHydrologyMode::persistent` on a dependent (non-terminal)
+  // multicut phase: PLP prices only the simulation's own future-cost
+  // column there (`FijaVar`, plp-fijasimu.f: `ScalePhi/ScaleObj` on
+  // `varphi_ISimul`, 0 on the others — identity transition).  The cut of
+  // scene s on `varphi_s` is p_s-folded (it is built from the p_s-folded
+  // scene LP), so the folded future term `p_s·Q_s` is `varphi_s` itself:
+  // weight 1 on the own column, 0 elsewhere.  The multicut layout has one
+  // column per scene in scene order, so the own column is `scene_index`.
+  // Any other layout (single α, markov, terminal) keeps its own rule.
+  if (own_only && !terminal_phase && cut_sharing == CutSharingMode::multicut
+      && n_alpha > 1 && std::cmp_equal(n_alpha, sim.scene_count())
+      && std::cmp_less(to_size(scene_index), n_alpha))
+  {
+    std::vector<double> weights(n_alpha, 0.0);
+    weights[to_size(scene_index)] = 1.0;
+    return weights;
+  }
+  // Markov-chain SDDP prices only NON-terminal phases with the MK1
+  // per-state weights `w_{s,m'} = p_s·P[m(s)][m']/pi_{m'}` — the
+  // terminal phase follows `boundary_cut_sharing` (uniform M4 pricing),
+  // exactly as under multicut.  The `num_states == n_alpha` guard
+  // doubles as a layout-consistency check: a column layout that does
+  // not match the Markov configuration falls back to the same uniform
+  // M4 rule the pricing would have used for that layout.
+  if (!terminal_phase && markov_active(cut_sharing, markov)
+      && markov->num_states == n_alpha)
+  {
+    return markov_alpha_weights(sim, *markov, scene_index);
+  }
+  return terminal_set_weights(
+      sim, scene_index, n_alpha, terminal_phase ? terminal_phi_count : 0);
 }
 
 // Free-function implementation declared in <gtopt/sddp_types.hpp>.
@@ -330,7 +417,8 @@ void register_alpha_variables(PlanningLP& planning_lp,
                               std::size_t terminal_phi_count,
                               bool release_after,
                               const std::function<bool()>& stop_requested,
-                              bool persistent_dependent_phases)
+                              bool persistent_dependent_phases,
+                              bool terminal_alpha_per_scenario)
 {
   auto& sim = planning_lp.simulation();
   const auto& phases = sim.phases();
@@ -459,6 +547,15 @@ void register_alpha_variables(PlanningLP& planning_lp,
     // `w_j = p_s / NVarPhi` via the shared accessor below.
     if (is_last && terminal_phi_count > 0) {
       n_alpha = terminal_phi_count;
+    }
+    // Boundary cuts price the end state of ONE scenario: with K > 1
+    // scenarios in the scene the last phase carries K α sets.  Set the
+    // count before the weights below read it.
+    if (is_last && terminal_alpha_per_scenario && register_as_state_variable) {
+      const auto n_sets = std::max<std::size_t>(
+          sim.scenes()[scene_index].scenarios().size(), 1);
+      sim.set_terminal_alpha_scenarios(scene_index, n_sets);
+      n_alpha *= n_sets;
     }
     // ONE accessor for the per-column objective weights — the same
     // `alpha_col_weights` the forward-pass UB strip reads, so pricing

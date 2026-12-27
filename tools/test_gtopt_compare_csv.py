@@ -59,6 +59,19 @@ def test_skip_columns_cover_solution_telemetry():
     assert "status" not in gtopt_compare_csv.SKIP_COLUMNS
 
 
+def test_proven_bound_columns_never_compared(tmp_path):
+    """The bound depends on the solver, not on the solution."""
+    header = (
+        "scene,phase,status,obj_value,best_bound,bound_gap_abs,bound_gap,"
+        "bound_kind,relaxed_tolerance\n"
+    )
+    golden = header + "0,0,0,10.5,10.4,0.1,0.0095,exact,0\n"
+    actual = header + "0,0,0,10.5,,,,,\n"
+    errors, warnings = _compare(tmp_path, actual, golden, strict=True)
+    assert not errors
+    assert not warnings
+
+
 def test_build_metadata_columns_never_compared(tmp_path):
     """A golden carrying gtopt_version/gtopt_revision still matches a newer build."""
     header = "scene,phase,status,obj_value,gtopt_version,gtopt_revision\n"

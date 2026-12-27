@@ -188,7 +188,10 @@ def test_every_shipped_instruction_is_documented(tmp_path: Path, source: Path) -
     assert rep is not None
     for item in rep["instructions"]:
         assert len(item["descripcion"]) > 40
-        assert "nforme diario del Coordinador" in item["fuente"]
+        assert re.search(
+            r"nforme diario del Coordinador|Restricci.n(es)? \w+ del PCP",
+            item["fuente"],
+        )
         assert item["desde"] <= item["fecha"]
         assert all(len(note) > 20 for note in item["notes"].values())
 
@@ -482,6 +485,97 @@ def test_bad_files(tmp_path: Path) -> None:
         add_instructions(_system(), layout, tmp_path, mine)
 
 
+def _text(tmp_path: Path, system: dict[str, Any], body: str) -> str:
+    """The rows of an own file with this body, on two days by hour."""
+    source = _own(tmp_path / "mine.tampl", body)
+    add_instructions(system, _layout(datetime(2026, 5, 25)), tmp_path, source)
+    written = tmp_path / "mine.pampl"
+    text = written.read_text(encoding="utf-8")
+    written.unlink()
+    return text
+
+
+def test_names_of_other_operators(tmp_path: Path) -> None:
+    """State of the units, sum of the reserve, useful volume, gates."""
+    system = _system()
+    _reserves(system)
+    system["commitment_array"] = [
+        {"uid": 1, "name": "uc1", "generator": "ANTUCO_U1"},
+        {"uid": 2, "name": "uc2", "generator": "ANTUCO_U2"},
+    ]
+    lakes = system.setdefault("reservoir_array", [])
+    lakes += [
+        {"uid": 90, "name": "GATED", "junction": "GATED", "emin": 2.0, "emax": 12.0},
+        {"uid": 91, "name": "TABLE", "junction": "TABLE", "emin": "t", "emax": 1.0},
+        {"uid": 92, "name": "OPEN", "junction": "OPEN"},
+    ]
+    system["waterway_array"] = [
+        {"uid": 9, "name": "gate", "junction_a": "GATED", "junction_b": "sea"}
+    ]
+    system["generator_array"] += [
+        {"uid": 70 + k, "name": n, "bus": 1} for k, n in enumerate(("CHX-H1", "CHX-H2"))
+    ]
+    rows = {
+        "estado('ANTUCO')": "commitment('uc1').status + commitment('uc2').status",
+        "partida('ANTUCO_U2')": "commitment('uc2').startup",
+        "generacion('CHX')": "generator('CHX-H1').generation + "
+        "generator('CHX-H2').generation",
+        "caudal('GATED')": "waterway('gate').flow + reservoir('GATED').drain",
+        "caudal_previo('GATED')": "waterway('gate').flow_prev",
+        "volumen_previo('GATED')": "reservoir('GATED').volume_prev",
+        "reserva('ANGOSTURA', 'CPF', sentido='bajada')": "('ang1_cpf').dn",
+        "reserva_sistema('CTF')": "reserve_provision('ant_ctf').up",
+        "demanda()": "sum(demand(all).load)",
+    }
+    for name, text in rows.items():
+        body = f"constraint a: {{{{ {name} }}}} <= 1, {{{{ horas() }}}};"
+        assert text in _text(tmp_path, _copy(system), body), name
+    body = "constraint a: {{ volumen('GATED') }} >= {{ volumen_util('GATED', 15) }}, "
+    assert ">= 3.5," in _text(tmp_path, _copy(system), body + "{{ horas() }};")
+    body = "constraint a: {{ energia_diaria('CHX') }} <= 9, {{ dias() }};"
+    assert "sum{b in day} dur[b] * generator('CHX-H1')" in _text(
+        tmp_path, _copy(system), body
+    )
+    for name, reason in {
+        "estado('CHX')": "CHX-H1 has no commitment",
+        "estado('NADA')": "no plant NADA",
+        "energia_diaria('NADA')": "no plant NADA",
+        "caudal_previo('NADA')": "no plant NADA",
+        "volumen_previo('NADA')": "no reservoir NADA",
+        "volumen_util('NADA', 1)": "no reservoir NADA",
+        "volumen_util('TABLE', 1)": "emin is not one number",
+        "volumen_util('OPEN', 1)": "emax is not one number",
+        "reserva_sistema('R5M')": "no such reserve",
+    }.items():
+        body = f"constraint a: {{{{ {name} }}}} <= 1, {{{{ horas() }}}};"
+        assert reason in _text(tmp_path, _copy(system), body), name
+
+
+def _copy(system: dict[str, Any]) -> dict[str, Any]:
+    copy: dict[str, Any] = json.loads(json.dumps(system))
+    return copy
+
+
+def test_days_of_the_week_and_the_first_hour(tmp_path: Path) -> None:
+    """25 May 2026 is a Monday."""
+    body = "constraint a: {{ caudal('ANTUCO') }} <= 1, {{ horas(6, 8, dia='martes') }};"
+    assert "block in {31..32}" in _text(tmp_path, _system(), body)
+    body = (
+        "constraint a: {{ caudal('ANTUCO') }} - ({{ caudal_previo('ANTUCO') }}) <= 1, "
+        "{{ horas(primera=False) }};"
+    )
+    text = _text(tmp_path, _system(), body)
+    assert "{2..48}" in text and "{1..48}" not in text
+    for call, match in {
+        "horas(dia='hoy')": "not a day of the week",
+        "horas()": "sentido 'arriba'",
+    }.items():
+        way = ", sentido='arriba'" if match.startswith("sentido") else ""
+        body = f"constraint a: {{{{ reserva('ANTUCO'{way}) }}}} <= 1, {{{{ {call} }}}};"
+        with pytest.raises(ValueError, match=match):
+            _text(tmp_path, _system(), body)
+
+
 def test_volume_at_level() -> None:
     assert volume_at_level("PANGUE", 509.5) == pytest.approx(69.518)
     assert volume_at_level("CANUTILLAR", 235.0) == pytest.approx(681.475)
@@ -726,3 +820,279 @@ def test_gtopt_keeps_the_rules(tmp_path: Path) -> None:
         assert (climb <= limit.iloc[1:] + 1e-6).all(), unit
         if unit != 5:
             assert (climb >= limit.iloc[1:] - 1e-6).any(), unit
+
+
+_FROM_PCP = """param top >= 0, default 1;
+constraint cen_starts "starts":
+  {{ fila_pcp('Starts', 'startup') }} <= top, {{ horas(20, 15) }};
+constraint cen_other "a row that the PCP does not have":
+  {{ fila_pcp('Other') }} <= 0, {{ horas() }};
+"""
+
+
+def _pcp_rows(folder: Path) -> dict[str, Any]:
+    (folder / "uc_x.pampl").write_text(
+        "module x;\n# as in PLEXOS\nconstraint Lines:\n"
+        '  line("A->B").flow - 0.5 * line("C->D").flow <= 9, for(stage in 1..1);\n'
+        "inactive constraint Other:\n  line('A->B').flow <= 9;\n",
+        encoding="utf-8",
+    )
+    system = _system()
+    row = "commitment('u1').startup + commitment('u1').shutdown <= 2"
+    system["user_constraint_array"] = [
+        {"uid": 1, "name": "Starts", "expression": row, "daily_sum": True},
+        {"uid": 2, "name": "Free", "expression": row, "active": False},
+    ]
+    system["user_constraint_files"] = ["uc_x.pampl"]
+    return system
+
+
+def _again(system: dict[str, Any], file: Path) -> None:
+    """The case as it was before *file*, but for the replaced rows."""
+    file.unlink()
+    system["user_constraint_files"].remove(file.name)
+
+
+def test_an_instruction_replaces_a_row_of_the_pcp(tmp_path: Path) -> None:
+    source = _own(tmp_path / "mine.tampl", _FROM_PCP)
+    system, start = _pcp_rows(tmp_path), datetime(2026, 6, 1)
+    for _ in range(2):  # the block version writes them again
+        rep = add_instructions(system, _layout(start), tmp_path, source)
+        assert rep is not None
+        (entry,) = rep["instructions"]
+        assert entry["rows"] == ["cen_starts"] and entry["replaces"] == ["Starts"]
+        assert "no row Other in force" in entry["left_out"]["cen_other"]
+        row = system["user_constraint_array"][0]
+        assert row["active"] is False
+        assert row["description"].count("replaced by the instruction") == 1
+        text = (tmp_path / "mine.pampl").read_text(encoding="utf-8")
+        assert "commitment('u1').startup <= top" in text and "shutdown" not in text
+        _again(system, tmp_path / "mine.pampl")
+
+
+def test_a_row_of_a_file_is_replaced(tmp_path: Path) -> None:
+    body = "constraint cen_lines \"lines\":\n  {{ fila_pcp('Lines') }} <= 5, {{ horas() }};"
+    source = _own(tmp_path / "mine.tampl", body)
+    system = _pcp_rows(tmp_path)
+    for _ in range(2):
+        add_instructions(system, _layout(datetime(2026, 6, 1)), tmp_path, source)
+        rows = (tmp_path / "uc_x.pampl").read_text(encoding="utf-8")
+        assert rows.count("\ninactive constraint Lines:") == 1
+        assert rows.count("# replaced by the instruction") == 1
+        text = (tmp_path / "mine.pampl").read_text(encoding="utf-8")
+        assert 'line("A->B").flow - 0.5 * line("C->D").flow <= 5' in text
+        _again(system, tmp_path / "mine.pampl")
+
+
+def test_a_part_of_the_week_keeps_the_row_of_the_pcp(tmp_path: Path) -> None:
+    source = _own(tmp_path / "mine.tampl", _FROM_PCP, hasta="2026-06-01")
+    system = _pcp_rows(tmp_path)
+    rep = add_instructions(system, _layout(datetime(2026, 6, 1)), tmp_path, source)
+    assert rep is not None
+    assert rep["instructions"][0]["rows"] and not rep["instructions"][0]["replaces"]
+    assert "active" not in system["user_constraint_array"][0]
+
+
+def test_a_row_of_the_pcp_holds_in_its_week(tmp_path: Path) -> None:
+    source = _own(
+        tmp_path / "mine.tampl", _FROM_PCP.replace("horas(20, 15)", "horas()")
+    )
+    add_instructions(_pcp_rows(tmp_path), _blocks(7), tmp_path, source)
+    text = (tmp_path / "mine.pampl").read_text(encoding="utf-8")
+    assert "for(stage in {1}, block in {1..8})" in text
+
+
+def test_a_row_without_the_attribute(tmp_path: Path) -> None:
+    body = _FROM_PCP.replace("'startup'", "'status'")
+    source = _own(tmp_path / "mine.tampl", body)
+    rep = add_instructions(
+        _pcp_rows(tmp_path), _layout(datetime(2026, 6, 1)), tmp_path, source
+    )
+    assert rep is not None
+    assert "has no status" in rep["instructions"][0]["left_out"]["cen_starts"]
+
+
+@pytest.mark.parametrize("both", [True, False])
+def test_a_group_of_lines_is_replaced(tmp_path: Path, both: bool) -> None:
+    """The two rows of PLEXOS are the two limits of one flowgate."""
+    body = (
+        "constraint cen_up \"up\":\n  {{ fila_pcp('G_pos') }} <= 5, {{ horas() }};\n"
+        "constraint cen_down \"down\":\n  {{ fila_pcp('G_neg') }} <= 5, {{ horas() }};"
+    )
+    if not both:
+        body = body.partition("constraint cen_down")[0]
+    source = _own(tmp_path / "mine.tampl", body)
+    system = _system()
+    group = {"uid": 1, "name": "G", "lines": ["A->B", "C->D"], "coefficients": [1, -2]}
+    system["flowgate_array"] = [{**group, "min_flow": -9, "max_flow": 9}]
+    for _ in range(2):
+        add_instructions(system, _layout(datetime(2026, 6, 1)), tmp_path, source)
+        text = (tmp_path / "mine.pampl").read_text(encoding="utf-8")
+        assert "1 * line('A->B').flow - 2 * line('C->D').flow <= 5" in text
+        if both:
+            assert "-1 * line('A->B').flow + 2 * line('C->D').flow <= 5" in text
+        assert system["flowgate_array"][0].get("active", True) is not both
+        _again(system, tmp_path / "mine.pampl")
+
+
+def test_a_group_of_lines_that_is_off(tmp_path: Path) -> None:
+    body = "constraint cen_up \"up\":\n  {{ fila_pcp('G') }} <= 5, {{ horas() }};"
+    source = _own(tmp_path / "mine.tampl", body)
+    system = _system()
+    system["flowgate_array"] = [
+        {"uid": 1, "name": "G", "lines": ["A->B"], "max_flow": 9, "active": False}
+    ]
+    rep = add_instructions(system, _layout(datetime(2026, 6, 1)), tmp_path, source)
+    assert rep is not None
+    assert "no row G in force" in rep["instructions"][0]["left_out"]["cen_up"]
+
+
+VAR_BODY = """
+param top >= 0, default 25;
+
+var limited binary;
+constraint first "Power [MW]":
+  {{ generacion('PILMAIQUEN') }} - 100 * limited <= top, {{ horas_uc() }};
+constraint second "Power [MW]":
+  {{ generacion('RAPEL') }} + 100 * limited <= 100 + top, {{ horas_uc(8, 20) }};
+"""
+
+
+def _with_commitments(system: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    name = system["generator_array"][0]["name"]
+    unit = {"uid": 1, "name": "uc", "generator": name, "pmin": 12.5, **fields}
+    return {**_copy(system), "commitment_array": [unit]}
+
+
+def _one_plant() -> dict[str, Any]:
+    """Two plants of one unit."""
+    units = [
+        {"uid": k, "name": name, "bus": 1, "gcost": 0.0, "pmax": 100.0}
+        for k, name in enumerate(("PILMAIQUEN", "RAPEL"), start=1)
+    ]
+    return {"name": "t", "generator_array": units}
+
+
+def test_binary_variables_only_with_commitments(tmp_path: Path) -> None:
+    """All the rows of a variable are written, or none of them."""
+    system = _one_plant()
+    text = _text(tmp_path, _with_commitments(system), VAR_BODY)
+    assert "var limited binary;" in text
+    assert len(re.findall(r"^constraint", text, re.M)) == 2
+    text = _text(tmp_path, _copy(system), VAR_BODY)
+    assert not re.search(r"^(var|constraint)", text, re.M)
+    assert "the case has no unit commitments" in text
+    text = _text(tmp_path, _with_commitments(system), VAR_BODY.replace("RAPEL", "NONE"))
+    assert not re.search(r"^(var|constraint)", text, re.M)
+    assert "limited: not written (no plant NONE)" in text
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "match"),
+    [
+        ("horas_uc()", "horas()", "use horas_uc"),
+        ("var limited", "var other binary;\nvar limited", "in no constraint"),
+    ],
+)
+def test_bad_variables(tmp_path: Path, old: str, new: str, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        _text(tmp_path, _with_commitments(_one_plant()), VAR_BODY.replace(old, new))
+
+
+def _row(tmp_path: Path, system: dict[str, Any], term: str, domain: str) -> str:
+    body = f'constraint c "x":\n  {{{{ {term} }}}} <= 5, {{{{ {domain} }}}};'
+    return _text(tmp_path, _copy(system), body)
+
+
+def test_demands_lines_and_smallest_power(tmp_path: Path) -> None:
+    system = _one_plant()
+    system["demand_array"] = [{"uid": 1, "name": "HAE", "bus": 1}]
+    system["line_array"] = [{"uid": 1, "name": "L1"}]
+    system["flowgate_array"] = [{"uid": 1, "name": "SER", "lines": ["L1"]}]
+    for term, good in (
+        ("consumo('HAE')", "demand('HAE').load <="),
+        ("consumo_previo('HAE')", "demand('HAE').load_prev <="),
+        ("intercambio('L1')", "line('L1').flow <="),
+        ("intercambio('SER')", "flowgate('SER').flow <="),
+        ("consumo('X')", "no demand X"),
+        ("intercambio('X')", "no line or flowgate X"),
+        ("potencia_minima('RAPEL')", "RAPEL has no commitment"),
+    ):
+        assert good in _row(tmp_path, system, term, "horas()")
+    term = "potencia_minima('" + system["generator_array"][0]["name"] + "')"
+    assert "12.5 <= 5" in _row(tmp_path, _with_commitments(system), term, "horas()")
+    table = _with_commitments(system, pmin=[[1.0, 2.0]])
+    assert "changes in time" in _row(tmp_path, table, term, "horas()")
+
+
+def test_units_with_a_reserve(tmp_path: Path) -> None:
+    system = _one_plant()
+    first, second = (g["name"] for g in system["generator_array"])
+    system["reserve_provision_array"] = [
+        {"uid": 1, "name": "p", "generator": first, "reserve_zones": ["AGC_1"]}
+    ]
+    body = """{% for u in unidades_con_reserva('AGC') %}
+constraint c{{ loop.index }} "x":
+  {{ generacion(u) }} <= 5, {{ horas() }};
+{% endfor %}"""
+    text = _text(tmp_path, _copy(system), body)
+    assert first in text and second not in text
+    body = "{% for u in unidades('" + second + "') %}# {{ u }}\n{% endfor %}"
+    row = 'constraint c "x":\n  {{ generacion(\'' + first + "') }} <= 5, {{ horas() }};"
+    assert f"# {second}" in _text(tmp_path, _copy(system), body + row)
+    with pytest.raises(ValueError, match="unknown service"):
+        _text(tmp_path, _copy(system), "{{ unidades_con_reserva('XYZ') }}")
+
+
+def test_fuel_of_an_hour_and_of_a_day(tmp_path: Path) -> None:
+    system = _one_plant()
+    system["fuel_array"] = [{"uid": 7, "name": "GAS"}, {"uid": 8, "name": "OIL"}]
+    unit = system["generator_array"][0]
+    unit.update(fuel=7, heat_rate=0.01)
+    name = unit["name"]
+    burn = f"generator('{name}').heat_rate * generator('{name}').generation"
+    assert f"  {burn} <= 5" in _row(tmp_path, system, "combustible('GAS')", "horas()")
+    day = _row(tmp_path, system, "combustible_diario('GAS')", "dias()")
+    assert f"dur[b] * {burn}" in day
+    for fuel, why in (("X", "no fuel X"), ("OIL", "no unit burns OIL")):
+        assert why in _row(tmp_path, system, f"combustible('{fuel}')", "horas()")
+        assert why in _row(tmp_path, system, f"combustible_diario('{fuel}')", "dias()")
+    unit["heat_rate"] = None
+    text = _row(tmp_path, system, "combustible('GAS')", "horas()")
+    assert "has no single heat rate" in text
+
+
+def test_a_table_is_in_the_case_only_when_a_row_reads_it(tmp_path: Path) -> None:
+    system = _one_plant()
+    system["reservoir_array"] = [
+        {"uid": 1, "name": "FURNAS", "emin": 100.0, "emax": 300.0},
+        {"uid": 2, "name": "FLAT", "emin": 100.0, "emax": 100.0},
+    ]
+    mine = {"uid": 4, "name": "mine", "outputs": []}
+    system["operation_table_array"] = [mine]
+    name = system["generator_array"][0]["name"]
+    body = """{% set top = tabla('band', 'LAKE', 'if(util >= 50, 10, 5)') %}
+constraint c "x":
+  {{ generacion('PLANT') }} <= {{ top }}, {{ horas() }};""".replace("PLANT", name)
+    file = _own(tmp_path / "mine.tampl", body.replace("LAKE", "FURNAS"))
+    for k in range(2):  # written again, not twice
+        folder = _dir(tmp_path / f"case{k}")
+        add_instructions(system, _layout(datetime(2026, 1, 15)), folder, file)
+        first, second = system["operation_table_array"]
+        assert first == mine
+        assert second["uid"] == 5
+        assert second["inputs"] == [{"name": "volume", "volume": "FURNAS"}]
+        assert second["outputs"][0]["expr"] == "100 * (volume - 100) / 200"
+        system.pop("user_constraint_files")
+    assert "<= operation_table('band').value" in _text(
+        tmp_path, _copy(system), body.replace("LAKE", "FURNAS")
+    )
+    assert "no useful volume" in _text(
+        tmp_path, _copy(system), body.replace("LAKE", "FLAT")
+    )
+    system["operation_table_array"] = []
+    file = _own(tmp_path / "mine.tampl", body.replace("LAKE", "NONE"))
+    add_instructions(
+        system, _layout(datetime(2026, 1, 15)), _dir(tmp_path / "other"), file
+    )
+    assert "operation_table_array" not in system

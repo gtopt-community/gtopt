@@ -528,6 +528,11 @@ class MauleAgreements2025:
         fin = self._finish_trajectories(traj)
         ctx.update(fin)
         ctx["res105_room"] = self._res105_room(fin, dep_curve, ret_curve)
+        ctx["dep_mandatory"] = {
+            uid: self._fixed_rate(fin.get("dep_fmin"), i)
+            for i, uid in enumerate(self._uids)
+            if uid in {u for _, u in dep_curve}
+        }
         ctx["vr_fmax"] = max(
             ctx["vr_fmax"],
             fin["vr_rate_max"]
@@ -1193,6 +1198,13 @@ class MauleAgreements2025:
             out["spill_cost"] = self._split_cost
         return out
 
+    @staticmethod
+    def _fixed_rate(sched: Any, i: int) -> float:
+        """Value of stage *i* of a schedule (``None``: 0)."""
+        if sched is None:
+            return 0.0
+        return float(sched[i][0] if isinstance(sched, list) else sched)
+
     def _res105_room(
         self,
         fin: dict[str, Any],
@@ -1208,18 +1220,13 @@ class MauleAgreements2025:
         shortfall target of qa105 is lowered to this value.
         """
 
-        def fixed(sched: Any, i: int) -> float:
-            if sched is None:
-                return 0.0
-            return float(sched[i][0] if isinstance(sched, list) else sched)
-
         idx_of = {uid: i for i, uid in enumerate(self._uids)}
         rows = [(cap, uid, fin.get("dep_fmin")) for cap, uid in dep_curve]
         if fin["release"] == "physical":
             rows += [(cap, uid, fin.get("ret_fmin")) for cap, uid in ret_curve]
         room: dict[int, float] = {}
         for cap, uid, sched in rows:
-            flow = fixed(sched, idx_of[uid])
+            flow = self._fixed_rate(sched, idx_of[uid])
             if flow > 0.0:
                 left = max(cap - flow, 0.0)
                 room[uid] = min(room.get(uid, left), left)
@@ -1854,6 +1861,8 @@ class MauleAgreements2025:
         for grp in groups:
             grp["cap"], grp["slope"], grp["saving"] = grp["value"]
         return {
+            # stage uid -> (cap, slope on the 1 Sep flag, saving month)
+            "by_stage": {uid: value for value, uid in rows},
             "trigger": trigger,
             "flag": SNAPSHOT_FLAG,
             "eini": eini,

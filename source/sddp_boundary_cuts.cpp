@@ -13,9 +13,13 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <span>
+#include <string>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
 
 #if GTOPT_USE_ARROW
 #  include <arrow/api.h>
@@ -54,7 +58,7 @@ struct RawBoundaryCut
   IterationIndex iteration_index {};
   SceneUid scene_uid {};
   double rhs {};
-  // Coefficients in the same order as ``header_col_map`` /
+  // Coefficients in the same order as ``StateColumns`` /
   // ``header_names`` (i.e. file order of the trailing state-var
   // columns).  Null cells are read as 0.
   std::vector<double> coeffs;
@@ -141,28 +145,67 @@ void average_raw_boundary_cuts(std::vector<RawBoundaryCut>& raw_cuts,
   }
 }
 
+/// Terminal state columns of the file's state headers, for every end state
+/// the cuts price: `cols[scene][scenario][header]`.  Every scenario of a
+/// scene ends in its own state, so a cut is one row per scenario.
+/// `nullopt` = the model has no such state.
+using StateColumns = std::vector<std::optional<ColIndex>>;
+using SceneStateColumns =
+    StrongIndexVector<SceneIndex, std::vector<StateColumns>>;
+
+/// Terminal state column of element (@p cname, @p uid) in the @p k-th
+/// active scenario of scene @p si.
+///
+/// The match is the LAST stage's state of the last phase: a multi-stage
+/// last phase (always the case for the monolithic single-phase LP)
+/// registers one `efin` per stage, and the terminal FCF prices the
+/// end-of-horizon volume, not the first stage's.
+[[nodiscard]] std::optional<ColIndex> bc_state_col(const SimulationLP& sim,
+                                                   SceneIndex si,
+                                                   std::size_t k,
+                                                   std::string_view cname,
+                                                   Uid uid)
+{
+  const auto match = [](std::string_view col)
+  { return is_final_state_col(col); };
+  const auto last_phase = sim.last_phase_index();
+  const auto& scenarios = sim.scenes()[si].scenarios();
+  if (scenarios.size() <= 1) {
+    return find_phase_state_col(sim, si, last_phase, cname, uid, match);
+  }
+  return find_phase_state_col(
+      sim,
+      si,
+      last_phase,
+      cname,
+      uid,
+      match,
+      scenarios[SceneScenarioIndex {static_cast<Index>(k)}].uid());
+}
+
 /// `BoundaryCutFilter::dominated`: drop the optimality rows of
 /// @p raw_cuts that are dominated within their α target group over the
 /// box of the terminal state columns.
-void filter_raw_boundary_cuts(
-    std::vector<RawBoundaryCut>& raw_cuts,
-    PlanningLP& planning_lp,
-    std::span<const std::optional<ColIndex>> header_col_map,
-    bool per_uid_groups,
-    const std::string& filepath)
+void filter_raw_boundary_cuts(std::vector<RawBoundaryCut>& raw_cuts,
+                              PlanningLP& planning_lp,
+                              const SceneStateColumns& state_cols,
+                              std::size_t num_states,
+                              bool per_uid_groups,
+                              const std::string& filepath)
 {
   const auto& sim = planning_lp.simulation();
   const auto last_phase = sim.last_phase_index();
 
   // Box: the terminal-phase LP bounds of each state column, in physical
-  // units, the union over the scenes (a larger box only keeps more cuts).
+  // units, the union over the scenes and their scenarios (a larger box only
+  // keeps more cuts).
   // A column the model does not have carries zeroed coefficients: [0, 0].
   constexpr double inf = std::numeric_limits<double>::infinity();
   StateBox box {
-      .low = std::vector<double>(header_col_map.size(), 0.0),
-      .upp = std::vector<double>(header_col_map.size(), 0.0),
+      .low = std::vector<double>(num_states, 0.0),
+      .upp = std::vector<double>(num_states, 0.0),
   };
-  std::vector<bool> seen(header_col_map.size(), false);
+  std::vector<bool> seen(num_states, false);
   std::string solver_name;
   for (const auto si : iota_range<SceneIndex>(0, sim.scene_count())) {
     const auto& li = planning_lp.system(si, last_phase).linear_interface();
@@ -173,18 +216,20 @@ void filter_raw_boundary_cuts(
     const auto upp = li.get_col_upp();
     const auto low_raw = li.get_col_low_raw();
     const auto upp_raw = li.get_col_upp_raw();
-    for (std::size_t ci = 0; ci < header_col_map.size(); ++ci) {
-      const auto& col_opt = header_col_map[ci];
-      if (!col_opt.has_value()) {
-        continue;
+    for (const auto& scenario_cols : state_cols[si]) {
+      for (std::size_t ci = 0; ci < num_states; ++ci) {
+        const auto& col_opt = scenario_cols[ci];
+        if (!col_opt.has_value()) {
+          continue;
+        }
+        const auto col = col_opt.value();
+        const auto idx = static_cast<std::size_t>(col);
+        const double lo = li.is_neg_inf(low_raw[idx]) ? -inf : low[col];
+        const double hi = li.is_pos_inf(upp_raw[idx]) ? inf : upp[col];
+        box.low[ci] = seen[ci] ? std::min(box.low[ci], lo) : lo;
+        box.upp[ci] = seen[ci] ? std::max(box.upp[ci], hi) : hi;
+        seen[ci] = true;
       }
-      const auto col = col_opt.value();
-      const auto idx = static_cast<std::size_t>(col);
-      const double lo = li.is_neg_inf(low_raw[idx]) ? -inf : low[col];
-      const double hi = li.is_pos_inf(upp_raw[idx]) ? inf : upp[col];
-      box.low[ci] = seen[ci] ? std::min(box.low[ci], lo) : lo;
-      box.upp[ci] = seen[ci] ? std::max(box.upp[ci], hi) : hi;
-      seen[ci] = true;
     }
   }
 
@@ -251,6 +296,46 @@ void filter_raw_boundary_cuts(
       total.kept,
       total.duplicates,
       total.dominated);
+}
+
+/// The terms of one state variable that the model cannot hold: how many
+/// cuts name it and the range of their coefficients (units of the file).
+struct DroppedCutTerm
+{
+  std::size_t cuts {0};
+  double lowest {std::numeric_limits<double>::infinity()};
+  double highest {-std::numeric_limits<double>::infinity()};
+
+  constexpr void add(double coeff) noexcept
+  {
+    ++cuts;
+    lowest = std::min(lowest, coeff);
+    highest = std::max(highest, coeff);
+  }
+};
+
+/// True when the cut header (`Reservoir:<name>` or `<name>`) names a
+/// reservoir without a volume state: a cyclic pond (`daily_cycle`, or
+/// `use_state_variable = false`) ends every stage where it started, so no
+/// future cost depends on it.
+[[nodiscard]] bool bc_is_stateless_reservoir(const System& system,
+                                             std::string_view header)
+{
+  const auto colon = header.find(':');
+  if (colon != std::string_view::npos
+      && header.substr(0, colon) != Reservoir::class_name.full_name())
+  {
+    return false;
+  }
+  const auto name =
+      colon == std::string_view::npos ? header : header.substr(colon + 1);
+  return std::ranges::any_of(system.reservoir_array,
+                             [name](const auto& r)
+                             {
+                               return r.name == name
+                                   && (r.daily_cycle.value_or(false)
+                                       || !r.use_state_variable.value_or(true));
+                             });
 }
 
 }  // namespace
@@ -429,12 +514,34 @@ void filter_raw_boundary_cuts(
       name_to_class_uid[vr.name] = {"VolumeRight", vr.uid};
     }
 
-    // For each state-variable header column, find the
-    // corresponding LP column in the last phase.
+    // For each state-variable header column, find the corresponding LP
+    // columns in the last phase: one per scene and scenario.
 
     const auto num_state_cols = std::ssize(headers) - state_var_start;
-    std::vector<std::optional<ColIndex>> header_col_map;
-    header_col_map.reserve(num_state_cols);
+    const auto num_states = static_cast<std::size_t>(num_state_cols);
+    SceneStateColumns scene_state_cols(static_cast<std::size_t>(num_scenes));
+    for (const auto si : iota_range<SceneIndex>(0, num_scenes)) {
+      const auto n_scenarios =
+          std::max<std::size_t>(sim.scenes()[si].scenarios().size(), 1);
+      // Never price the end state of the first scenario only: the caller
+      // must have registered one α set per scenario.
+      if (n_scenarios > 1 && sim.terminal_alpha_scenarios(si) != n_scenarios) {
+        return std::unexpected(Error {
+            .code = ErrorCode::InternalError,
+            .message = std::format(
+                "Boundary cuts {}: scene {} holds {} scenarios but its last "
+                "phase has {} set(s) of future-cost columns (one per "
+                "scenario is needed)",
+                filepath,
+                sim.uid_of(si),
+                n_scenarios,
+                sim.terminal_alpha_scenarios(si)),
+        });
+      }
+      scene_state_cols[si].assign(n_scenarios, StateColumns(num_states));
+    }
+    // Whether the model has the state (in some scene).
+    std::vector<bool> state_known(num_states, false);
     std::vector<std::string> header_names;
     header_names.reserve(num_state_cols);
 
@@ -443,7 +550,6 @@ void filter_raw_boundary_cuts(
          ++hi)
     {
       const auto& hdr = headers[hi];
-      std::optional<ColIndex> found_col;
 
       // Parse "ClassName:ElementName" or plain "ElementName"
       std::string_view class_filter;
@@ -480,31 +586,25 @@ void filter_raw_boundary_cuts(
           // column under the bare-uid match — surprising the caller
           // who asked for a junction.  Class-aware match makes the
           // resolution intent-faithful: when the requested class has
-          // no state variable, found_col stays nullopt and the
+          // no state variable, the column stays nullopt and the
           // missing-coefficient handling (skip_coeff or skip_cut)
           // takes over.
           //
-          // The match is the LAST stage's state of the last phase: a
-          // multi-stage last phase (always the case for the monolithic
-          // single-phase LP) registers one `efin` per stage, and the
-          // terminal FCF prices the end-of-horizon volume, not the
-          // first stage's.
-          found_col = find_phase_state_col(sim,
-                                           first_scene_index(),
-                                           last_phase,
-                                           cname,
-                                           elem_uid,
-                                           [](std::string_view col)
-                                           { return is_final_state_col(col); });
+          const auto ci = header_names.size();
+          for (auto&& [si, scenario_cols] :
+               enumerate<SceneIndex>(scene_state_cols))
+          {
+            for (std::size_t k = 0; k < scenario_cols.size(); ++k) {
+              const auto col = bc_state_col(sim, si, k, cname, elem_uid);
+              scenario_cols[k][ci] = col;
+              state_known[ci] = state_known[ci] || col.has_value();
+            }
+          }
         }
       }
 
-      header_col_map.push_back(found_col);
       header_names.push_back(hdr);
     }
-
-    // Track which missing state variables have already been warned about.
-    std::set<std::size_t> warned_missing_cols;
 
     // ── Pre-scan: pull typed columns from the Arrow Table ────────
     // ``RawBoundaryCut`` no longer carries a ``name`` field (the CSV
@@ -534,7 +634,7 @@ void filter_raw_boundary_cuts(
     }
 
     // Resolve the per-state-variable ChunkedArray pointers once; they
-    // mirror ``header_col_map`` 1-to-1 (one entry per trailing state
+    // mirror ``header_names`` 1-to-1 (one entry per trailing state
     // header), including ``nullptr`` for headers Arrow somehow failed
     // to surface (defensive — should not happen with valid CSV).
     std::vector<ArrowChunkedArray> state_cols;
@@ -781,30 +881,33 @@ void filter_raw_boundary_cuts(
     // makes its iteration incomplete instead of biasing the average.
     const auto missing_mode = options.missing_cut_var_mode;
     int cuts_skipped = 0;
+    std::map<std::size_t, DroppedCutTerm> dropped_terms;
+    // A cyclic pond is not a state: the cuts do not carry its coefficient.
+    std::map<std::size_t, DroppedCutTerm> stateless_terms;
+    std::vector<bool> stateless(num_states, false);
+    for (std::size_t ci = 0; ci < num_states; ++ci) {
+      stateless[ci] = !state_known[ci]
+          && bc_is_stateless_reservoir(planning_lp.planning().system,
+                                       header_names[ci]);
+    }
     std::erase_if(
         raw_cuts,
         [&](RawBoundaryCut& rc)
         {
           bool has_missing = false;
-          const auto ncoeffs =
-              std::min(header_col_map.size(), rc.coeffs.size());
+          const auto ncoeffs = std::min(num_states, rc.coeffs.size());
           for (std::size_t ci = 0; ci < ncoeffs; ++ci) {
             const double v = rc.coeffs[ci];
-            if (header_col_map[ci].has_value() || v == 0.0) {
+            if (state_known[ci] || v == 0.0) {
+              continue;
+            }
+            rc.coeffs[ci] = 0.0;
+            if (stateless[ci]) {
+              stateless_terms[ci].add(v);
               continue;
             }
             has_missing = true;
-            if (!warned_missing_cols.contains(ci)) {
-              warned_missing_cols.insert(ci);
-              SPDLOG_WARN(
-                  "Boundary cuts: state variable '{}' not "
-                  "found in the current model; non-zero "
-                  "coefficient {} (mode={})",
-                  header_names[ci],
-                  v,
-                  enum_name(missing_mode));
-            }
-            rc.coeffs[ci] = 0.0;
+            dropped_terms[ci].add(v);
           }
           if (has_missing && missing_mode == MissingCutVarMode::skip_cut) {
             ++cuts_skipped;
@@ -812,6 +915,28 @@ void filter_raw_boundary_cuts(
           }
           return false;
         });
+
+    for (const auto& [ci, term] : stateless_terms) {
+      SPDLOG_INFO(
+          "Boundary cuts: '{}' is cyclic (no volume state): its coefficient "
+          "is ignored in {} cut(s)",
+          header_names[ci],
+          term.cuts);
+    }
+    for (const auto& [ci, term] : dropped_terms) {
+      SPDLOG_WARN(
+          "Boundary cuts: state variable '{}' not found in the current model; "
+          "{} cut(s) have a coefficient on it ({:.6g} to {:.6g}): {} "
+          "(missing_cut_var_mode = {})",
+          header_names[ci],
+          term.cuts,
+          term.lowest,
+          term.highest,
+          missing_mode == MissingCutVarMode::skip_cut
+              ? "the cuts are dropped"
+              : "the coefficient is dropped",
+          enum_name(missing_mode));
+    }
 
     // ── `average`: one equal-weight cut per complete iteration ──────
     if (mode == BoundaryCutsMode::average) {
@@ -826,8 +951,12 @@ void filter_raw_boundary_cuts(
       // installed with the same weight on the same α, so dominance in the
       // file's units is dominance on the LP.
       const bool per_uid_groups = phi || multicut || separated;
-      filter_raw_boundary_cuts(
-          raw_cuts, planning_lp, header_col_map, per_uid_groups, filepath);
+      filter_raw_boundary_cuts(raw_cuts,
+                               planning_lp,
+                               scene_state_cols,
+                               num_states,
+                               per_uid_groups,
+                               filepath);
     }
 
     // ── α is already registered on every phase (including the
@@ -862,8 +991,30 @@ void filter_raw_boundary_cuts(
       }
     }
 
+    // Terminal α layout of a scene: `n_source` columns per scenario (1, or
+    // one per source scene / plane hydrology), scenario by scenario.  The
+    // probability of a scenario rides on the cut, or on the α price
+    // (`alpha_col_weights`): never on both.
+    struct AlphaLayout
+    {
+      std::size_t n_source {0};
+      bool priced_by_probability {false};
+      std::vector<double> shares;
+    };
+    StrongIndexVector<SceneIndex, AlphaLayout> alpha_layout(
+        static_cast<std::size_t>(num_scenes));
+    for (auto&& [si, layout] : enumerate<SceneIndex>(alpha_layout)) {
+      layout.n_source = alpha_cols_on_cell(sim, si, last_phase).size()
+          / scene_state_cols[si].size();
+      layout.priced_by_probability = terminal_alpha_priced_by_probability(
+          layout.n_source, phi ? layout.n_source : 0);
+      layout.shares = scenario_shares(sim.scenes()[si]);
+    }
+
     IterationIndex max_iteration {};
     int cuts_loaded = 0;
+    // separated: cuts of a scene uid this run does not have, dropped.
+    int separated_cuts_dropped = 0;
     // multicut-only: PLP cuts whose source scenario UID is not in the gtopt
     // scene set (e.g. when --hydrologies selects N_gtopt < NVarPhi) have no
     // varphi_s column to land on and are dropped.  Dropping them silently
@@ -885,6 +1036,10 @@ void filter_raw_boundary_cuts(
     StrongIndexVector<SceneIndex, std::vector<SparseRow>> scene_fcuts(
         static_cast<size_t>(num_scenes));
     int fcuts_loaded = 0;
+    // Row number of cut @p n on scenario @p k of @p n_scenarios (unique in
+    // the scene; `n` itself with one scenario).
+    const auto row_offset = [](int n, std::size_t n_scenarios, std::size_t k)
+    { return (n * static_cast<int>(n_scenarios)) + static_cast<int>(k); };
     for (const auto& rc : raw_cuts) {
       // ── Feasibility row: `Σ −coeffᵣ·xᵣ ≥ rhs` on the last phase's
       //    state columns, no α.  `separated`: the cut's own scene; every
@@ -902,27 +1057,32 @@ void filter_raw_boundary_cuts(
           f_end = next(it->second);
         }
         for (const auto scene_index : iota_range(f_start, f_end)) {
-          auto row = SparseRow {
-              .lowb = rc.rhs,
-              .uppb = LinearProblem::DblMax,
-              .variable_uid = sim.uid_of(last_phase),
-              .context = make_iteration_context(sim.uid_of(scene_index),
-                                                sim.uid_of(last_phase),
-                                                uid_of(rc.iteration_index),
-                                                cuts_loaded + fcuts_loaded),
-          };
-          sddp_boundary_fcut_tag.apply_to(row);
-          const auto ncoeffs =
-              std::min(header_col_map.size(), rc.coeffs.size());
-          for (std::size_t ci = 0; ci < ncoeffs; ++ci) {
-            if (const auto& col_opt = header_col_map[ci];
-                col_opt.has_value() && rc.coeffs[ci] != 0.0)
-            {
-              row[*col_opt] = -rc.coeffs[ci];
+          // One row per scenario: each must end in a feasible state.
+          const auto& scenario_cols = scene_state_cols[scene_index];
+          for (std::size_t k = 0; k < scenario_cols.size(); ++k) {
+            auto row = SparseRow {
+                .lowb = rc.rhs,
+                .uppb = LinearProblem::DblMax,
+                .variable_uid = sim.uid_of(last_phase),
+                .context = make_iteration_context(
+                    sim.uid_of(scene_index),
+                    sim.uid_of(last_phase),
+                    uid_of(rc.iteration_index),
+                    row_offset(
+                        cuts_loaded + fcuts_loaded, scenario_cols.size(), k)),
+            };
+            sddp_boundary_fcut_tag.apply_to(row);
+            const auto ncoeffs = std::min(num_states, rc.coeffs.size());
+            for (std::size_t ci = 0; ci < ncoeffs; ++ci) {
+              if (const auto& col_opt = scenario_cols[k][ci];
+                  col_opt.has_value() && rc.coeffs[ci] != 0.0)
+              {
+                row[*col_opt] = -rc.coeffs[ci];
+              }
             }
-          }
-          if (!row.cmap.empty()) {
-            scene_fcuts[scene_index].push_back(std::move(row));
+            if (!row.cmap.empty()) {
+              scene_fcuts[scene_index].push_back(std::move(row));
+            }
           }
         }
         max_iteration = std::max(max_iteration, rc.iteration_index);
@@ -969,6 +1129,8 @@ void filter_raw_boundary_cuts(
               rc.scene_uid);
           if (multicut) {
             ++multicut_cuts_dropped;
+          } else {
+            ++separated_cuts_dropped;
           }
           continue;
         }
@@ -982,108 +1144,124 @@ void filter_raw_boundary_cuts(
       }
 
       for (const auto scene_index : iota_range(scene_start, scene_end)) {
-        const auto* alpha_svar = source_scene
-            ? find_alpha_state_var(planning_lp.simulation(),
-                                   scene_index,
-                                   last_phase,
-                                   *source_scene)
-            : find_alpha_state_var(
-                  planning_lp.simulation(), scene_index, last_phase);
-        if (alpha_svar == nullptr) {
-          continue;  // No α on this (scene, phase) — nothing to add
-        }
-
-        // IterationContext carries a per-cut (iter, offset) pair
-        // so multiple boundary cuts for the same (scene, phase)
-        // don't collide on the metadata-based duplicate detector
-        // in `LinearInterface::add_row`.  The iteration is read
-        // from the optional ``iteration`` CSV column (``rc.iteration_index``);
-        // ``cuts_loaded`` breaks ties when the same iteration emits
-        // multiple cuts.
-        // Build the row in PURE PHYSICAL units.  `add_cut_row`
-        // forwards through `LinearInterface::compose_physical`
-        // (`linear_interface.cpp:1118-1200`) which applies the
-        // `× col_scale` and `÷ scale_objective` exactly once.  The
-        // earlier form pre-divided by `scale_obj` and pre-multiplied
-        // by `col_scale` here, so `compose_physical` ended up applying
-        // both factors a second time → `get_row_low()` returned
-        // `phys_rhs / scale_obj` instead of `phys_rhs`, breaking the
-        // documented round-trip invariant
-        // (`compose_physical` block comment, lines 1142-1146) and
-        // making boundary cuts effectively non-binding under
-        // `scale_obj != 1`.  Captured by
-        // `test_sddp_boundary_cuts_round_trip.cpp` (audit P0-1).
-        //
-        // `row.scale = 1.0` (the `SparseRow` default) leaves
-        // `composite_scale` to be filled by `compose_physical`'s
-        // step 1b alone, matching the canonical SDDP optimality cut
-        // built by `build_benders_cut_physical` overload 1
-        // (`benders_cut.cpp:100-134`) — same row shape, same dual
-        // semantics.
-        // Cut files hold optimality cuts at UNIT probability; the scene
-        // LP weighs its costs by its probability, so the cut it gets is
-        // `α ≥ p (rhs + g·x)` with p the probability, in THIS run, of
-        // the scene whose future the cut bounds: the destination scene
-        // (separated / combined) or the source scenario of the
-        // `varphi_S` column (multicut).  `phi_expectation` installs the
-        // PLP planes at full magnitude (the φ columns carry the weight).
-        const double weight = phi
-            ? 1.0
-            : sim.scenes()[source_scene.value_or(scene_index)]
-                  .probability_factor();
-        const double cut_factor = bc_discount * weight;
-        auto row = SparseRow {
-            .lowb = rc.rhs * cut_factor,
-            .uppb = LinearProblem::DblMax,
-            .variable_uid = sim.uid_of(last_phase),
-            // ``rc.iteration_index`` is populated by the CSV parser
-            // above directly from the ``iteration`` column.
-            .context = make_iteration_context(sim.uid_of(scene_index),
-                                              sim.uid_of(last_phase),
-                                              uid_of(rc.iteration_index),
-                                              cuts_loaded),
-        };
-        // CutTag refactor (origin/cleanup/sddp-cut-tag-magic-strings)
-        // — bundles `class_name = "Boundary"` + `constraint_name = "cut"`
-        // into a single fluent `apply_to(row)` call, so the row's
-        // metadata stays in lock-step if either name is later renamed.
-        sddp_boundary_cut_tag.apply_to(row);
-        // α physical coefficient = 1.0 (canonical optimality form
-        // ``α ≥ Σᵢ rcᵢ · xᵢ + b``).  ``compose_physical`` step 1
-        // multiplies by ``col_scales[α] = scale_alpha`` and step 1b
-        // divides by ``scale_obj``; the resulting LP-space coefficient
-        // matches the `build_benders_cut_physical` reference path.
-        // (Row's default `.scale = 1.0` keeps the row in pure physical
-        // units — `compose_physical` applies col_scale + ÷scale_obj
-        // exactly once.  See P0-1 fix in commit eb7bc1f0.)
-        row[alpha_svar->col()] = 1.0;
-
-        const auto ncoeffs = std::min(header_col_map.size(), rc.coeffs.size());
-        for (std::size_t ci = 0; ci < ncoeffs; ++ci) {
-          const auto& col_opt = header_col_map[ci];
-          if (!col_opt.has_value()) {
-            continue;  // skip_coeff: drop missing coefficient
+        const auto& scenario_cols = scene_state_cols[scene_index];
+        const auto& layout = alpha_layout[scene_index];
+        for (std::size_t k = 0; k < scenario_cols.size(); ++k) {
+          const auto source =
+              source_scene ? to_size(*source_scene) : std::size_t {0};
+          if (source >= layout.n_source) {
+            continue;  // No α on this (scene, phase) — nothing to add
           }
-          const auto coeff = rc.coeffs[ci];
-          if (coeff != 0.0) {
-            // State-variable physical coefficient in $/(physical-unit).
-            // `compose_physical` applies the column scale itself.
-            row[*col_opt] = -coeff * cut_factor;
+          const auto* alpha_svar = find_alpha_state_var(
+              planning_lp.simulation(),
+              scene_index,
+              last_phase,
+              SceneIndex {static_cast<Index>((k * layout.n_source) + source)});
+          if (alpha_svar == nullptr) {
+            continue;
           }
-        }
 
-        // Boundary cuts encode the future-cost function at the
-        // horizon (optimality-style: α ≥ state-dependent RHS on the
-        // last phase).  Each row always carries α (set above via
-        // `row[alpha_svar->col()] = 1.0`), so the Optimality gate in
-        // `bound_alpha_for_cut` releases the bootstrap pin during the
-        // batched install pass below.  Pass `cut_coeff_eps` so loaded
-        // cuts share the same numerical-noise filter that the SDDP
-        // backward-pass uses for generated cuts (audit P2-1) — without
-        // it, the install path defaulted to ``eps=0`` and small
-        // physical coefficients (e.g., ill-conditioned PLP exports)
-        // could survive into the LP and degrade kappa.
-        scene_cuts[scene_index].push_back(std::move(row));
+          // IterationContext carries a per-cut (iter, offset) pair
+          // so multiple boundary cuts for the same (scene, phase)
+          // don't collide on the metadata-based duplicate detector
+          // in `LinearInterface::add_row`.  The iteration is read
+          // from the optional ``iteration`` CSV column
+          // (``rc.iteration_index``);
+          // ``cuts_loaded`` breaks ties when the same iteration emits
+          // multiple cuts.
+          // Build the row in PURE PHYSICAL units.  `add_cut_row`
+          // forwards through `LinearInterface::compose_physical`
+          // (`linear_interface.cpp:1118-1200`) which applies the
+          // `× col_scale` and `÷ scale_objective` exactly once.  The
+          // earlier form pre-divided by `scale_obj` and pre-multiplied
+          // by `col_scale` here, so `compose_physical` ended up applying
+          // both factors a second time → `get_row_low()` returned
+          // `phys_rhs / scale_obj` instead of `phys_rhs`, breaking the
+          // documented round-trip invariant
+          // (`compose_physical` block comment, lines 1142-1146) and
+          // making boundary cuts effectively non-binding under
+          // `scale_obj != 1`.  Captured by
+          // `test_sddp_boundary_cuts_round_trip.cpp` (audit P0-1).
+          //
+          // `row.scale = 1.0` (the `SparseRow` default) leaves
+          // `composite_scale` to be filled by `compose_physical`'s
+          // step 1b alone, matching the canonical SDDP optimality cut
+          // built by `build_benders_cut_physical` overload 1
+          // (`benders_cut.cpp:100-134`) — same row shape, same dual
+          // semantics.
+          // Cut files hold optimality cuts at UNIT probability; the scene
+          // LP weighs its costs by its probability, so the cut it gets is
+          // `α ≥ p (rhs + g·x)` with p the probability, in THIS run, of
+          // the scene whose future the cut bounds: the destination scene
+          // (separated / combined) or the source scenario of the
+          // `varphi_S` column (multicut).  `phi_expectation` installs the
+          // PLP planes at full magnitude (the φ columns carry the weight).
+          // A scene with several scenarios gets the row once per scenario, on
+          // that scenario's α and end state, with the SCENARIO's probability:
+          // on the cut here, or on the α price (phi_expectation and multicut
+          // over several scenes).
+          const double scene_weight = phi
+              ? 1.0
+              : sim.scenes()[source_scene.value_or(scene_index)]
+                    .probability_factor();
+          const double weight = layout.priced_by_probability
+              ? scene_weight
+              : scene_weight * layout.shares[k];
+          const double cut_factor = bc_discount * weight;
+          auto row = SparseRow {
+              .lowb = rc.rhs * cut_factor,
+              .uppb = LinearProblem::DblMax,
+              .variable_uid = sim.uid_of(last_phase),
+              // ``rc.iteration_index`` is populated by the CSV parser
+              // above directly from the ``iteration`` column.
+              .context = make_iteration_context(
+                  sim.uid_of(scene_index),
+                  sim.uid_of(last_phase),
+                  uid_of(rc.iteration_index),
+                  row_offset(cuts_loaded, scenario_cols.size(), k)),
+          };
+          // CutTag refactor (origin/cleanup/sddp-cut-tag-magic-strings)
+          // — bundles `class_name = "Boundary"` + `constraint_name = "cut"`
+          // into a single fluent `apply_to(row)` call, so the row's
+          // metadata stays in lock-step if either name is later renamed.
+          sddp_boundary_cut_tag.apply_to(row);
+          // α physical coefficient = 1.0 (canonical optimality form
+          // ``α ≥ Σᵢ rcᵢ · xᵢ + b``).  ``compose_physical`` step 1
+          // multiplies by ``col_scales[α] = scale_alpha`` and step 1b
+          // divides by ``scale_obj``; the resulting LP-space coefficient
+          // matches the `build_benders_cut_physical` reference path.
+          // (Row's default `.scale = 1.0` keeps the row in pure physical
+          // units — `compose_physical` applies col_scale + ÷scale_obj
+          // exactly once.  See P0-1 fix in commit eb7bc1f0.)
+          row[alpha_svar->col()] = 1.0;
+
+          const auto ncoeffs = std::min(num_states, rc.coeffs.size());
+          for (std::size_t ci = 0; ci < ncoeffs; ++ci) {
+            const auto& col_opt = scenario_cols[k][ci];
+            if (!col_opt.has_value()) {
+              continue;  // skip_coeff: drop missing coefficient
+            }
+            const auto coeff = rc.coeffs[ci];
+            if (coeff != 0.0) {
+              // State-variable physical coefficient in $/(physical-unit).
+              // `compose_physical` applies the column scale itself.
+              row[*col_opt] = -coeff * cut_factor;
+            }
+          }
+
+          // Boundary cuts encode the future-cost function at the
+          // horizon (optimality-style: α ≥ state-dependent RHS on the
+          // last phase).  Each row always carries α (set above via
+          // `row[alpha_svar->col()] = 1.0`), so the Optimality gate in
+          // `bound_alpha_for_cut` releases the bootstrap pin during the
+          // batched install pass below.  Pass `cut_coeff_eps` so loaded
+          // cuts share the same numerical-noise filter that the SDDP
+          // backward-pass uses for generated cuts (audit P2-1) — without
+          // it, the install path defaulted to ``eps=0`` and small
+          // physical coefficients (e.g., ill-conditioned PLP exports)
+          // could survive into the LP and degrade kappa.
+          scene_cuts[scene_index].push_back(std::move(row));
+        }
       }
       max_iteration = std::max(max_iteration, rc.iteration_index);
       ++cuts_loaded;
@@ -1137,18 +1315,21 @@ void filter_raw_boundary_cuts(
     // `scale_alpha` equilibration — a poorly-conditioned variation band
     // riding on a huge baseline.  The shift centres each φ_j near zero,
     // exactly as in the single-α path.  The ONLY phi-specific difference
-    // is the RESTITUTION factor, and it lives in the caller, not here:
+    // is the RESTITUTION factor (`terminal_shift_weight`):
     // with the N φ_j columns each priced `p_s/NVarPhi`, shifting every
     // cut by c̄ drops the future term by `Σ_j (p_s/NVarPhi)·c̄ = p_s·c̄`,
-    // NOT the full c̄.  So `sddp_method.cpp` folds back `p_s·c̄` (not c̄)
-    // under phi_expectation — this closes Lemma B1 (§9) for the
+    // NOT the full c̄.  Multicut over several scenes is the same with
+    // price p_s and one shift per source scene that has cuts:
+    // `p_s·M·c̄`.  The callers fold back `alpha_restitution_per_scene`
+    // — this closes Lemma B1 (§9) for the
     // multi-column layout (the §9 "M4 caveat": restitution =
     // (Σ col weights)·c̄; here Σ = p_s).  The physical c̄ stored in
     // `scene_c_bar` remains the SHIFT magnitude (unscaled), so
     // `scene_alpha_offset()` keeps exposing the raw c̄ for output/tests;
-    // the p_s scaling is applied solely at the restitution site.
+    // the price is applied solely in `alpha_restitution_per_scene`.
     const bool mean_shift = options.boundary_cuts_mean_shift;
     StrongIndexVector<SceneIndex, double> scene_c_bar(num_scenes, 0.0);
+    StrongIndexVector<SceneIndex, double> scene_restitution(num_scenes, 0.0);
     if (mean_shift) {
       // ── State-var column → final-target value (efin / eini) ─────────
       // The α-rebase offset `c` is the cut value at the *expected
@@ -1164,40 +1345,41 @@ void filter_raw_boundary_cuts(
       //
       // The map keys the last-phase state-var LP column to its target so
       // the per-cut loop can prefer it over the midpoint per coefficient.
-      std::unordered_map<ColIndex, double> col_target;
-      map_reserve(col_target,
-                  sys.reservoir_array.size() + sys.battery_array.size());
-      const auto add_target = [&](std::string_view cname,
-                                  Uid elem_uid,
-                                  std::optional<double> target)
+      const auto scene_targets = [&](SceneIndex si)
       {
-        if (!target.has_value()) {
-          return;
-        }
-        // Same phase-state column the cut rows were resolved to (the last
-        // stage's efin of the last phase).
-        if (const auto col = find_phase_state_col(
-                sim,
-                first_scene_index(),
-                last_phase,
-                cname,
-                elem_uid,
-                [](std::string_view c) { return is_final_state_col(c); }))
+        std::unordered_map<ColIndex, double> col_target;
+        const auto n_scenarios = scene_state_cols[si].size();
+        map_reserve(col_target,
+                    (sys.reservoir_array.size() + sys.battery_array.size())
+                        * n_scenarios);
+        const auto add_target = [&](std::string_view cname,
+                                    Uid elem_uid,
+                                    std::optional<double> target)
         {
-          col_target[*col] = *target;
+          if (!target.has_value()) {
+            return;
+          }
+          // Same phase-state columns the cut rows were resolved to (the
+          // last stage's efin of the last phase, per scenario).
+          for (std::size_t k = 0; k < n_scenarios; ++k) {
+            if (const auto col = bc_state_col(sim, si, k, cname, elem_uid)) {
+              col_target[*col] = *target;
+            }
+          }
+        };
+        for (const auto& rsv : sys.reservoir_array) {
+          // efin first, then eini; never assign efin = eini (read-only).
+          const auto target = rsv.efin.has_value() ? rsv.efin : rsv.eini;
+          add_target("Reservoir", rsv.uid, target);
         }
+        for (const auto& bat : sys.battery_array) {
+          // Batteries have no end-of-horizon target field; eini is the
+          // closest analogue (initial state of charge).  Midpoint fallback
+          // otherwise.
+          add_target("Battery", bat.uid, bat.eini);
+        }
+        return col_target;
       };
-      for (const auto& rsv : sys.reservoir_array) {
-        // efin first, then eini; never assign efin = eini (read-only).
-        const auto target = rsv.efin.has_value() ? rsv.efin : rsv.eini;
-        add_target("Reservoir", rsv.uid, target);
-      }
-      for (const auto& bat : sys.battery_array) {
-        // Batteries have no end-of-horizon target field; eini is the
-        // closest analogue (initial state of charge).  Midpoint fallback
-        // otherwise.
-        add_target("Battery", bat.uid, bat.eini);
-      }
 
       // c̄_scene is the mean of each cut's value AT THE MIDPOINT
       // STATE — i.e., `rhs + ⟨g, midpoint⟩` where `midpoint_i =
@@ -1228,7 +1410,13 @@ void filter_raw_boundary_cuts(
         if (alpha_svar == nullptr) {
           continue;  // no α on this (scene, phase) → no shift
         }
-        const auto alpha_col = alpha_svar->col();
+        const auto alpha_cols = alpha_cols_on_cell(sim, si, last_phase);
+        const auto is_alpha = [&](ColIndex col)
+        {
+          return std::ranges::contains(
+              alpha_cols, col, &std::pair<ColIndex, Uid>::first);
+        };
+        const auto col_target = scene_targets(si);
         const auto& li = planning_lp.system(si, last_phase).linear_interface();
         const auto col_low_phys = li.get_col_low();
         const auto col_upp_phys = li.get_col_upp();
@@ -1241,7 +1429,7 @@ void filter_raw_boundary_cuts(
           double cut_at_mid = cut.lowb;
           bool unbounded = false;
           for (const auto& [col, coef] : cut.cmap) {
-            if (col == alpha_col) {
+            if (is_alpha(col)) {
               continue;
             }
             if (coef == 0.0) {
@@ -1275,7 +1463,16 @@ void filter_raw_boundary_cuts(
           ++n_finite;
         }
         if (n_finite > 0) {
-          const double c_bar = sum_at_mid / static_cast<double>(n_finite);
+          // Several scenarios with the probability on the cuts: the scene
+          // has one cost-1 α per scenario, so its offset is the SUM of the
+          // scenario offsets.  It is split by scenario probability below;
+          // any split is exact, this one centres every α.
+          const auto& layout = alpha_layout[si];
+          const auto n_scenarios = scene_state_cols[si].size();
+          const bool split = n_scenarios > 1 && !layout.priced_by_probability;
+          const double mean = sum_at_mid / static_cast<double>(n_finite);
+          const double c_bar =
+              split ? mean * static_cast<double>(n_scenarios) : mean;
           // α' = α − c̄ is a clean change of variable.  α is
           // registered (`sddp_method_alpha.cpp:107`) with
           // `cost = 1.0` (physical $), so the obj_value drop from
@@ -1296,9 +1493,37 @@ void filter_raw_boundary_cuts(
           // into α's).  Reverted 2026-05-17 to the initial
           // (`f9181432`) form.
           scene_c_bar[si] = c_bar;
+          // Only the α columns with cuts are shifted: a multicut source
+          // without cuts keeps its α at 0 and takes nothing back.
+          const auto n_shifted = static_cast<std::size_t>(std::ranges::count_if(
+              alpha_cols,
+              [&](const auto& alpha)
+              {
+                return std::ranges::any_of(
+                    cuts,
+                    [&](const SparseRow& cut)
+                    { return cut.cmap.contains(alpha.first); });
+              }));
+          scene_restitution[si] = c_bar
+              * terminal_shift_weight(sim,
+                                      si,
+                                      layout.n_source,
+                                      n_shifted / n_scenarios,
+                                      phi ? layout.n_source : 0);
           if (c_bar != 0.0) {
             for (auto& cut : cuts) {
-              cut.lowb -= c_bar;
+              if (!split) {
+                cut.lowb -= c_bar;
+                continue;
+              }
+              for (auto&& [pos, alpha] : enumerate(alpha_cols)) {
+                if (cut.cmap.contains(alpha.first)) {
+                  cut.lowb -= c_bar
+                      * layout.shares[static_cast<std::size_t>(pos)
+                                      / layout.n_source];
+                  break;
+                }
+              }
             }
           }
         }
@@ -1362,8 +1587,10 @@ void filter_raw_boundary_cuts(
       // over its plane's cuts (PLP leaves φ free with ``≥`` rows;
       // `leeplaem.f`), so even a degenerate one-cut file keeps the
       // Benders form.
-      const bool as_equality =
-          (cuts.size() == 1) && single_cut_equality_opt && !phi;
+      // With several scenarios the scene holds one copy of the cut per
+      // scenario, each on its own α.
+      const bool as_equality = (cuts.size() == scene_state_cols[si].size())
+          && single_cut_equality_opt && !phi;
       if (as_equality) {
         for (auto& cut : cuts) {
           cut.uppb = cut.lowb;  // ``≥``  →  ``=``
@@ -1384,10 +1611,14 @@ void filter_raw_boundary_cuts(
         // installs) so the equality is feasible when Σ wvᵣ·efinᵣ > FCF —
         // α must be able to go negative for the reward to keep applying as
         // the reservoir conserves above the target.
-        const auto* asv = find_alpha_state_var(sim, si, last_phase);
-        if (asv != nullptr) {
-          auto& li = planning_lp.system(si, last_phase).linear_interface();
-          li.set_col_low_raw(asv->col(), -li.infinity());
+        auto& li = planning_lp.system(si, last_phase).linear_interface();
+        for (const auto& [col, uid] : alpha_cols_on_cell(sim, si, last_phase)) {
+          if (std::ranges::any_of(cuts,
+                                  [&](const SparseRow& cut)
+                                  { return cut.cmap.contains(col); }))
+          {
+            li.set_col_low_raw(col, -li.infinity());
+          }
         }
       }
       // Log the per-scene mean-shift (the shift itself was applied
@@ -1441,6 +1672,23 @@ void filter_raw_boundary_cuts(
           cuts_skipped);
     }
 
+    // One LP scene for several hydrologies and a file with one scene per
+    // hydrology: the usual mistake, so say it (with one scenario per scene
+    // a file with more scenes than the run is normal).
+    if (separated_cuts_dropped > 0
+        && std::ranges::any_of(
+            scene_state_cols, [](const auto& cols) { return cols.size() > 1; }))
+    {
+      SPDLOG_WARN(
+          "Boundary cuts {}: mode=separated dropped {} cut(s) whose scene is "
+          "not a scene of this run.  A scene here holds several scenarios; "
+          "the file's `scene` is matched with the scene uid, never with the "
+          "scenario uid.  Use mode=combined, average or phi_expectation to "
+          "apply every cut to every scenario",
+          filepath,
+          separated_cuts_dropped);
+    }
+
     if (multicut_cuts_dropped > 0) {
       SPDLOG_WARN(
           "SDDP multicut boundary: dropped {} cut(s) whose source scenario "
@@ -1471,6 +1719,7 @@ void filter_raw_boundary_cuts(
         // user sees physical (pre-shift) UB / LB values regardless of how
         // the cuts are stored internally on the LP.
         .alpha_offsets_per_scene = std::move(scene_c_bar),
+        .alpha_restitution_per_scene = std::move(scene_restitution),
     };
 
   } catch (const std::exception& e) {

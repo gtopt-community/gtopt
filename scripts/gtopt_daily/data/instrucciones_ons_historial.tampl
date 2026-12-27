@@ -1,0 +1,155 @@
+# instrucciones_ons_historial.tampl -- hydraulic restrictions of the ONS and the ANA (Brazil) (expired)
+#
+# Expired orders of instrucciones_ons.tampl, kept to copy when a similar
+# order comes out: change `desde`, `hasta` and the values.
+#
+# Input of `gtopt-daily build --instructions ons_historial`.  The functions,
+# the kinds of stage and the fields of an instruction are described in
+# `instrucciones_cen.tampl`.  `desde` and `hasta` are the first and the last
+# document of the sample that shows the order; it can be older or end later.
+module instrucciones_ons_historial;
+
+{% call instruccion(
+     id='furnas_atencion',
+     descripcion='Furnas entrega un promedio mensual de 500 m3/s como máximo mientras el embalse está en la franja de atención. Se escribe el promedio de la etapa. Apague la instrucción cuando el embalse vuelve a la franja normal.',
+     fuente='Resolución ANA 193/2024; boletín de los ríos Grande y Paranaíba',
+     fecha='2025-01-27',
+     desde='2024-12-01',
+     hasta='2025-01-27',
+     bloques='aproximada: la cuenta es la de la etapa completa, en proporción a sus horas.') %}
+param furnas_atencion >= 0, default 500;
+
+constraint ons_furnas_atencion "Furnas: largest monthly mean outflow [m3/s x h]":
+  sum{b in stage} dur[b] * ({{ caudal('FURNAS') }}) - {{ duracion_etapa() }} * furnas_atencion <= 0, {{ dias('domingo', etapas='cronologica') }};
+
+constraint ons_furnas_atencion_bloques "Furnas: largest monthly mean outflow [m3/s x h]":
+  sum{b in stage} dur[b] * ({{ caudal('FURNAS') }}) - {{ duracion_etapa() }} * furnas_atencion <= 0, {{ dias(etapas=('tipica', 'bloques')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='emborcacao_atencion',
+     descripcion='Emborcação entrega un promedio mensual de 140 m3/s como máximo mientras el embalse está en la franja de atención. Se escribe el promedio de la etapa. Apague la instrucción cuando el embalse vuelve a la franja normal.',
+     fuente='Resolución ANA 194/2024; boletín de los ríos Grande y Paranaíba',
+     fecha='2025-01-27',
+     desde='2024-12-01',
+     hasta='2025-01-27',
+     bloques='aproximada: la cuenta es la de la etapa completa, en proporción a sus horas.') %}
+param emborcacao_atencion >= 0, default 140;
+
+constraint ons_emborcacao_atencion "Emborcacao: largest monthly mean outflow [m3/s x h]":
+  sum{b in stage} dur[b] * ({{ caudal('EMBORCACAO') }}) - {{ duracion_etapa() }} * emborcacao_atencion <= 0, {{ dias('domingo', etapas='cronologica') }};
+
+constraint ons_emborcacao_atencion_bloques "Emborcacao: largest monthly mean outflow [m3/s x h]":
+  sum{b in stage} dur[b] * ({{ caudal('EMBORCACAO') }}) - {{ duracion_etapa() }} * emborcacao_atencion <= 0, {{ dias(etapas=('tipica', 'bloques')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='xingo_procesion',
+     descripcion='Xingó entrega un promedio diario de al menos 1300 m3/s en los días de una procesión fluvial. Otras fechas iguales: 15 al 17 y 22 al 24 de enero (FSARH 9349/2025 y 9377/2026) y 5 al 7 de febrero de 2026 (FSARH 9350/2025).',
+     fuente='ANA, reunión de la cuenca, presentación del ONS del río São Francisco, 06/01/2026, FSARH 9351/2025',
+     fecha='2026-01-06',
+     desde='2026-01-08',
+     hasta='2026-01-10',
+     bloques='aproximada: se cumple el promedio de la etapa completa, no el de cada día.') %}
+param xingo_procesion >= 0, default 1300;
+
+constraint ons_xingo_procesion "Xingo: smallest daily mean outflow [m3/s x 24 h]":
+  {{ caudal_diario('XINGO') }} >= 24 * xingo_procesion, {{ dias() }};
+{% endcall %}
+
+{% call instruccion(
+     id='xingo_enero_2026',
+     descripcion='Xingó entrega un promedio mensual de 950 m3/s como máximo en enero de 2026. Se escribe el promedio de la etapa.',
+     fuente='Resolución ANA 2081/2017; ANA, reunión de la cuenca, presentación del ONS del río São Francisco, 06/01/2026',
+     fecha='2026-01-06',
+     desde='2026-01-01',
+     hasta='2026-01-31',
+     bloques='aproximada: la cuenta es la de la etapa completa, en proporción a sus horas.') %}
+param xingo_enero_2026 >= 0, default 950;
+
+constraint ons_xingo_enero_2026 "Xingo: largest monthly mean outflow [m3/s x h]":
+  sum{b in stage} dur[b] * ({{ caudal('XINGO') }}) - {{ duracion_etapa() }} * xingo_enero_2026 <= 0, {{ dias('domingo', etapas='cronologica') }};
+
+constraint ons_xingo_enero_2026_bloques "Xingo: largest monthly mean outflow [m3/s x h]":
+  sum{b in stage} dur[b] * ({{ caudal('XINGO') }}) - {{ duracion_etapa() }} * xingo_enero_2026 <= 0, {{ dias(etapas=('tipica', 'bloques')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='tocantins_playas',
+     descripcion='El Tocantins lleva un promedio diario de al menos 600 m3/s en la temporada de playas. Se escribe en Serra da Mesa; cambie la central si el punto de control es otro.',
+     fuente='CTA-ONS DOP 0681/2025; ANA, reunión de la cuenca, presentación del ONS del río Tocantins, 20/05/2025',
+     fecha='2025-05-20',
+     desde='2025-06-10',
+     hasta='2025-08-20',
+     bloques='aproximada: se cumple el promedio de la etapa completa, no el de cada día.') %}
+param tocantins_playas >= 0, default 600;
+
+constraint ons_tocantins_playas "Tocantins beaches: smallest daily mean outflow [m3/s x 24 h]":
+  {{ caudal_diario('SERRA_DA_MESA') }} >= 24 * tocantins_playas, {{ dias() }};
+{% endcall %}
+
+{% call instruccion(
+     id='furnas_2023',
+     descripcion='Furnas entrega un promedio semanal de 500 m3/s como máximo, y un promedio de 400 m3/s en todo el período; se escribe el de la semana. La regla se suspende con 70 % o más de volumen útil.',
+     fuente='Resoluciones ANA 140, 141 y 142/2022',
+     fecha='2022-12-31',
+     desde='2023-01-02',
+     hasta='2023-04-28',
+     bloques='aproximada: la cuenta es la de la etapa completa, en proporción a sus horas.') %}
+param furnas_2023 >= 0, default 500;
+
+constraint ons_furnas_2023 "Furnas: largest weekly mean outflow [m3/s x h]":
+  sum{b in stage} dur[b] * ({{ caudal('FURNAS') }}) - {{ duracion_etapa() }} * furnas_2023 <= 0, {{ dias('domingo', etapas='cronologica') }};
+
+constraint ons_furnas_2023_bloques "Furnas: largest weekly mean outflow [m3/s x h]":
+  sum{b in stage} dur[b] * ({{ caudal('FURNAS') }}) - {{ duracion_etapa() }} * furnas_2023 <= 0, {{ dias(etapas=('tipica', 'bloques')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='emborcacao_2023',
+     descripcion='Emborcação entrega un promedio semanal de 200 m3/s como máximo, y un promedio de 140 m3/s en todo el período; se escribe el de la semana. La regla se suspende con 70 % o más de volumen útil.',
+     fuente='Resoluciones ANA 140, 141 y 142/2022',
+     fecha='2022-12-31',
+     desde='2023-01-02',
+     hasta='2023-04-28',
+     bloques='aproximada: la cuenta es la de la etapa completa, en proporción a sus horas.') %}
+param emborcacao_2023 >= 0, default 200;
+
+constraint ons_emborcacao_2023 "Emborcacao: largest weekly mean outflow [m3/s x h]":
+  sum{b in stage} dur[b] * ({{ caudal('EMBORCACAO') }}) - {{ duracion_etapa() }} * emborcacao_2023 <= 0, {{ dias('domingo', etapas='cronologica') }};
+
+constraint ons_emborcacao_2023_bloques "Emborcacao: largest weekly mean outflow [m3/s x h]":
+  sum{b in stage} dur[b] * ({{ caudal('EMBORCACAO') }}) - {{ duracion_etapa() }} * emborcacao_2023 <= 0, {{ dias(etapas=('tipica', 'bloques')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='itumbiara_2023',
+     descripcion='Itumbiara entrega un promedio semanal de 784 m3/s como máximo, y un promedio de 490 m3/s en todo el período; se escribe el de la semana. La regla se suspende con 70 % o más de volumen útil.',
+     fuente='Resoluciones ANA 140, 141 y 142/2022',
+     fecha='2022-12-31',
+     desde='2023-01-02',
+     hasta='2023-04-28',
+     bloques='aproximada: la cuenta es la de la etapa completa, en proporción a sus horas.') %}
+param itumbiara_2023 >= 0, default 784;
+
+constraint ons_itumbiara_2023 "Itumbiara: largest weekly mean outflow [m3/s x h]":
+  sum{b in stage} dur[b] * ({{ caudal('ITUMBIARA') }}) - {{ duracion_etapa() }} * itumbiara_2023 <= 0, {{ dias('domingo', etapas='cronologica') }};
+
+constraint ons_itumbiara_2023_bloques "Itumbiara: largest weekly mean outflow [m3/s x h]":
+  sum{b in stage} dur[b] * ({{ caudal('ITUMBIARA') }}) - {{ duracion_etapa() }} * itumbiara_2023 <= 0, {{ dias(etapas=('tipica', 'bloques')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='passo_real_325_m',
+     descripcion='El embalse Passo Real no supera la cota 325,00 m. No hay aquí una tabla de cota y volumen: escriba el volumen en el parámetro y active la instrucción.',
+     fuente='ANA, reunión de la cuenca, presentación del ONS de las cuencas del sur, 12/03/2026, FSARH 8360-2025',
+     fecha='2025-07-24',
+     desde='2025-07-24',
+     hasta='2026-03-06',
+     activa=False,
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+param passo_real_325_m >= 0, default 0;
+
+constraint ons_passo_real_325_m "Passo Real: volume at the highest level allowed [hm3]":
+  {{ volumen('PASSO_REAL') }} <= passo_real_325_m, {{ horas() }};
+{% endcall %}

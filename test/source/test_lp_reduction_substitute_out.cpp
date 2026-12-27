@@ -363,8 +363,10 @@ TEST_CASE(
 
   const auto solve = [](bool reduce)
   {
-    PlanningLP planning_lp(parse_planning_json(
-        planning_json(two_blocks_one_stage, hydro_system, reduce)));
+    auto planning = parse_planning_json(
+        planning_json(two_blocks_one_stage, hydro_system, reduce));
+    planning.options.method = MethodType::monolithic;  // folds the river
+    PlanningLP planning_lp(std::move(planning));
     REQUIRE(planning_lp.resolve().has_value());
     auto& sys = planning_lp.systems().front().front();
     auto& li = sys.linear_interface();

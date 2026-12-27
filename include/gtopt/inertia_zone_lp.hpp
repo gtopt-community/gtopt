@@ -55,6 +55,14 @@ public:
   [[nodiscard]] auto&& requirement_rows() const { return rr.requirement_rows; }
   [[nodiscard]] auto&& requirement_cols() const { return rr.requirement_cols; }
 
+  /// True when `lp_reduction` built no row for a requirement of 0.
+  [[nodiscard]] bool has_zero_row(const ScenarioLP& scenario,
+                                  const StageLP& stage,
+                                  BlockUid buid) const noexcept
+  {
+    return lookup_inner(rr.zero_rows, scenario, stage, buid).has_value();
+  }
+
   /// Look up the requirement column for (scenario, stage, block).
   /// Delegates to the shared `lookup_inner` helper (`index_holder.hpp`).
   [[nodiscard]] std::optional<ColIndex> lookup_requirement_col(
@@ -101,6 +109,10 @@ private:
     OptTBRealSched req;
     OptTBRealSched cost;
     STBIndexHolder<ColIndex> requirement_cols;
+    /// Blocks with a priced requirement of 0, no column (`lp_reduction`).
+    ZeroCells zero_cells;
+    /// Blocks with a requirement of 0 and no row: the dual is 0.
+    ZeroCells zero_rows;
     STBIndexHolder<RowIndex> requirement_rows;
   } rr;
 };

@@ -1372,6 +1372,154 @@ std::optional<Uid> existing_element_uid(const SystemContext& sc,
   return std::nullopt;
 }
 
+namespace
+{
+
+/// The element of class @p LP with uid @p uid; nullptr when there is none.
+template<typename LP>
+[[nodiscard]] const LP* find_element_by_uid(const SystemContext& sc, Uid uid)
+{
+  const auto& elements = sc.elements<LP>();
+  const auto it = std::ranges::find_if(
+      elements, [uid](const LP& element) { return element.uid() == uid; });
+  return it != elements.end() ? &*it : nullptr;
+}
+
+/// Why the generator @p sid gives nothing at the block: inactive, or no
+/// generation column (pmax = 0).  nullopt when it has a column.
+template<typename Sid>
+[[nodiscard]] std::optional<DroppedTermKind> idle_generator_kind(
+    const SystemContext& sc,
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    BlockUid buid,
+    const Sid& sid)
+{
+  const auto& generator = sc.element<GeneratorLP>(sid);
+  if (!generator.is_active(stage)) {
+    return DroppedTermKind::inactive;
+  }
+  if (!generator.lookup_generation_col(scenario, stage, buid)) {
+    return DroppedTermKind::zero_capacity;
+  }
+  return std::nullopt;
+}
+
+/// Same for a demand and its load column (lmax = 0).
+template<typename Sid>
+[[nodiscard]] std::optional<DroppedTermKind> idle_demand_kind(
+    const SystemContext& sc,
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    BlockUid buid,
+    const Sid& sid)
+{
+  const auto& demand = sc.element<DemandLP>(sid);
+  if (!demand.is_active(stage)) {
+    return DroppedTermKind::inactive;
+  }
+  if (!demand.lookup_load_cols(scenario, stage).contains(buid)) {
+    return DroppedTermKind::zero_capacity;
+  }
+  return std::nullopt;
+}
+
+/// A reserve or inertia provision has no column where its unit (or
+/// demand) has none, and where its own data give nothing to provide
+/// (maximum or factor 0): the provision is 0 there.  A provision without
+/// a column because none of its zones has a requirement row at the stage
+/// is not such a case (nullopt): the unit could provide.
+/// Likewise the fuel of units that do not run, the flows of a converter
+/// and the emissions of a source follow their generator or demand.
+[[nodiscard]] std::optional<DroppedTermKind> idle_source_kind(
+    const SystemContext& sc,
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    BlockUid buid,
+    const ElementRef& ref,
+    Uid uid)
+{
+  if (ref.element_type == ReserveProvision::class_name.snake_case()) {
+    const auto* provision = find_element_by_uid<ReserveProvisionLP>(sc, uid);
+    if (provision == nullptr) {
+      return std::nullopt;
+    }
+    std::optional<DroppedTermKind> kind;
+    if (provision->has_demand()) {
+      kind =
+          idle_demand_kind(sc, scenario, stage, buid, provision->demand_sid());
+    } else if (provision->has_generator()) {
+      kind = idle_generator_kind(
+          sc, scenario, stage, buid, provision->generator_sid());
+    }
+    if (!kind
+        && provision->built_at(
+            ref.attribute == ReserveProvisionLP::UpName, scenario, stage))
+    {
+      kind = DroppedTermKind::zero_capacity;
+    }
+    return kind;
+  }
+  if (ref.element_type == InertiaProvision::class_name.snake_case()) {
+    const auto* provision = find_element_by_uid<InertiaProvisionLP>(sc, uid);
+    if (provision == nullptr) {
+      return std::nullopt;
+    }
+    auto kind = idle_generator_kind(
+        sc, scenario, stage, buid, provision->generator_sid());
+    if (!kind && provision->built_at(scenario, stage)) {
+      kind = DroppedTermKind::zero_capacity;
+    }
+    return kind;
+  }
+  // `offtake` is missing only when no unit burns the fuel at the stage.
+  if (ref.element_type == Fuel::class_name.snake_case()
+      || ref.element_type == FuelGroup::class_name.snake_case())
+  {
+    return DroppedTermKind::zero_capacity;
+  }
+  if (ref.element_type == Converter::class_name.snake_case()) {
+    const auto* converter = find_element_by_uid<ConverterLP>(sc, uid);
+    if (converter == nullptr) {
+      return std::nullopt;
+    }
+    if (ref.attribute == BatteryLP::DischargeName) {
+      return idle_generator_kind(
+          sc, scenario, stage, buid, converter->generator_sid());
+    }
+    if (ref.attribute == BatteryLP::ChargeName) {
+      return idle_demand_kind(
+          sc, scenario, stage, buid, converter->demand_sid());
+    }
+    return std::nullopt;
+  }
+  if (ref.element_type == EmissionSource::class_name.snake_case()) {
+    const auto* source = find_element_by_uid<EmissionSourceLP>(sc, uid);
+    if (source == nullptr) {
+      return std::nullopt;
+    }
+    const auto& data = source->emission_source();
+    if (!data.generator.has_value()) {
+      return std::nullopt;
+    }
+    if (auto kind = idle_generator_kind(
+            sc, scenario, stage, buid, GeneratorLPSId {*data.generator}))
+    {
+      return kind;
+    }
+    // The zone is in service: only rates of 0 leave no emission.
+    if (sc.element<EmissionZoneLP>(EmissionZoneLPSId {data.zone})
+            .is_active(stage))
+    {
+      return DroppedTermKind::zero_capacity;
+    }
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
 DroppedTermKind classify_dropped_term(const SystemContext& sc,
                                       const ScenarioLP& scenario,
                                       const StageLP& stage,
@@ -1442,6 +1590,18 @@ DroppedTermKind classify_dropped_term(const SystemContext& sc,
     }
   }
 
+  // `lp_reduction` builds no generation column where the profile of the
+  // unit is 0 (a solar plant at night): no capacity there either.
+  if (ref.element_type == "generator") {
+    const auto& gens = sc.elements<GeneratorLP>();
+    const auto it = std::ranges::find(gens, uid, &GeneratorLP::uid);
+    if (it != gens.end()
+        && it->is_zero_profile_block(scenario, stage, block.uid()))
+    {
+      return DroppedTermKind::zero_capacity;
+    }
+  }
+
   // A turbine has no capacity parameter of its own that gates its columns:
   // its `flow` (junction mode) and `generation` exist only where the linked
   // generator built a generation column.  Under `lp_reduction` a generator
@@ -1488,7 +1648,7 @@ DroppedTermKind classify_dropped_term(const SystemContext& sc,
         if (!generator.lookup_generation_col(scenario, stage, block.uid())) {
           return DroppedTermKind::zero_capacity;
         }
-      } else if (!commitment.is_configuration()) {
+      } else if (commitment.targets_demand()) {
         const auto& demand = sc.element(commitment.demand_index());
         if (!demand.is_active(stage)) {
           return DroppedTermKind::inactive;
@@ -1529,7 +1689,8 @@ DroppedTermKind classify_dropped_term(const SystemContext& sc,
 
   // Registered for THIS element at an earlier stage of the same LP (same
   // scenario) but not here, while the element is active with capacity:
-  // the column was never registered where the row looks.
+  // the column was never registered where the row looks.  Not so for an
+  // element that takes its capacity from another one and is idle here.
   for (auto [prev, prev_phase] = sc.prev_stage(stage);
        prev != nullptr && prev_phase == nullptr;
        std::tie(prev, prev_phase) = sc.prev_stage(*prev))
@@ -1538,7 +1699,8 @@ DroppedTermKind classify_dropped_term(const SystemContext& sc,
             ref.element_type, uid, ref.attribute, scenario.uid(), prev->uid())
         != nullptr)
     {
-      return DroppedTermKind::scope_mismatch;
+      return idle_source_kind(sc, scenario, stage, block.uid(), ref, uid)
+          .value_or(DroppedTermKind::scope_mismatch);
     }
   }
   return DroppedTermKind::not_materialised;

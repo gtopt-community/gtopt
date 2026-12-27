@@ -463,10 +463,11 @@ bool ReservoirLP::add_to_lp(SystemContext& sc,
     // energy-balance coefficients are then dead, so skip the column
     // entirely — mirrors the waterway zero-flow skip.  StorageBase's
     // ``has_fout`` / ``has_finp`` ``.contains(buid)`` checks tolerate
-    // the missing block.  Write-out rule: an absent extraction column
-    // reads 0 (no water extracted this block).
+    // the missing block.  Write-out rule: the extraction is
+    // written as 0.
     if (sc.options().lp_reduction() && fmin == 0.0 && fmax == 0.0) [[unlikely]]
     {
+      add_zero_cell(zero_cells_, scenario, stage, buid);
       continue;
     }
 
@@ -514,6 +515,7 @@ bool ReservoirLP::add_to_lp(SystemContext& sc,
           storage_state_defaults::reservoir.use_state_variable),
       .daily_cycle = reservoir().daily_cycle.value_or(
           storage_state_defaults::reservoir.daily_cycle),
+      .cycle_at_eini = true,
       .cycle_close =
           cycle_close_at(reservoir().cycle_close, to_size(stage.stage_index())),
       .prev_close_none = to_size(stage.stage_index()) > 0
@@ -863,6 +865,7 @@ bool ReservoirLP::add_to_output(OutputContext& out) const
   // Extraction columns have .scale = flow_scale; auto-descaled by
   // LinearInterface's get_col_sol() / get_col_cost().
   out.add_col_sol(cname, ExtractionName, id(), extraction_cols);
+  out.add_col_sol_zeros(cname, ExtractionName, id(), zero_cells_);
   out.add_col_cost(cname, ExtractionName, id(), extraction_cols);
   // Spill travel time (empty unless a spill travel time is active).
   m_spill_route_.add_to_output(

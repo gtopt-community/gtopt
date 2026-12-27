@@ -161,6 +161,7 @@ SolveResult solve(bool reduce, const std::string& uc_expression = {})
   opts.model_options.use_single_bus = true;
   opts.model_options.demand_fail_cost = 1000.0;
   opts.model_options.lp_reduction = reduce;
+  opts.method = MethodType::monolithic;  // stated: the inflows are folded
 
   const PlanningOptionsLP options(opts);
   SimulationLP sim_lp(simulation, options);

@@ -551,6 +551,8 @@ private:
     STBIndexHolder<ColIndex> surplus_cols;
     std::vector<Plane> planes;  ///< empty = fixed requirement
     STBIndexHolder<ColIndex> requirement_cols;
+    /// Blocks with a priced requirement of 0, no column (`lp_reduction`).
+    ZeroCells zero_cells;
     STBIndexHolder<RowIndex> requirement_rows;
     /// Rows of the HARD (no shortage cost) requirement blocks: they have
     /// no "requirement met" column, so the PAMPL `up` / `dn` attribute

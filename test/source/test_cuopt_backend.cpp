@@ -622,6 +622,10 @@ TEST_CASE(
     backend->initial_solve();
     REQUIRE(backend->is_proven_optimal());
     CHECK(backend->obj_value() == doctest::Approx(-9.0));
+    // A bound, where the version gate still allows one, is a valid one.
+    if (const auto bound = backend->best_bound(); bound.has_value()) {
+      CHECK(bound->value <= -9.0 + 1e-4);
+    }
     fs::remove_all(dir);
   }
 }

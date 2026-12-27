@@ -2754,6 +2754,11 @@ struct SDDPPriorIterBounds
 ///    (`PlaCFFO`, `defprbpd.f`), lifted into gtopt's `p_s`-folded
 ///    per-scene LP.
 ///
+/// On a terminal phase with one α set per scenario
+/// (`SimulationLP::terminal_alpha_scenarios` = K > 1) the rule is applied
+/// to the `n_alpha / K` columns of one scenario; a weight that carries the
+/// scene probability is then split by `scenario_shares`.
+///
 /// Always returns exactly `n_alpha` entries.  @p markov may be null
 /// (treated as empty — non-markov pricing).  @p terminal_phi_count is
 /// the boundary CSV's NVarPhi (0 = not `phi_expectation`); it is only
@@ -3056,6 +3061,12 @@ RowIndex add_cut_rows(PlanningLP& planning_lp,
 ///        the remaining phases are skipped (`sddp_options.
 ///        setup_honours_stop`: the setup is being cancelled).  Empty =
 ///        never stop.
+/// @param terminal_alpha_per_scenario  `true` when the run loads boundary
+///        cuts: the last phase of a scene with K > 1 active scenarios then
+///        gets K sets of α columns, one per scenario
+///        (`SimulationLP::terminal_alpha_scenarios`), because the cuts
+///        price the end state of each scenario.  No effect with one
+///        scenario per scene.
 void register_alpha_variables(PlanningLP& planning_lp,
                               SceneIndex scene_index,
                               double scale_alpha,
@@ -3067,7 +3078,36 @@ void register_alpha_variables(PlanningLP& planning_lp,
                               std::size_t terminal_phi_count = 0,
                               bool release_after = true,
                               const std::function<bool()>& stop_requested = {},
-                              bool persistent_dependent_phases = false);
+                              bool persistent_dependent_phases = false,
+                              bool terminal_alpha_per_scenario = false);
+
+/// Share of each active scenario of @p scene in the scene's probability
+/// (sums to 1; exactly 1.0 with one scenario).  A scene without
+/// probability gets equal shares.
+[[nodiscard]] std::vector<double> scenario_shares(const SceneLP& scene);
+
+/// True when the TERMINAL α columns of a cell carry the probability on
+/// their price (`p_s` / `p_s / NVarPhi`) and the cuts are installed
+/// without it: terminal multicut with several source scenes, or
+/// `phi_expectation`.  Otherwise α has cost 1 and the cuts carry the
+/// probability.  @p n_source = α columns per scenario.
+[[nodiscard]] constexpr bool terminal_alpha_priced_by_probability(
+    std::size_t n_source, std::size_t terminal_phi_count) noexcept
+{
+  return n_source > 1 || terminal_phi_count > 0;
+}
+
+/// Objective change of scene @p scene_index per unit of a common shift of
+/// its terminal cuts: the sum of the prices of the α columns that have
+/// cuts.  1 for one cost-1 α per scenario; `p_s·n_shifted` for multicut
+/// over several source scenes; `p_s·n_shifted/NVarPhi` for
+/// `phi_expectation`.  @p n_source = α columns per scenario, @p n_shifted =
+/// those with at least one cut.
+[[nodiscard]] double terminal_shift_weight(const SimulationLP& sim,
+                                           SceneIndex scene_index,
+                                           std::size_t n_source,
+                                           std::size_t n_shifted,
+                                           std::size_t terminal_phi_count);
 
 /// Apply a derived lower-bound floor on α_T at the last phase by
 /// projecting every installed boundary cut onto the worst-case

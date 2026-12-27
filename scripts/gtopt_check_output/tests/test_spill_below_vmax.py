@@ -231,10 +231,15 @@ def _seepage_planning(outlet_fmax: float | None, drain: bool = False) -> dict:
     }
 
 
+def _vmax(planning: dict) -> float:
+    system = planning["system"]
+    rsv = system["reservoir_array"][0]
+    return sbv.seepage_vmax(system, rsv, rsv["emax"])
+
+
 def test_seepage_outlet_caps_the_effective_vmax() -> None:
     # CIPRESES: filtration 20.1 m3/s into Ojos de Agua caps V at 175.852 hm3.
-    large, _ = sbv.large_reservoirs(_seepage_planning(20.1))
-    assert large[6][1] == pytest.approx((20.1 - 6.98653) / 0.074571)
+    assert _vmax(_seepage_planning(20.1)) == pytest.approx((20.1 - 6.98653) / 0.074571)
     # No cap: unbounded outlet, a drain on the seepage junction, or an
     # outlet that carries the whole curve.
     for plan in (
@@ -242,7 +247,7 @@ def test_seepage_outlet_caps_the_effective_vmax() -> None:
         _seepage_planning(20.1, drain=True),
         _seepage_planning(50.0),
     ):
-        assert sbv.large_reservoirs(plan)[0][6][1] == pytest.approx(176.91392)
+        assert _vmax(plan) == pytest.approx(176.91392)
 
 
 def test_spill_at_the_seepage_cap_is_not_a_hit(tmp_path: Path) -> None:
@@ -290,13 +295,13 @@ def test_seepage_cap_edge_cases() -> None:
     system = plan["system"]
     # A turbine leaving the seepage junction: capacity unknown, no cap.
     system["turbine_array"] = [{"uid": 1, "name": "T", "junction_a": "FILT"}]
-    assert sbv.large_reservoirs(plan)[0][6][1] == pytest.approx(176.91392)
+    assert _vmax(plan) == pytest.approx(176.91392)
     del system["turbine_array"]
     # Seepage on another reservoir, or naming a missing waterway: no cap.
     system["reservoir_seepage_array"][0]["waterway"] = "nope"
-    assert sbv.large_reservoirs(plan)[0][6][1] == pytest.approx(176.91392)
+    assert _vmax(plan) == pytest.approx(176.91392)
     system["reservoir_seepage_array"][0]["reservoir"] = "OTHER"
-    assert sbv.large_reservoirs(plan)[0][6][1] == pytest.approx(176.91392)
+    assert _vmax(plan) == pytest.approx(176.91392)
     # No outlet at all from the seepage junction: no cap.
     assert sbv._outlet_capacity({"waterway_array": []}, "FILT") is None
 
@@ -315,3 +320,76 @@ def test_typed_spill_waterway_and_wide_without_block(tmp_path: Path) -> None:
     assert [(h.block, h.kind, h.spill_hm3) for h in hits] == [
         (0, sbv.KIND_FICTITIOUS, None)
     ]
+
+
+def test_emax_schedule_is_read_per_block(tmp_path: Path) -> None:
+    """Full at the 800 hm3 of block 1, not at the 1000 hm3 of block 2."""
+    planning = {
+        "simulation": {
+            "block_array": [{"uid": 1, "duration": 1.0}, {"uid": 2, "duration": 1.0}],
+            "stage_array": [{"uid": 1, "first_block": 0, "count_block": 2}],
+        },
+        "system": {
+            "reservoir_array": [{"uid": 1, "name": "BIG", "emax": [[800.0, 1000.0]]}]
+        },
+    }
+    res = _frames(
+        tmp_path / "r",
+        [(1, 1, 1, 1, 9.0), (1, 1, 2, 1, 9.0)],
+        [(1, 1, 1, 1, 800.0), (1, 1, 2, 1, 800.0)],
+    )
+    (hit,) = sbv.detect_spill_below_vmax(res, planning)[0]
+    assert (hit.block, hit.emax) == (2, 1000.0)
+
+
+def test_spill_waterway_without_reservoir_drains(tmp_path: Path) -> None:
+    """The spill of a reservoir may only be in a waterway."""
+    planning = {
+        "system": {
+            "reservoir_array": [
+                {"uid": 1, "name": "BIG", "junction": "J", "emax": 1000.0}
+            ],
+            "waterway_array": [{"uid": 9, "name": "BIG_ver_1_2", "junction_a": "J"}],
+        },
+    }
+    cols = ["scenario", "stage", "block", "uid", "value"]
+    for stem, uid, value in (
+        ("Reservoir/energy_sol", 1, 500.0),
+        ("Waterway/flow_sol", 9, 30.0),
+    ):
+        _write(tmp_path, stem, pd.DataFrame([(1, 1, 1, uid, value)], columns=cols))
+    (hit,) = sbv.detect_spill_below_vmax(tmp_path, planning)[0]
+    assert hit.spill == pytest.approx(30.0)
+
+
+@pytest.mark.parametrize(
+    ("limit", "kinds"),
+    [
+        ({"applies_to": "net_rise", "period": "block"}, ["fictitious", "rise"]),
+        ({"applies_to": "net_rise", "period": "day"}, ["rise", "rise"]),
+        ({"applies_to": "net_drawdown"}, ["fictitious", "fictitious"]),
+    ],
+)
+def test_limit_on_the_rise_is_named(
+    tmp_path: Path, limit: dict, kinds: list[str]
+) -> None:
+    """A binding limit on the rise of the volume makes the spill (the row of
+    a day is written at its last block)."""
+    res = _frames(
+        tmp_path / "r",
+        [(1, 1, 1, 1, 20.0), (1, 1, 2, 1, 20.0)],
+        [(1, 1, 1, 1, 500.0), (1, 1, 2, 1, 510.0)],
+    )
+    cols = ["scenario", "stage", "block", "uid", "value"]
+    dual = pd.DataFrame([(1, 1, 1, 9, 0.0), (1, 1, 2, 9, -3.0)], columns=cols)
+    _write(res, "ReservoirDischargeLimit/dvol_dual", dual)
+    plan = {**_PLANNING, "system": dict(_PLANNING["system"])}
+    plan["system"]["reservoir_discharge_limit_array"] = [
+        {"uid": 9, "reservoir": "BIG", **limit},
+        {"uid": 10, "reservoir": "other", "applies_to": "net_rise"},
+    ]
+    hits, _, _ = sbv.detect_spill_below_vmax(res, plan)
+    assert [h.kind for h in sorted(hits, key=lambda h: h.block)] == kinds
+    findings, ind = check_spill_below_vmax(res, plan)
+    assert ind["rise_limited"] == kinds.count("rise")
+    assert any("limit on the rise" in f.message for f in findings) == ("rise" in kinds)

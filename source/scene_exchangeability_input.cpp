@@ -277,7 +277,9 @@ private:
         return false;
       }
       if (sim.aperture_array.empty()) {
-        return true;  // synthetic apertures, one per scenario
+        // One synthetic aperture per scenario, only for an explicit list
+        // (`resolve_effective_apertures`); without it no aperture exists.
+        return sddp.apertures.has_value();
       }
       if (phase.apertures.empty()) {
         return !active_defs.empty();

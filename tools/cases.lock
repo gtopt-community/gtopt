@@ -2,4 +2,4 @@
 # need large external cases (see tools/get_cases.sh and GTOPT_CASES_DIR).
 # Bump `commit` when gtopt starts depending on newer case data.
 url=https://github.com/gtopt-community/gtopt-cases.git
-commit=d6e502a8f233e84e77c07bf6558434363dcd5c30
+commit=0dcb5dabc2af43439e24a38f10d5a536fe56fa44

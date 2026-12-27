@@ -162,15 +162,22 @@ class Collection
   }
 
   /// Shared failure path for uid/name collisions in `build_maps()` and
-  /// `push_back()`: one canonical message so the two sites never drift.
+  /// `push_back()`: names the id that is repeated, and the element that
+  /// repeats it by its other id.
   template<typename UidT, typename NameT>
   [[noreturn]] static void throw_duplicate_id(const UidT& uid,
-                                              const NameT& name)
+                                              const NameT& name,
+                                              bool uid_repeated)
   {
-    const auto msg = std::format("in class {}, non-unique uid {} or name {}",
-                                 Type::Element::class_name,
-                                 uid,
-                                 name);
+    const auto msg = uid_repeated
+        ? std::format("in class {}, non-unique uid {} (element '{}')",
+                      Type::Element::class_name,
+                      uid,
+                      name)
+        : std::format("in class {}, non-unique name '{}' (uid {})",
+                      Type::Element::class_name,
+                      name,
+                      uid);
     SPDLOG_CRITICAL(msg);
     throw std::runtime_error(msg);
   }
@@ -196,10 +203,11 @@ public:
     for (index_t i = 0; auto&& e : element_vector) {
       auto&& [uid, name] = e.id();
 
-      if (!puid_map.emplace(uid, i).second
-          || !pname_map.emplace(name_t {name}, i).second)
-      {
-        throw_duplicate_id(uid, name);
+      if (!puid_map.emplace(uid, i).second) {
+        throw_duplicate_id(uid, name, /*uid_repeated=*/true);
+      }
+      if (!pname_map.emplace(name_t {name}, i).second) {
+        throw_duplicate_id(uid, name, /*uid_repeated=*/false);
       }
       ++i;
     }
@@ -246,14 +254,14 @@ public:
     const auto idx = element_vector.size();
 
     if (!uid_map.emplace(uid, idx).second) {
-      throw_duplicate_id(uid, name);
+      throw_duplicate_id(uid, name, /*uid_repeated=*/true);
     }
 
     if (!name_map.emplace(name_t {name}, idx).second) {
       // Roll back the uid insertion so a failed push_back leaves the
       // collection exactly as it was.
       uid_map.erase(uid);
-      throw_duplicate_id(uid, name);
+      throw_duplicate_id(uid, name, /*uid_repeated=*/false);
     }
 
     // Use std::forward to preserve value category (lvalue/rvalue)

@@ -115,14 +115,18 @@ std::expected<SystemLoadSummary, std::string> finish_loading_system(
   }
 
   const auto before = sys.user_constraint_array.size();
-  if (auto r = load_user_constraints(planning); !r) {
+  if (auto r = load_user_constraints(planning)) {
+    summary.element_lets = *r;
+  } else {
     return std::unexpected(std::move(r.error()));
   }
   summary.user_constraints = sys.user_constraint_array.size() - before;
 
   // Guard: constraint files that produced nothing are a configuration error
   // (a swapped cascade system used to drop its PAMPL rules silently).
-  if (summary.constraint_files > 0 && summary.user_constraints == 0) {
+  if (summary.constraint_files > 0 && summary.user_constraints == 0
+      && summary.element_lets == 0)
+  {
     std::vector<std::string> names;
     if (sys.user_constraint_file) {
       names.push_back(*sys.user_constraint_file);

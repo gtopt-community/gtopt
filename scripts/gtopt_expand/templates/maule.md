@@ -369,6 +369,7 @@ the rights that use them, and evaluated in this order:
 | `maule_compensacion` | `tope` (0/1), `saldo`, `deposito` (hm³) | `start_set_if`, `start_set`, `start_add` of `maule_vol_compensacion_elec` |
 | `maule_invernada` | `max_deficit`, `max_sin_deficit` (m³/s), `econ_set` (0/1), `econ_inicial`, `econ_deposito` (hm³) | `fmax_table` of `invernada_deficit` and `invernada_sin_deficit`; balance of `invernada_vol_econ` |
 | `maule_colbun_425` | `extraccion_max` (m³/s) | `fmax_table` of `maule_cota_425` |
+| `maule_exigible` | `q_res105`, `q_exceso`, `q_convenio` (m³/s) | Delivery that must be made (`offtake_requirement = available`): `maule_res105_entrega`, `maule_armerillo_entrega`, `maule_convenio_entrega` |
 
 For example, the regime and one reserve right:
 

@@ -119,9 +119,9 @@ std::optional<SceneMerge> plan_nonanticipative_scene_merge(
 
   const auto& first_name = variables.front()->name;
 
-  // Boundary cuts attach ONE α per scene LP to the FIRST scenario's state
-  // columns; in a merged scene the other scenarios' future cost would be
-  // dropped silently.
+  // Boundary cuts are assigned by scene uid (`FutureCost.mode = separated`,
+  // multicut sharing); the merged LP has one scene, so the cuts of the
+  // others would find no destination.
   const bool has_boundary_cuts = std::ranges::any_of(
       planning.system.future_cost_array,
       [](const auto& fc)
@@ -132,9 +132,8 @@ std::optional<SceneMerge> plan_nonanticipative_scene_merge(
   {
     throw std::runtime_error(std::format(
         "decision_variable '{}': `nonanticipative: true` merges {} scenes "
-        "into one LP, but the run has FutureCost boundary cuts — the cut "
-        "alpha of a scene LP is tied to its first scenario's state, so the "
-        "future cost of the other merged scenarios would be lost "
+        "into one LP, but the run has FutureCost boundary cuts — they are "
+        "assigned by scene, and the merged run has a single scene "
         "(not supported; drop the boundary cuts or the flag)",
         first_name,
         scenes.size()));

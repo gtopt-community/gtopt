@@ -173,7 +173,7 @@ def test_convert_variants(toy: tuple[AlmeidaSystem, InflowHistory]) -> None:
     two = convert(sysm, hist, ConvertOptions(phases="two-stage")).planning
     phases = two["simulation"]["phase_array"]
     assert [p["count_stage"] for p in phases] == [1, 11]
-    assert "cut_sharing_mode" not in two["options"]["sddp_options"]
+    assert two["options"]["sddp_options"]["cut_sharing_mode"] == "none"
     mono = convert(sysm, hist, ConvertOptions(method="monolithic")).planning
     assert mono["simulation"]["phase_array"] == [
         {"uid": 1, "first_stage": 0, "count_stage": 12}

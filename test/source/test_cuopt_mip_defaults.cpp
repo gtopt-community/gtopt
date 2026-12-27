@@ -16,6 +16,7 @@
 
 #include <doctest/doctest.h>
 #include <gtopt/cuopt_mip_defaults.hpp>
+#include <gtopt/cuopt_version.hpp>
 
 using namespace gtopt;
 
@@ -101,4 +102,46 @@ TEST_CASE("cuOpt MIP defaults - explicit native override wins")  // NOLINT
     CHECK(cuopt_effective_param(pairs, k_cuopt_mip_knapsack_cuts).value_or("")
           == "-1");
   }
+}
+
+TEST_CASE("cuOpt CPU threads - a MIP gets at least two")  // NOLINT
+{
+  CHECK(cuopt_cpu_threads(1, true) == 2);
+  CHECK(cuopt_cpu_threads(2, true) == 2);
+  CHECK(cuopt_cpu_threads(8, true) == 8);
+  CHECK(cuopt_cpu_threads(1, false) == 1);
+  CHECK(cuopt_cpu_threads(8, false) == 8);
+}
+
+TEST_CASE("cuOpt MIP bound - not trusted with knapsack cuts on")  // NOLINT
+{
+  // From 26.10 on, 26.12 included: only 0 is off.
+  for (const int minor : {10, 11, 12}) {
+    CAPTURE(minor);
+    CHECK(cuopt_mip_bound_is_trusted(0, 26, minor));
+    CHECK_FALSE(cuopt_mip_bound_is_trusted(1, 26, minor));
+    CHECK_FALSE(cuopt_mip_bound_is_trusted(-1, 26, minor));  // automatic
+    CHECK_FALSE(cuopt_mip_bound_is_trusted({}, 26, minor));  // not readable
+  }
+  CHECK_FALSE(cuopt_mip_bound_is_trusted(1, 27, 2));
+  CHECK(cuopt_mip_bound_is_trusted(0, 27, 2));
+  // Before the release with the error.
+  CHECK(cuopt_mip_bound_is_trusted(-1, 26, 8));
+
+  const auto text = cuopt_mip_bound_untrusted_message("26.10.1");
+  CHECK(text.contains("26.10.1"));
+  CHECK(text.contains("mip_knapsack_cuts 0"));
+}
+
+TEST_CASE("cuOpt MIP bound - releases without a confirmed fix")  // NOLINT
+{
+  const auto trusted = [](std::string_view version)
+  {
+    const auto gate = cuopt_gate_version(
+        parse_cuopt_version(version).value_or(CuOptVersion {}));
+    return cuopt_mip_bound_is_trusted(-1, gate.major, gate.minor);
+  };
+  CHECK_FALSE(trusted("26.10.1"));
+  CHECK_FALSE(trusted("26.12.0a93"));
+  CHECK_FALSE(trusted("26.12.0"));
 }

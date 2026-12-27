@@ -16,6 +16,7 @@ import pytest
 from gtopt_check_output import _loss_arbitrage as la
 from gtopt_check_output import main as cli
 from gtopt_check_output._checks import Finding, OutputReport
+from gtopt_check_output._loss_model import bus_uid_map, resolve_bus
 
 
 class _Tty(io.StringIO):
@@ -216,9 +217,9 @@ def test_load_long_fills_missing_index_columns(tmp_path: Path) -> None:
 
 def test_bus_uid_map_and_resolution() -> None:
     planning = {"system": {"bus_array": [{"uid": 1, "name": "b1"}, {"uid": 2}]}}
-    mapping = la._bus_uid_map(planning)  # noqa: SLF001
+    mapping = bus_uid_map(planning)
     assert mapping == {"1": 1, "b1": 1, "2": 2}
-    assert la._resolve_bus_uid(True, mapping) is None  # noqa: SLF001
-    assert la._resolve_bus_uid(2, mapping) == 2  # noqa: SLF001
-    assert la._resolve_bus_uid("b1", mapping) == 1  # noqa: SLF001
-    assert la._resolve_bus_uid("nope", mapping) is None  # noqa: SLF001
+    assert resolve_bus(True, mapping) is None
+    assert resolve_bus(2, mapping) == 2
+    assert resolve_bus("b1", mapping) == 1
+    assert resolve_bus("nope", mapping) is None

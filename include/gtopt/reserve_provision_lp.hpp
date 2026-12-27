@@ -51,6 +51,19 @@ public:
   static constexpr std::string_view MinDnProvisionName {"min_dn_provision"};
   static constexpr std::string_view CommitUpProvisionName {
       "commit_up_provision"};
+  /// Output range (`output_min` / `output_max`): the selector z of the
+  /// range (1 = the unit may give the reserve) and its rows, all in
+  /// `reserve_output_range.cpp`.
+  static constexpr std::string_view InRangeName {"in_range"};
+  /// `z - u <= 0`
+  static constexpr std::string_view RangeStatusName {"range_status"};
+  /// `p + sum r_up <= Pmax*u - (Pmax - output_max)*z`
+  static constexpr std::string_view RangeUpperName {"range_upper"};
+  /// `p - sum r_dn >= Pmin*u + (output_min - Pmin)*z`
+  static constexpr std::string_view RangeLowerName {"range_lower"};
+  /// `r_up <= R*z`, `r_dn <= R*z`
+  static constexpr std::string_view RangeUpProvisionName {"range_up_provision"};
+  static constexpr std::string_view RangeDnProvisionName {"range_dn_provision"};
   /// PAMPL-visible aliases for the up/down provision columns.
   /// Exposed under canonical short names so user constraints can write
   /// `reserve_provision("P").up` instead of the verbose `uprovision`.
@@ -140,6 +153,18 @@ public:
       return std::nullopt;
     }
     return it->second;
+  }
+
+  /// True when the direction was built at (scenario, stage): it has a
+  /// provision factor and, if it names zones, one of them has requirement
+  /// rows there.  A block without a column then provides 0 (no generation
+  /// column, or a maximum or factor of 0).
+  [[nodiscard]] bool built_at(bool upward,
+                              const ScenarioLP& scenario,
+                              const StageLP& stage) const noexcept
+  {
+    return (upward ? up : dp)
+        .provision_cols.contains({scenario.uid(), stage.uid()});
   }
 
   /// Look up the up-provision row for (scenario, stage, block).
@@ -255,9 +280,51 @@ public:
     STBIndexHolder<double> activation_coefs;
     STBIndexHolder<double> degradation_coefs;
     STBIndexHolder<ColIndex> provision_cols;
+    /// Blocks with a provision of 0 and no column (`lp_reduction`).
+    ZeroCells zero_cells;
     STBIndexHolder<RowIndex> provision_rows;
     STBIndexHolder<RowIndex> capacity_rows;
+    /// `r - rmin*u >= 0`, kept only with an output range (mutable: see
+    /// `note_min_provision_row`).
+    mutable STBIndexHolder<RowIndex> min_provision_rows;
   };
+
+  /// True when `output_min` or `output_max` is given.
+  [[nodiscard]] bool has_output_range() const noexcept
+  {
+    return output_min_.has_value() || output_max_.has_value();
+  }
+  /// Selector z of the output range at (scenario, stage, block); nullopt
+  /// when no range limits the unit there.
+  [[nodiscard]] std::optional<ColIndex> lookup_in_range_col(
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      BlockUid buid) const noexcept
+  {
+    return lookup_inner(in_range_cols_, scenario, stage, buid);
+  }
+  /// Keep the row `r - rmin*u >= 0` written by
+  /// `gate_reserve_provisions_by_status`: with an output range the floor
+  /// follows z instead of u.  Const as every cross-element access is.
+  void note_min_provision_row(bool upward,
+                              const ScenarioLP& scenario,
+                              const StageLP& stage,
+                              BlockUid buid,
+                              RowIndex row) const
+  {
+    if (has_output_range()) {
+      (upward ? up : dp)
+          .min_provision_rows[{scenario.uid(), stage.uid()}][buid] = row;
+    }
+  }
+  /// Add the output ranges of every provision to one (scenario, stage).
+  /// Runs once after all the elements, when the commitment status columns
+  /// and the status-gated reserve rows exist.
+  static void add_output_ranges(std::span<ReserveProvisionLP> provisions,
+                                SystemContext& sc,
+                                const ScenarioLP& scenario,
+                                const StageLP& stage,
+                                LinearProblem& lp);
 
   /// Shared-headroom provision (minuta (A.23)–(A.24)).
   [[nodiscard]] bool shared_headroom() const noexcept
@@ -424,6 +491,36 @@ public:
   /// @}
 
 private:
+  /// One unit in one block, as `add_output_range_block` sees it.
+  struct RangeUnit
+  {
+    ColIndex gcol;  ///< output p
+    std::optional<ColIndex> ucol {};  ///< status u of the block
+    double pmin {0.0};  ///< least output of a running unit [MW]
+    double pmax {0.0};  ///< largest output [MW]
+    /// `p = 0` with `u = 0` holds block by block (energy-block commitment):
+    /// the limits of p are multiplied by u.
+    bool gated {false};
+    bool integer {true};  ///< z is binary (else in [0, 1])
+    bool fast_start {false};  ///< z is free in the fast-start pricing LP
+  };
+  /// Range rows of @p members (one unit, one block, one range [lo, hi]).
+  static void add_output_range_block(
+      std::span<ReserveProvisionLP* const> members,
+      const RangeUnit& unit,
+      std::pair<double, double> range,
+      SystemContext& sc,
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      BlockUid buid,
+      LinearProblem& lp);
+
+  OptTBRealSched output_min_;
+  OptTBRealSched output_max_;
+  STBIndexHolder<ColIndex> in_range_cols_;
+  STBIndexHolder<RowIndex> range_upper_rows_;
+  STBIndexHolder<RowIndex> range_lower_rows_;
+
   void init_ac(const InputContext& ic);
   void add_ac_output(OutputContext& out) const;
 

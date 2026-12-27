@@ -46,6 +46,10 @@ from gtopt_reduce_network._local_simplify import MergeNode, simplify_local
 from gtopt_reduce_network._protected_lines import collect_protected_lines
 from gtopt_reduce_network._partition_nx import build_busmap_nx
 from gtopt_reduce_network._ptdf_fit import PtdfFitConfig, apply_ptdf_fit
+from gtopt_reduce_network._line_conversion import (
+    LineConversionRow,
+    build_line_conversion,
+)
 from gtopt_reduce_network._line_schedules import aggregate_line_schedules
 from gtopt_reduce_network._simplify import apply_loss_mode, apply_transport_only
 from gtopt_reduce_network._topology import (
@@ -268,6 +272,8 @@ class ReduceResult:
     anchor_uids: list[int] = field(default_factory=list)
     #: synthetic local-simplify line uid -> how it combines its originals
     merge_trees: dict[int, MergeNode] = field(default_factory=dict)
+    #: every original line as a function of the reduced line that carries it
+    line_conversion: list[LineConversionRow] = field(default_factory=list)
     #: the fit report of reactance_rule="ptdf-fit" (None otherwise)
     ptdf_fit_report: dict[str, Any] | None = None
     #: parallel line groups local simplify left unmerged (LinDistFlow
@@ -622,6 +628,7 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
     # judges its X/R against the transformer ceiling, not the line one.
     _mark_transformer_equivalents(work, agg_lines, originals_of)
 
+    built_corridors = list(agg_lines)
     # Optional cap pruning.
     if config.drop_lines_below_mw is not None:
         thr = float(config.drop_lines_below_mw)
@@ -775,6 +782,13 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
         eliminated_buses=eliminated_buses,
         anchor_uids=anchor_bus_uids,
         merge_trees=merge_trees,
+        line_conversion=build_line_conversion(
+            (int(ln["uid"]) for ln in original_line_array),
+            graph,
+            built_corridors,
+            merge_trees,
+            (int(ln["uid"]) for ln in reduced_lines),
+        ),
         ptdf_fit_report=fit_report,
         skipped_parallel=skipped_parallel,
         corridor_capacity=config.corridor_capacity,

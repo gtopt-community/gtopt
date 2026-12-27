@@ -221,7 +221,9 @@ class TestMaule:
         )
 
     def test_default_has_no_reward_and_no_constant_for_r1(self, tmp_path):
-        agreement = self._agreement(**_BALANCE)
+        agreement = self._agreement(
+            irrigation_options={"maule_shortage_price": "twice"}, **_BALANCE
+        )
         frs = _by_name(agreement.flow_rights)
         # deficit_capped: v = c = 1000 -> c*u + 0*qter, no constant.
         for name in self._RIGHTS:
@@ -262,7 +264,11 @@ class TestMaule:
     def test_reward_above_cost_becomes_a_shortfall(self, tmp_path):
         """cen.rar data: ValorRiego 1100 > CostoRiegoNS 1000 (plp mode)."""
         agreement = self._agreement(
-            irrigation_options={"maule_reward_mode": "plp"}, **_BALANCE
+            irrigation_options={
+                "maule_reward_mode": "plp",
+                "maule_shortage_price": "twice",
+            },
+            **_BALANCE,
         )
         frs = _by_name(agreement.flow_rights)
         for name in self._RIGHTS:
@@ -312,7 +318,11 @@ class TestMaule:
         )
 
     def test_reward_below_cost_is_a_cost(self):
-        agreement = self._agreement(valor_riego_maule=800.0, **_BALANCE)
+        agreement = self._agreement(
+            valor_riego_maule=800.0,
+            irrigation_options={"maule_shortage_price": "twice"},
+            **_BALANCE,
+        )
         frs = _by_name(agreement.flow_rights)
         for name in self._RIGHTS:
             assert frs[name]["uvalue"] == pytest.approx(-200.0)

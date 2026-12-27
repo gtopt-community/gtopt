@@ -132,8 +132,10 @@
  *
  * time_agg_expr := 'sum' '{' IDENT 'in' time_window '}'
  *                  [ 'dur' '[' IDENT ']' '*' ] inner_expr
+ *              |  'mean' '{' IDENT 'in' time_window '}' inner_expr
  *
- * time_window  := 'stage' | 'day'
+ * time_window  := 'stage' | 'day' | 'week' | 'month'
+ *              |  'rolling' '(' number ')'        // hours
  *
  * string_list  := string (',' string)*
  *
@@ -299,7 +301,22 @@ enum class TimeWindow : std::uint8_t
 {
   Stage,  ///< all blocks of the representative stage
   Day,  ///< blocks within each 24 h day (the `daily_sum` window)
+  Rolling,  ///< the last H hours, `rolling(H)` (time_windows.hpp)
+  Week,  ///< the calendar week, from Monday 00:00 (time_windows.hpp)
+  Month,  ///< the calendar month (time_windows.hpp)
 };
+
+/// `week` and `month`: one row per window, not one per block.
+[[nodiscard]] constexpr bool is_calendar_window(TimeWindow window) noexcept
+{
+  return window == TimeWindow::Week || window == TimeWindow::Month;
+}
+
+/// Windows computed over all the stages of the phase (time_windows.hpp).
+[[nodiscard]] constexpr bool is_multi_stage_window(TimeWindow window) noexcept
+{
+  return window == TimeWindow::Rolling || is_calendar_window(window);
+}
 
 /// Per-block weight applied to each term inside a `sum{...}` time-agg.
 ///
@@ -312,6 +329,7 @@ enum class TimeAggWeight : std::uint8_t
 {
   Count,  ///< unweighted: Σ_b col_b (per-day / per-stage count)
   Duration,  ///< Δt-weighted: Σ_b Δt_b · col_b (energy)
+  Mean,  ///< `mean{...}`: Σ_b Δt_b · col_b / hours of the window
 };
 
 /// @brief `sum{idx in window} [dur[idx] *] inner_expr` — TIME aggregation.
@@ -346,6 +364,29 @@ struct IndexRange
   std::vector<int> values {};  ///< Explicit index values (1-based)
 };
 
+/// Kind of stage named by `stage in <kind>` in a domain or a condition.
+enum class StageKind : std::uint8_t
+{
+  /// `chronological`: the real hours one after another, each once
+  /// (`Stage.chronological`, not periodic).
+  Chronological,
+  /// `typical_period`: a typical day or week that repeats, its blocks in
+  /// order and its end linked to its start (`Stage.periodic`).
+  TypicalPeriod,
+  /// `load_blocks`: plain load blocks, each one joins hours of the stage.
+  LoadBlocks,
+};
+
+/// Kind of a stage from its two flags.
+[[nodiscard]] constexpr StageKind stage_kind_of(bool chronological,
+                                                bool periodic) noexcept
+{
+  if (periodic) {
+    return StageKind::TypicalPeriod;
+  }
+  return chronological ? StageKind::Chronological : StageKind::LoadBlocks;
+}
+
 /**
  * @brief Domain over which a constraint is instantiated
  *
@@ -356,6 +397,7 @@ struct ConstraintDomain
   IndexRange scenarios {};  ///< Scenario indices (default: all)
   IndexRange stages {};  ///< Stage indices (default: all)
   IndexRange blocks {};  ///< Block indices (default: all)
+  std::optional<StageKind> stage_kind {};  ///< Kind of stage (default: all)
 };
 
 // Forward declarations for nonlinear wrapper nodes that contain nested
@@ -402,6 +444,7 @@ struct IfCondAtom
   Op op {Op::Eq};
   std::optional<uid_t> number {};  ///< RHS for scalar comparisons
   std::vector<uid_t> set_values {};  ///< RHS for `in { … }`
+  std::optional<StageKind> stage_kind {};  ///< RHS for `stage in <kind>`
 };
 
 /// Shape of a nonlinear wrapper term for convexity checking.
@@ -707,6 +750,7 @@ struct TimeAggRef
   TimeWindow window {TimeWindow::Stage};
   TimeAggWeight weight {TimeAggWeight::Count};
   std::vector<ConstraintTerm> inner {};  ///< inner linear expression
+  double window_hours {0.0};  ///< H of `rolling(H)` [h]
 };
 
 /**
@@ -748,6 +792,11 @@ struct ConstraintExpr
       return 0;
     case TimeWindow::Stage:
       return 1;
+    // Block scope only (checked before this rank is read).
+    case TimeWindow::Rolling:
+    case TimeWindow::Week:
+    case TimeWindow::Month:
+      return 0;
   }
   return 1;  // unreachable (switch is exhaustive)
 }
@@ -761,6 +810,12 @@ struct ConstraintExpr
       return "day";
     case TimeWindow::Stage:
       return "stage";
+    case TimeWindow::Rolling:
+      return "rolling";
+    case TimeWindow::Week:
+      return "week";
+    case TimeWindow::Month:
+      return "month";
   }
   return "?";  // unreachable
 }
@@ -825,6 +880,29 @@ inline std::optional<TimeWindow> finest_time_window_in_terms(
     const ConstraintExpr& expr) noexcept
 {
   return detail::finest_time_window_in_terms(expr.terms);
+}
+
+/// Whether @p expr has a `rolling(H)`, `week` or `month` aggregate.  The
+/// parser accepts them as terms of the row only, never inside a wrapper.
+[[nodiscard]] inline bool expr_has_multi_stage_window(
+    const ConstraintExpr& expr) noexcept
+{
+  return std::ranges::any_of(
+      expr.terms,
+      [](const ConstraintTerm& t)
+      { return t.time_agg && is_multi_stage_window(t.time_agg->window); });
+}
+
+/// The `week` or `month` window of @p expr (one kind per constraint).
+[[nodiscard]] inline std::optional<TimeWindow> expr_calendar_window(
+    const ConstraintExpr& expr) noexcept
+{
+  for (const auto& t : expr.terms) {
+    if (t.time_agg && is_calendar_window(t.time_agg->window)) {
+      return t.time_agg->window;
+    }
+  }
+  return std::nullopt;
 }
 
 // ── `<attr>_prev` cross-phase link requests ─────────────────────────────────

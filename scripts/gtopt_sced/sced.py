@@ -47,6 +47,7 @@ from typing import Any
 import numpy as np
 from gtopt_shared.case_reader import GtoptCase, TimeGrid
 from gtopt_shared.results_reader import GtoptResults
+from gtopt_shared.uc_times import MIN_UP_BY_TYPE, longest_min_up_time
 
 from gtopt_sced.snapshot import SnapshotSource, Snapshot
 from gtopt_sced.timegrid import IntervalGrid, block_edges, block_index_at, resample
@@ -68,6 +69,8 @@ STB_FIELDS = frozenset({"profile", "discharge"})
 #: Commitment keys that only matter while the status is a decision.
 UC_ONLY_KEYS = (
     "min_up_time",
+    *MIN_UP_BY_TYPE,
+    "initial_start_type",
     "min_down_time",
     "max_starts",
     "min_starts",
@@ -95,7 +98,8 @@ def is_free_unit(commitment: dict[str, Any], cfg: ScedConfig) -> bool:
     """Whether a commitment's status is re-optimised in the window.
 
     ``recommit = fast``: units whose min up and min down times are both
-    within ``fast_start_hours`` (unset counts as 0) -- the same rule as
+    within ``fast_start_hours`` (unset counts as 0; the longest of the min
+    up times by start type) -- the same rule as
     gtopt's ``Commitment.fast_start`` auto rule for
     ``pricing_mode = fast_start``; an explicit ``fast_start`` wins.
     ``all``: every unit; ``off`` (default): none, the window is an LP.
@@ -108,7 +112,7 @@ def is_free_unit(commitment: dict[str, Any], cfg: ScedConfig) -> bool:
         return bool(commitment["fast_start"])
     h = cfg.fast_start_hours
     return (
-        float(commitment.get("min_up_time") or 0.0) <= h
+        longest_min_up_time(commitment) <= h
         and float(commitment.get("min_down_time") or 0.0) <= h
     )
 

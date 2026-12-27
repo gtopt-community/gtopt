@@ -247,6 +247,10 @@ constraint laja_primario_{{ row.name }}{{ layer.suffix }} "{{ row.name }}: deliv
   sum{b in stage} dur[b] * flow_right('{{ row.name }}').flow + sum{b in stage} dur[b] * flow_right('{{ row.deficit }}').flow - {{ row.pct }} * sum{b in stage} dur[b] * flow_right('laja_qpr{{ layer.suffix }}').flow >= 0, for(stage in {{ '{' }}{{ layer.stages | join(', ') }}{{ '}' }});
 {%- endfor %}
 {%- endfor %}
+{%- for row in requirement_rows | default([]) %}
+constraint laja_entrega_{{ row.name }} "{{ row.name }}: delivery = the smaller of the right and the water available for it (operation table laja_exigible)" scope stage:
+  sum{b in stage} dur[b] * flow_right('{{ row.name }}').flow - sum{b in stage} dur[b] * flow_right('{{ row.carrier }}').flow = 0, for(stage in {{ '{' }}{{ row.stages | join(', ') }}{{ '}' }});
+{%- endfor %}
 
 # ---------------------------------------------------------------------------
 # District anchoring: physical diversion offtake = sum of categories

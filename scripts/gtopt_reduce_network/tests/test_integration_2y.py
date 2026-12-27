@@ -49,6 +49,9 @@ def _wide(df: pd.DataFrame) -> pd.DataFrame:
 
 _CASE_REL = "chile/medium_long_term/gtopt_case_2y"
 _CASE_NAME = "gtopt_case_2y"
+#: Corridors without a limit per direction: one link is free both ways and
+#: six one-way links (``tmax_ba = 0``, no ``tmax_ab``) run from B to A.
+_N_UNLIMITED = {"tmax_ab": 1, "tmax_ba": 7}
 
 
 @pytest.fixture
@@ -92,7 +95,7 @@ def test_reduce_2y_emits_three_parquets(case_2y_dir: Path, unique_tag) -> None:
         loss_mode="off",
     )
     result = reduce_case(case, cfg)
-    n_corridors = len(result.case.array("line_array"))
+    corridors = result.case.array("line_array")
 
     line_dir = case_2y_dir / "Line"
     # Expected temporal shape, derived from the case's own long inputs so the
@@ -111,9 +114,10 @@ def test_reduce_2y_emits_three_parquets(case_2y_dir: Path, unique_tag) -> None:
         df = to_wide_layout(pq.read_table(p).to_pandas())
         assert df is not None
         uid_cols = [c for c in df.columns if c.startswith("uid:")]
-        assert len(uid_cols) == n_corridors, (
-            f"{field}: expected {n_corridors} corridor cols, got {len(uid_cols)}"
-        )
+        # an unlimited corridor has no tmax, so no column either
+        with_field = {f"uid:{ln['uid']}" for ln in corridors if field in ln}
+        assert set(uid_cols) == with_field
+        assert len(with_field) == len(corridors) - _N_UNLIMITED.get(field, 0)
         # Shape sanity: active has one row per stage; tmax_ab one per (stage, block).
         if field == "active":
             assert len(df) == n_stages, f"active rows must equal stages ({n_stages})"
@@ -137,17 +141,24 @@ def test_reduce_2y_rewrites_json_to_new_stems(case_2y_dir: Path, unique_tag) -> 
         loss_mode="off",
     )
     result = reduce_case(case, cfg)
+    unlimited = dict.fromkeys(_N_UNLIMITED, 0)
     for ln in result.case.array("line_array"):
         assert ln["active"] == f"active_{unique_tag}"
-        assert ln["tmax_ab"] == f"tmax_ab_{unique_tag}"
-        assert ln["tmax_ba"] == f"tmax_ba_{unique_tag}"
+        for field in unlimited:
+            if field in ln:
+                assert ln[field] == f"{field}_{unique_tag}"
+            else:
+                unlimited[field] += 1
+    assert unlimited == _N_UNLIMITED
 
 
 def test_reduce_2y_invariants(case_2y_dir: Path, unique_tag) -> None:
     """Every corridor's tmax at the first (stage, block) tick equals an
     independent fold of its originals: series members (local-simplify
-    synthetic lines) take the minimum, parallel ones the sum over the
-    active members, each in the direction it runs along the corridor."""
+    synthetic lines) take the minimum; active parallel ones share the flow
+    by susceptance, so the first member at its limit binds the group (76
+    and 100 MW side by side carry less than 176 MW).  A DC corridor has no
+    such coupling: its members add up."""
     case = load_case(case_2y_dir / f"{_CASE_NAME}.json")
     lines = {int(ln["uid"]): ln for ln in case.array("line_array")}
     cfg = ReduceConfig(
@@ -188,23 +199,42 @@ def test_reduce_2y_invariants(case_2y_dir: Path, unique_tag) -> None:
         assert not isinstance(value, str), f"uid {uid}: {field} stem without data"
         return math.inf if value is None else float(value)
 
-    def fold(node: MergeNode) -> tuple[bool, float, float]:
+    def susceptance(uid: int) -> float:
+        ln = lines[uid]
+        x, v, tap = (ln.get(k) for k in ("reactance", "voltage", "tap_ratio"))
+        assert not any(isinstance(q, str) for q in (x, v, tap))
+        # A member without reactance only occurs in DC corridors.
+        return float(v or 1.0) ** 2 / (float(tap or 1.0) * float(x)) if x else 0.0
+
+    def fold(node: MergeNode, *, add: bool = False) -> tuple[float, float, float]:
+        """``(b, cap A→B, cap B→A)``; ``b`` and the caps are 0 when open."""
         if node.kind == "line":
-            return active(node.uid), cap(node.uid, "tmax_ab"), cap(node.uid, "tmax_ba")
+            if not active(node.uid):
+                return 0.0, 0.0, 0.0
+            return (
+                susceptance(node.uid),
+                cap(node.uid, "tmax_ab"),
+                cap(node.uid, "tmax_ba"),
+            )
         parts = []
         for child, forward in node.children:
-            on, ab, ba = fold(child)
-            parts.append((on, ab, ba) if forward else (on, ba, ab))
+            b, ab, ba = fold(child)
+            parts.append((b, ab, ba) if forward else (b, ba, ab))
         if node.kind == "series":
+            closed = all(p[0] > 0 for p in parts)
             return (
-                all(p[0] for p in parts),
+                1.0 / sum(1.0 / p[0] for p in parts) if closed else 0.0,
                 min(p[1] for p in parts),
                 min(p[2] for p in parts),
             )
+        total = sum(p[0] for p in parts)
+        if add:
+            return total, sum(p[1] for p in parts), sum(p[2] for p in parts)
+        on = [p for p in parts if p[0] > 0]
         return (
-            any(p[0] for p in parts),
-            sum(p[1] for p in parts if p[0]),
-            sum(p[2] for p in parts if p[0]),
+            total,
+            min((p[1] * total / p[0] for p in on), default=0.0),
+            min((p[2] * total / p[0] for p in on), default=0.0),
         )
 
     red = {
@@ -225,7 +255,8 @@ def test_reduce_2y_invariants(case_2y_dir: Path, unique_tag) -> None:
         _, exp_ab, exp_ba = fold(
             MergeNode(
                 kind="parallel", uid=eq.uid, a_uid=0, b_uid=0, children=tuple(members)
-            )
+            ),
+            add=eq.is_dc,
         )
         for field, expected in (("tmax_ab", exp_ab), ("tmax_ba", exp_ba)):
             df = red[field]

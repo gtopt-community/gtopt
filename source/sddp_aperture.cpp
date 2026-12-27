@@ -1960,7 +1960,10 @@ auto solve_apertures_for_phase(
             auto solve_s = std::chrono::duration<double>(
                                std::chrono::steady_clock::now() - solve_t0)
                                .count();
-            bool feasible = clone.is_optimal();
+            // The cut reads the reduced costs: unusable ones fail the
+            // solve, so the recovery below runs.
+            bool feasible =
+                clone.is_optimal() && clone.has_finite_reduced_costs();
             // Test hook (`set_aperture_forced_timeouts_for_testing`): the
             // solve counts as a time-out at its full window (the adaptive
             // one for a limited warm solve).  Never the barrier reference
@@ -2112,7 +2115,8 @@ auto solve_apertures_for_phase(
                 rescue_s = retry_s;
                 rescue_limit = retry_opts.time_limit.value_or(0.0);
                 solve_s += retry_s;
-                feasible = clone.is_optimal();
+                feasible =
+                    clone.is_optimal() && clone.has_finite_reduced_costs();
                 if (adaptive_timeout && feasible
                     && retry_opts.algorithm == LPAlgo::barrier)
                 {
@@ -2851,7 +2855,7 @@ auto solve_apertures_for_phase(
                                   std::chrono::steady_clock::now() - solve_t0)
                                   .count();
               ++n_warm_solves;
-              if (!clone.is_optimal()) {
+              if (!clone.is_optimal() || !clone.has_finite_reduced_costs()) {
                 // Exact re-solve failed (e.g. this aperture's LP is
                 // primal-infeasible: Q_a = +∞).  The synthesized cut
                 // stays — any finite cut underestimates +∞, and for

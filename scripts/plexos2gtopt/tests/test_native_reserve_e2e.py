@@ -272,6 +272,23 @@ def test_exogenous_conversion(tmp_path: Path) -> None:
         assert f"inactive constraint {name}" in text
 
 
+def test_bess_reserve_uc_keeps_headroom_and_energy_rows(tmp_path: Path) -> None:
+    """--bess-reserve uc: the battery's provisions share one headroom and the
+    PLEXOS energy rows stay, reserve terms included."""
+    planning, out_dir = _convert(tmp_path, bess_reserve="uc")
+    bat = [
+        p
+        for p in planning["system"]["reserve_provision_array"]
+        if p["generator"] == "BAT1_gen"
+    ]
+    assert len(bat) > 1 and all(p["shared_headroom"] is True for p in bat)
+    text = _pampl(out_dir)
+    for row, attr in (("UPStorageBound_BAT1", "up"), ("DOWNStorageBound_BAT1", "dn")):
+        assert f"\nconstraint {row}:" in text
+        body = text.split(f"constraint {row}:")[1].split(";")[0]
+        assert f").{attr}" in body and 'battery("BAT1").energy' in body
+
+
 def test_requirement_cost_kept_on_request(tmp_path: Path) -> None:
     """--reserve-requirement-cost plexos: the 10 $/MW through link rows."""
     planning, out_dir = _convert(tmp_path, reserve_requirement_cost="plexos")

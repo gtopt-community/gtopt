@@ -98,6 +98,14 @@ def _make_planning() -> dict:
                     "overload_penalty": 700.0,
                 }
             ],
+            "fuel_group_array": [
+                {
+                    "uid": 1,
+                    "name": "all_fuels",
+                    "fuels": ["Carbon_test", "Diesel_test"],
+                    "max_offtake_day_cost": 140.0,
+                }
+            ],
             "fuel_array": [
                 {
                     "uid": 1,
@@ -107,6 +115,7 @@ def _make_planning() -> dict:
                     "heat_content": 25.8,
                     "emission_factors": [{"emission": "co2", "combustion": 0.0961}],
                     "max_offtake_cost": 100.0,
+                    "max_offtake_day_cost": 70.0,
                     "min_offtake_cost": 50.0,
                 },
                 {
@@ -409,7 +418,10 @@ class TestApplyEmissionOverridesPerElement:
         apply_emission_overrides(pl)
         coal = next(f for f in pl["system"]["fuel_array"] if f["name"] == "Carbon_test")
         assert coal["max_offtake_cost"] == pytest.approx(100.0 / 35.0)
+        assert coal["max_offtake_day_cost"] == pytest.approx(70.0 / 35.0)
         assert coal["min_offtake_cost"] == pytest.approx(50.0 / 35.0)
+        [group] = pl["system"]["fuel_group_array"]
+        assert group["max_offtake_day_cost"] == pytest.approx(140.0 / 35.0)
 
     def test_battery_costs_scaled(self) -> None:
         pl = _make_planning()

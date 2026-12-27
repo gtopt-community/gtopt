@@ -465,6 +465,7 @@ void System::expand_batteries(bool uniform_commitment,
         .sink_price = has_charge_cost
             ? negate_real_sched(inherit(battery.charge_cost))
             : OptTBRealFieldSched {},
+        .role = DemandRole::battery_charge,
     });
 
     // Converter linking battery, generator, and demand.  The
@@ -1982,6 +1983,8 @@ void System::merge(System&& sys)
   gtopt::merge(user_table_array, std::move(sys.user_table_array));
   gtopt::merge(decision_variable_array, std::move(sys.decision_variable_array));
   gtopt::merge(plant_array, std::move(sys.plant_array));
+  gtopt::merge(flowgate_array, std::move(sys.flowgate_array));
+  gtopt::merge(fuel_group_array, std::move(sys.fuel_group_array));
   gtopt::merge(future_cost_array, std::move(sys.future_cost_array));
   gtopt::merge(user_constraint_array, std::move(sys.user_constraint_array));
   gtopt::merge(user_model_array, std::move(sys.user_model_array));

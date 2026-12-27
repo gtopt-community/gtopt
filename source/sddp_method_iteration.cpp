@@ -703,7 +703,8 @@ auto SDDPMethod::backward_pass_single_phase(
         || m_backward_target_resolve_filter_(
             scene_index, phase_index, route.realization);
     const auto refreshed_obj =
-        (r.has_value() && tgt_li.is_optimal() && filter_ok)
+        (r.has_value() && tgt_li.is_optimal()
+         && tgt_li.has_finite_reduced_costs() && filter_ok)
         ? std::optional<double> {tgt_li.get_obj_value()}
         : std::nullopt;
     if (refreshed_obj.has_value() && !std::isfinite(*refreshed_obj)) {

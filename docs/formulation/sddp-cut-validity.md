@@ -1170,6 +1170,18 @@ used in the UB accounting (it is: under every mode except
 carries it through α; under `phi_expectation` **both** bounds carry
 the same discounted term).
 
+**Several scenarios in one scene.**  The terminal FCF is a function of
+ONE end state, so a scene with $K > 1$ scenarios carries $K$ sets of
+terminal α columns, and every row above is installed once per scenario on
+that scenario's α and state columns.  The scenario probability $p_k$ is on
+the cut when the column price is 1, and on the price under
+`phi_expectation` and multicut over several scenes.  At the earlier phases
+one α per scene is enough: the backward pass builds its cuts over the state
+columns of all the scenarios.  Two limits: the aperture pass redraws only
+the first scenario of a scene (an error with boundary cuts, a warning
+without them), and an SDDP cut file names no scenario, so loading one into
+such a scene (hot start, cascade inheritance) is an error.
+
 Terminal α under `boundary_cut_sharing = multicut` routes each
 scenario's cuts to its own terminal $\varphi_s$
 (`sddp_boundary_cuts.cpp:540-575`) — same semantics as §8 at the
@@ -1256,25 +1268,22 @@ over-tightening; see also the §10 fallback caveat.
 opt-in FutureCost `mean_shift`):
 
 **Lemma B1.**  *Subtracting a per-scene constant $\bar c$ from every
-boundary-cut RHS and adding $\bar c$ to the scene's first-phase master
-LP native objective offset (`add_obj_constant`) is an exact change of
+boundary-cut RHS and adding $\bar c$, times the prices of the shifted α
+columns, to the scene's first-phase master LP native objective offset
+(`add_obj_constant`) is an exact change of
 variables $\alpha' = \alpha - \bar c$: every LP optimum, dual, and the
 reported LB/UB are unchanged.*
 
 *Proof.*  In each terminal LP, the feasible set of $(\alpha', x)$ is
 the $\bar c$-translate of that of $(\alpha, x)$.  With single-α priced
-$1.0$ the objective drops by exactly $\bar c$; under terminal multicut
-each of the $N$ $\varphi_s$ is priced $1/N$ and *every* cut on the LP
-is shifted by the same $\bar c$, so each $\varphi_s^{\min}$ drops by
-$\bar c$ and the future term $\frac1N\sum_s \varphi_s$ again drops by
-exactly $\bar c$ (this corrects the "cost = 1.0" argument in the code
-comment; the claim survives, the argument needs the sum).
-**M4 caveat (2026-07-08)**: with the M4 pricing $w = p_s$ the future
-term drops by $p_s N \bar c$, which equals $\bar c$ only under uniform
-probabilities — see §13 item 5b for the open follow-up on the
-mean-shift restitution under terminal multicut with non-uniform
-probabilities.  Restoring
-$+\bar c$ via the native offset makes `get_obj_value()`
+$1.0$ the objective drops by exactly $\bar c$.  In general it drops by
+$\bar c$ times the prices of the shifted columns: under terminal multicut
+each $\varphi_r$ is priced $p_s$ and only the $M \le N$ columns of the
+source scenes that have cuts are shifted (the others stay at $0$), so the
+drop is $p_s M \bar c$; under `phi_expectation` it is $p_s \bar c$.
+The loader returns that amount (`terminal_shift_weight`,
+`CutLoadResult::alpha_restitution_per_scene`) and it is the constant that
+is added.  Restoring it via the native offset makes `get_obj_value()`
 algebraically identical.  `compute_iteration_bounds` reads the master
 objective directly and adds nothing (
 `sddp_method_iteration.cpp:1833-1837`) — no double count.
@@ -1571,12 +1580,6 @@ Open defects / follow-ups (all documented, none fixed here by design):
 4. **Aperture timeout-as-infeasible** (§6) — conditional-measure bias.
 5. **Per-link feasibility cuts** (§11.2) — heuristic; certified runs
    use the aggregated form.
-5b. **Mean-shift × terminal multicut × non-uniform probabilities**
-   (§8 implementation note, §9 Lemma B1) — under M4 pricing the
-   objective drop from a uniform per-LP cut shift $\bar c$ is
-   $p_s N \bar c$, not $\bar c$; the `add_obj_constant` restitution is
-   exact only under uniform probabilities.  Scale the restitution by
-   $p_s N$ or gate the combination.
 6. Comment corrections queued: `sddp_cut_sharing.cpp:258-260` (U2),
    `sddp_method_alpha.cpp:148-153` (C2), `state_variable.hpp:310-325`
    (C1), `sddp_boundary_cuts.cpp:831-836` (C8),

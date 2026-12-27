@@ -409,7 +409,9 @@ TEST_CASE("HydrogenDemand: inactive node skips the demand")  // NOLINT
   };
 
   const auto simulation = three_stage_simulation();
-  const PlanningOptionsLP options;
+  PlanningOptions popts;
+  popts.model_options.lp_reduction = false;  // keeps the columns of lmax = 0
+  const PlanningOptionsLP options(popts);
   SimulationLP simulation_lp(simulation, options);
   std::unique_ptr<SystemLP> system_lp;
   REQUIRE_NOTHROW(system_lp =

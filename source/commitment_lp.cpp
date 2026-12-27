@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <limits>
 #include <map>
 #include <optional>
@@ -58,7 +59,8 @@ CommitmentLP::CommitmentLP(const Commitment& commitment, const InputContext& ic)
     : Base(commitment, ic, Element::class_name)
     , targets_demand_(object().demand.has_value())
     , is_configuration_(object().is_configuration())
-    , generator_index_((targets_demand_ || is_configuration_)
+    , is_machine_(object().is_machine())
+    , generator_index_((targets_demand_ || is_configuration_ || is_machine_)
                            ? ElementIndex<GeneratorLP> {}
                            : ic.element_index(generator_sid()))
     , demand_index_(targets_demand_
@@ -101,10 +103,10 @@ bool CommitmentLP::has_chronological_data() const noexcept
       || startup_wear_cost_.has_value() || ramp_up_.has_value()
       || ramp_down_.has_value() || startup_ramp_.has_value()
       || shutdown_ramp_.has_value() || c.min_up_time.has_value()
-      || c.min_down_time.has_value() || c.hot_start_cost.has_value()
-      || c.warm_start_cost.has_value() || c.cold_start_cost.has_value()
-      || c.max_starts.has_value() || c.min_starts.has_value()
-      || c.commitment_period.has_value();
+      || c.has_min_up_by_type() || c.min_down_time.has_value()
+      || c.hot_start_cost.has_value() || c.warm_start_cost.has_value()
+      || c.cold_start_cost.has_value() || c.max_starts.has_value()
+      || c.min_starts.has_value() || c.commitment_period.has_value();
 }
 
 namespace
@@ -928,15 +930,18 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     if (!demand_ptr->is_active(stage)) {
       return leave_off();
     }
-  } else if (!is_configuration_) {
+  } else if (targets_generator()) {
     generator_ptr = &sc.element(generator_index_);
-    // cppcheck-suppress danglingTemporaryLifetime ; element() is a ref
-    if (!generator_ptr->is_active(stage)) {
-      return leave_off();
-    }
   }
   const bool skip_all = sc.options().model_options().skip_commitment.value_or(
       DefaultRef<Bool> {"model", "skip-commitment"});
+  // cppcheck-suppress danglingTemporaryLifetime ; element() is a ref
+  if (generator_ptr != nullptr && !generator_ptr->is_active(stage)) {
+    if (!skip_all) {
+      add_status_sum_rows(sc, scenario, stage, lp, {});
+    }
+    return leave_off();
+  }
   BIndexHolder<ColIndex> aggregate_cols;
   if (is_configuration_ && !skip_all) {
     aggregate_cols = add_aggregate_cols(sc, scenario, stage, lp);
@@ -1060,6 +1065,14 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
                                [&](const auto& c) { return c.first == what; });
   };
 
+  // Minimum up times by start type (`hot_ / warm_ / cold_min_up_time`):
+  // the start-type columns exist and are exact, with or without tier
+  // costs.  Types that cannot be told apart (no or inverted thresholds,
+  // rejected by the validation) fall back to the longest time for every
+  // start.
+  const bool min_up_by_type = chronological
+      && commitment().uses_min_up_by_type() && !drops("min_up_time");
+
   if (blocks.empty()) {
     return true;
   }
@@ -1078,10 +1091,19 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   //
   // Write-out rule: a generator with no dispatch column is OFF for the
   // whole (scenario, stage), so its commitment is identically
-  // ``status = startup = shutdown = 0``.  The output holders stay
-  // empty, which the writer renders as "no rows" (long) / "no uid
-  // column" (wide) — the natural zero, matching the absent generation.
-  if (generation_cols.empty()) {
+  // ``status = startup = shutdown = 0``, written as explicit zeros like
+  // its generation.
+  // (A machine commitment has no output by design: its status stays.)
+  if (generation_cols.empty() && !is_machine_) {
+    if (sc.options().lp_reduction()) {
+      for (const auto& block : blocks) {
+        add_zero_cell(zero_status_, scenario, stage, block.uid());
+        if (chronological) {
+          add_zero_cell(zero_transitions_, scenario, stage, block.uid());
+        }
+      }
+    }
+    add_status_sum_rows(sc, scenario, stage, lp, {});
     // `commitment_cross_stage`: the unit ends this stage OFF.
     return leave_off();
   }
@@ -1189,7 +1211,11 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
           .and_then([](const Name& n)
                     { return enum_from_name<TransitionIntegrality>(n); })
           .value_or(sc.options().transition_integrality());
-  const auto binary_transitions = transition_cols_binary(ti_mode);
+  // The start type is exact only with binary v / w (a v = w = 1/2 tie
+  // would be a stop that never happened): `continuous` does not apply to
+  // a unit with minimum up times by start type.
+  const auto binary_transitions =
+      min_up_by_type || transition_cols_binary(ti_mode);
   // `selective` on a MIP build: continuous v / w now, the integrality
   // decided per unit once the whole LP exists
   // (`promote_selective_transitions`).  A relaxed unit / continuous phase
@@ -1262,9 +1288,11 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   const bool all_tiers = opt_hot_cost.has_value() && opt_warm_cost.has_value()
       && opt_cold_cost.has_value() && opt_hot_time.has_value()
       && opt_cold_time.has_value();
+  // (thresholds alone serve the minimum up times by start type)
   const bool any_tier = opt_hot_cost.has_value() || opt_warm_cost.has_value()
-      || opt_cold_cost.has_value() || opt_hot_time.has_value()
-      || opt_cold_time.has_value();
+      || opt_cold_cost.has_value()
+      || (!commitment().uses_min_up_by_type()
+          && (opt_hot_time.has_value() || opt_cold_time.has_value()));
   // The tier block prices starts only when every field is given and the
   // windows are ordered; otherwise the plain startup cost applies (before,
   // an incomplete or inverted tier set made every start free).
@@ -1422,6 +1450,9 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     }
     if (uppb < 0.5) {
       return "fixed_status = 0 / a long-transition OFF status keeps it off";
+    }
+    if (is_machine_) {
+      return {};  // no output that could contradict it
     }
     for (size_t i = pstart; i < pend; ++i) {
       const auto buid = blocks[i].uid();
@@ -1784,6 +1815,8 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     }
   }
 
+  add_status_sum_rows(sc, scenario, stage, lp, block_ucol);
+
   // `selective`: hand the continuous v / w to the post-assembly pass
   // (rebuilds of the cell overwrite the entry).
   if (selective_pending.empty()) {
@@ -1801,10 +1834,13 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     // The start tiers look back cold_start_time hours for a shutdown
     // (#1214): keep that much history too.
     const double window = std::max(
-        {drops("min_up_time") ? 0.0 : commitment().min_up_time.value_or(0.0),
+        {drops("min_up_time")
+             ? 0.0
+             : commitment().longest_min_up_time().value_or(0.0),
          drops("min_down_time") ? 0.0
                                 : commitment().min_down_time.value_or(0.0),
-         has_startup_tiers ? opt_cold_time.value_or(0.0) : 0.0});
+         has_startup_tiers || min_up_by_type ? opt_cold_time.value_or(0.0)
+                                             : 0.0});
     // Hours before this stage since the last restart point: none at a
     // restart (this stage starts from initial_status), the linked
     // predecessor's count when linked, unknown after an OFF stage.
@@ -2381,8 +2417,10 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
 
   // ── C6 / C7: Min up / down time (at period level; see
   // add_min_up_down_rows) ──
-  const auto min_up_hours =
-      drops("min_up_time") ? 0.0 : commitment().min_up_time.value_or(0.0);
+  // (times by start type: add_min_up_by_type_rows, after the type columns)
+  const auto min_up_hours = drops("min_up_time") || min_up_by_type
+      ? 0.0
+      : commitment().longest_min_up_time().value_or(0.0);
   const auto min_down_hours =
       drops("min_down_time") ? 0.0 : commitment().min_down_time.value_or(0.0);
   add_min_up_down_rows(scenario,
@@ -2435,10 +2473,13 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   //   C9: y_hot[p] ≤ Σ w[q] for q in hot window    (recent shutdown)
   //   C10: y_warm[p] ≤ Σ w[q] for q in warm window  (medium offline)
   //   cold start is the residual via C8.
-  if (has_startup_tiers && !vcols.empty() && !wcols.empty()) {
-    const auto hot_cost = *opt_hot_cost;
-    const auto warm_cost = *opt_warm_cost;
-    const auto cold_cost = *opt_cold_cost;
+  // Minimum up times by start type use the same columns (at zero cost
+  // without the tier costs) and add the rows that make the type exact.
+  if ((has_startup_tiers || min_up_by_type) && !vcols.empty() && !wcols.empty())
+  {
+    const auto hot_cost = has_startup_tiers ? *opt_hot_cost : 0.0;
+    const auto warm_cost = has_startup_tiers ? *opt_warm_cost : 0.0;
+    const auto cold_cost = has_startup_tiers ? *opt_cold_cost : 0.0;
     const auto hot_time = *opt_hot_time;
     const auto cold_time = *opt_cold_time;
 
@@ -2690,6 +2731,29 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
         }
         wr_rows[rep_buid] = lp.add_row(std::move(row));
       }
+
+      if (min_up_by_type) {
+        // Off since before the horizon for less than a threshold: a
+        // colder start is impossible, whatever happened since.
+        if (!cyclic && initially_off && offline_since_initial < cold_time) {
+          lp.set_col_uppb(ccol, 0.0);
+          if (offline_since_initial < hot_time) {
+            lp.set_col_uppb(wmcol, 0.0);
+          }
+        }
+        std::vector<StartLookBack> look_back;
+        look_back.reserve(cold_periods);
+        for (size_t s = 1; s <= cold_periods; ++s) {
+          look_back.push_back({.hours = look_hours(s), .wcol = look_wcol(s)});
+        }
+        add_startup_type_guards(scenario,
+                                stage,
+                                lp,
+                                rep_buid,
+                                {hcol, wmcol, ccol},
+                                look_back,
+                                hot_periods);
+      }
     }
 
     if (!hcols.empty()) {
@@ -2709,6 +2773,19 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     }
     if (!wr_rows.empty()) {
       warm_start_rows_[st_key] = std::move(wr_rows);
+    }
+    if (min_up_by_type) {
+      add_min_up_by_type_rows(
+          scenario,
+          stage,
+          lp,
+          period_starts,
+          period_real,
+          ucols,
+          cross_link
+              ? std::span<const CommitmentCrossPeriod> {cross_prev->history}
+              : std::span<const CommitmentCrossPeriod> {},
+          cyclic);
     }
   }
 
@@ -2834,7 +2911,7 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   // to relax.
   if (!is_relax
       && is_fast_start(commitment().fast_start,
-                       commitment().min_up_time,
+                       commitment().longest_min_up_time(),
                        commitment().min_down_time,
                        sc.options().fast_start_max_hours()))
   {
@@ -2961,6 +3038,70 @@ std::span<const std::size_t> CommitmentLP::member_positions(
     }
   }
   return member_pos_;
+}
+
+void CommitmentLP::add_status_sum_rows(const SystemContext& sc,
+                                       const ScenarioLP& scenario,
+                                       const StageLP& stage,
+                                       LinearProblem& lp,
+                                       const BIndexHolder<ColIndex>& block_ucol)
+{
+  const auto& sum = commitment().status_sum;
+  if (sum.empty()) {
+    return;
+  }
+  if (status_terms_.empty()) {
+    status_terms_.reserve(sum.size());
+    for (const auto& term : sum) {
+      status_terms_.emplace_back(
+          sc.element_index(ObjectSingleId<CommitmentLP> {term.commitment}),
+          term.coefficient.value_or(1.0));
+    }
+  }
+
+  // The status keeps its own column: every consumer of it (rows, bounds,
+  // user constraints, MIP start, outputs) reads one column, and the
+  // solver presolve substitutes the equality.
+  static constexpr std::string_view cname = Element::class_name.full_name();
+  using Term = std::pair<ColIndex, double>;
+  BIndexHolder<RowIndex> rows;
+  std::vector<Term> terms;
+  std::vector<Term> previous;
+  for (const auto& block : stage.blocks()) {
+    const auto buid = block.uid();
+    terms.clear();
+    for (const auto& [index, coefficient] : status_terms_) {
+      // None where the other unit is out of service: its status is 0.
+      if (const auto uc =
+              sc.element(index).lookup_status_col(scenario, stage, buid))
+      {
+        terms.emplace_back(*uc, coefficient);
+      }
+    }
+    if (const auto it = block_ucol.find(buid); it != block_ucol.end()) {
+      terms.emplace_back(it->second, -1.0);
+    }
+    if (terms.empty() || terms == previous) {
+      continue;  // nothing to link, or the same row as the block before
+    }
+    previous = terms;
+    auto row =
+        SparseRow {
+            .pin_scale = true,  // pure commitment logic
+            .class_name = cname,
+            .constraint_name = StatusSumName,
+            .variable_uid = uid(),
+            .context = make_block_context(scenario.uid(), stage.uid(), buid),
+        }
+            .equal(0.0);
+    for (const auto& [col, coefficient] : terms) {
+      row[col] += coefficient;
+    }
+    rows[buid] = lp.add_row(std::move(row));
+  }
+  if (!rows.empty()) {
+    status_sum_rows_[{scenario.uid(), stage.uid()}] = std::move(rows);
+  }
 }
 
 BIndexHolder<ColIndex> CommitmentLP::add_aggregate_cols(
@@ -3314,10 +3455,27 @@ void CommitmentLP::add_member_coupling(
   }
 }
 
+std::string commitment_member_name(const Commitment& c,
+                                   const CommitmentMember& m)
+{
+  if (m.name.has_value()) {
+    return *m.name;
+  }
+  const auto* name = std::get_if<Name>(&m.generator);
+  return std::format(
+      "{}:{}",
+      c.name,
+      name != nullptr ? *name : std::to_string(std::get<Uid>(m.generator)));
+}
+
 std::vector<Commitment> expand_commitment_members(
     std::span<const Commitment> commitments)
 {
-  if (std::ranges::none_of(commitments, &Commitment::is_configuration)) {
+  const auto is_sum = [](const Commitment& c) { return !c.status_sum.empty(); };
+  if (std::ranges::none_of(commitments,
+                           [&](const Commitment& c)
+                           { return c.is_configuration() || is_sum(c); }))
+  {
     return {};
   }
   Uid next = 0;
@@ -3329,19 +3487,9 @@ std::vector<Commitment> expand_commitment_members(
   for (const auto& c : commitments) {
     for (const auto& m : c.members) {
       ++next;
-      const auto gen_label = std::visit(
-          [](const auto& v) -> std::string
-          {
-            if constexpr (std::is_same_v<std::decay_t<decltype(v)>, Name>) {
-              return v;
-            } else {
-              return std::to_string(v);
-            }
-          },
-          m.generator);
       out.push_back(Commitment {
           .uid = next,
-          .name = m.name.value_or(std::format("{}:{}", c.name, gen_label)),
+          .name = commitment_member_name(c, m),
           .active = c.active,
           .type = c.type,
           .description = std::format("member of configuration '{}'", c.name),
@@ -3355,6 +3503,8 @@ std::vector<Commitment> expand_commitment_members(
     }
     out.push_back(c);
   }
+  // The terms of a status sum are built before the sum.
+  std::ranges::stable_partition(out, std::not_fn(is_sum));
   return out;
 }
 
@@ -3817,6 +3967,12 @@ bool CommitmentLP::add_to_output(OutputContext& out) const
   // would pay if the cap were relaxed by 1 event, useful for
   // sensitivity work on cycling-limited units.
   out.add_row_dual(cname, MaxStartsName, pid, max_starts_rows_);
+  // Unit out of service for the whole phase (`lp_reduction`): off.
+  out.add_col_sol_zeros(cname, StatusName, pid, zero_status_, /*binary=*/true);
+  out.add_col_sol_zeros(
+      cname, StartupName, pid, zero_transitions_, /*binary=*/true);
+  out.add_col_sol_zeros(
+      cname, ShutdownName, pid, zero_transitions_, /*binary=*/true);
   // power_based: instantaneous power at the end of every block [MW]
   out.add_col_sol(cname, PowerName, pid, power_cols_);
 
@@ -3848,6 +4004,7 @@ bool CommitmentLP::add_to_output(OutputContext& out) const
   // dual of the share row Σ_k u_k = y.
   out.add_col_sol(cname, GenerationName, pid, aggregate_cols_);
   out.add_row_dual(cname, MemberShareName, pid, member_share_rows_);
+  out.add_row_dual(cname, StatusSumName, pid, status_sum_rows_);
   out.add_row_dual(cname, HotStartName, pid, hot_start_rows_);
   out.add_row_dual(cname, WarmStartName, pid, warm_start_rows_);
 
@@ -3859,7 +4016,7 @@ bool CommitmentLP::add_to_output(OutputContext& out) const
   //   Commitment/usage_at_pmin_sol — u when the unit sits at its floor
   //                                  (p ≤ Pmin·u + tolerance), else 0;
   //                                  × block hours = hours at pmin.
-  if (out.options().output_usage_metrics()) {
+  if (out.options().output_usage_metrics() && !is_machine_) {
     add_usage_to_output(out);
   }
   if (!startup_wear_coefs_.empty() || !wear_a_.empty()) {
@@ -3876,6 +4033,9 @@ std::optional<ColIndex> CommitmentLP::gated_col(const SystemContext& sc,
 {
   if (is_configuration_) {
     return lookup_aggregate_col(scenario, stage, buid);
+  }
+  if (is_machine_) {
+    return std::nullopt;
   }
   if (!targets_demand_) {
     return sc.element(generator_index_)
@@ -3956,10 +4116,14 @@ void CommitmentLP::add_usage_to_output(OutputContext& out) const
       for (const auto& block : stage.blocks()) {
         const auto buid = block.uid();
         const auto ucol = lookup_status_col(scenario, stage, buid);
-        if (!ucol) {
+        // No status column of an active unit (`lp_reduction`): it is off.
+        const auto off_it = zero_status_.find(st_key);
+        const bool known_off =
+            off_it != zero_status_.end() && off_it->second.contains(buid);
+        if (!ucol && !known_off) {
           continue;
         }
-        const double u = out.primal(*ucol);
+        const double u = ucol ? out.primal(*ucol) : 0.0;
         // Floor of a committed unit: the larger of the generator pmin
         // (scaled by a scheduled maintenance outage) and the
         // commitment's own pmin.
@@ -4185,6 +4349,165 @@ void CommitmentLP::add_min_up_down_rows(const ScenarioLP& scenario,
   }
 }
 
+void CommitmentLP::add_startup_type_guards(
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    LinearProblem& lp,
+    BlockUid rep_buid,
+    const std::array<ColIndex, 3>& type_cols,
+    std::span<const StartLookBack> back,
+    std::size_t hot_periods)
+{
+  // The tier rows C9 / C10 only say that a hot (warm) start needs a stop
+  // in its window; a colder type stays allowed, which is harmless for a
+  // cost that grows with the offline time but not for a minimum up time.
+  // The type is the one of the LAST stop, so a stop w_q in the hot window
+  // excludes warm and cold, one in the warm window excludes cold:
+  //   y_warm + y_cold + Σ_{q ∈ Q} w_q ≤ 1   Q ⊂ hot window
+  //            y_cold + Σ_{q ∈ Q} w_q ≤ 1   Q ⊂ warm window
+  // One row takes a run Q of consecutive periods with at most one stop
+  // (two stops are at least min down + shortest min up time apart, and
+  // never in adjacent periods), so the windows need few rows.
+  const auto& uc = commitment();
+  double apart = uc.min_down_time.value_or(0.0);
+  {
+    const auto times = uc.min_up_times();
+    apart += std::min({times[0].value_or(0.0),
+                       times[1].value_or(0.0),
+                       times[2].value_or(0.0)});
+  }
+  constexpr double apart_tol = 1e-6;
+  int extra = 0;
+  const auto add_window =
+      [&](std::size_t first, std::size_t last, bool warm_excluded)
+  {
+    std::size_t s = first;
+    while (s < last) {
+      auto row =
+          SparseRow {
+              .pin_scale = true,  // pure commitment logic
+              .class_name = Element::class_name.full_name(),
+              .constraint_name = StartupTypeGuardName,
+              .variable_uid = uid(),
+              .context = make_block_context(
+                  scenario.uid(), stage.uid(), rep_buid, extra),
+          }
+              .less_equal(1.0);
+      row[type_cols[2]] = 1.0;
+      if (warm_excluded) {
+        row[type_cols[1]] = 1.0;
+      }
+      // Hours between the start of the period and that of the run's first
+      // (nearest) one.
+      double dist = 0.0;
+      const std::size_t run = s;
+      for (; s < last; ++s) {
+        if (s > run) {
+          dist += back[s].hours;
+        }
+        if (s > run + 1 && dist >= apart - apart_tol) {
+          break;  // a second stop fits from here on: next run
+        }
+        if (const auto wcol = back[s].wcol) {
+          row[*wcol] = 1.0;
+        }
+      }
+      std::ignore = lp.add_row(std::move(row));
+      ++extra;
+    }
+  };
+  add_window(0, hot_periods, true);
+  add_window(hot_periods, back.size(), false);
+}
+
+void CommitmentLP::add_min_up_by_type_rows(
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    LinearProblem& lp,
+    std::span<const size_t> period_starts,
+    std::span<const double> period_real,
+    const BIndexHolder<ColIndex>& ucols,
+    std::span<const CommitmentCrossPeriod> history,
+    bool cyclic)
+{
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  const auto& blocks = stage.blocks();
+  const auto nperiods = period_starts.size();
+  const auto times = commitment().min_up_times();
+
+  // Hot / warm / cold start columns of every period of the stage.
+  std::vector<std::array<ColIndex, 3>> type_cols;
+  type_cols.reserve(nperiods);
+  for (const auto pstart : period_starts) {
+    const auto buid = blocks[pstart].uid();
+    type_cols.push_back({
+        hot_start_cols_.at(st_key).at(buid),
+        warm_start_cols_.at(st_key).at(buid),
+        cold_start_cols_.at(st_key).at(buid),
+    });
+  }
+
+  // u_p − Σ_k Σ_{s : hours(s → p) < T_k} y_{k,s} ≥ 0: a start of type k
+  // keeps the unit on over every period that begins less than T_k hours
+  // after it.  At most one of the starts in the row can be 1 (the first
+  // one forbids the next until its window has passed), so one row per
+  // period replaces one per start and it is the tight form of Rajan &
+  // Takriti (2005), split by start type.
+  BIndexHolder<RowIndex> rows;
+  map_reserve(rows, nperiods);
+  for (std::size_t p = 0; p < nperiods; ++p) {
+    const auto buid = blocks[period_starts[p]].uid();
+    auto row =
+        SparseRow {
+            .class_name = Element::class_name.full_name(),
+            .constraint_name = MinUpTimeName,
+            .variable_uid = uid(),
+            .context = make_block_context(scenario.uid(), stage.uid(), buid),
+        }
+            .greater_equal(0.0);
+    row[ucols.at(buid)] = 1.0;
+    const std::size_t in_stage = cyclic ? nperiods - 1 : p;
+    const std::size_t max_back = in_stage + (cyclic ? 0 : history.size());
+    bool binding = false;
+    for (std::size_t k = 0; k < times.size(); ++k) {
+      row[type_cols[p][k]] = -1.0;
+      const double limit = times.at(k).value_or(0.0) - commitment_carry_tol;
+      double hours = 0.0;  // from the start of period p − s to period p
+      for (std::size_t s = 1; s <= max_back; ++s) {
+        const auto q = (p + nperiods - std::min(s, in_stage)) % nperiods;
+        const auto* earlier =
+            s > in_stage ? &history[history.size() - (s - in_stage)] : nullptr;
+        hours += earlier != nullptr ? earlier->hours : period_real[q];
+        if (hours >= limit) {
+          break;
+        }
+        if (earlier == nullptr) {
+          row[type_cols[q][k]] = -1.0;
+          binding = true;
+        } else if (earlier->start_type_cols) {
+          row[(*earlier->start_type_cols)[k]] = -1.0;
+          binding = true;
+        }
+      }
+    }
+    // Only the start of the period itself: v ≤ u, implied by C1 and C3.
+    if (binding) {
+      rows[buid] = lp.add_row(std::move(row));
+    }
+  }
+  if (!rows.empty()) {
+    min_up_time_rows_[st_key] = std::move(rows);
+  }
+
+  // The next linked stage continues the windows of this one.
+  if (const auto it = cross_tails_.find(st_key); it != cross_tails_.end()) {
+    auto& kept = it->second.history;
+    for (std::size_t p = nperiods, i = kept.size(); p > 0 && i > 0; --p, --i) {
+      kept[i - 1].start_type_cols = type_cols[p - 1];
+    }
+  }
+}
+
 const CommitmentCrossTail* CommitmentLP::cross_stage_prev(
     const SystemContext& sc,
     const ScenarioLP& scenario,
@@ -4270,7 +4593,7 @@ void CommitmentLP::warn_carry_cut(const StageLP& stage,
       on ? 1 : 0,
       std::abs(c.initial_hours.value_or(0.0)),
       on ? "min_up_time" : "min_down_time",
-      (on ? c.min_up_time : c.min_down_time).value_or(0.0),
+      (on ? c.initial_min_up_time() : c.min_down_time).value_or(0.0),
       on ? "ON" : "OFF",
       hours_left,
       why,

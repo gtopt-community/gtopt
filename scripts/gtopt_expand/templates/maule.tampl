@@ -512,7 +512,7 @@ constraint maule_ledger_compensacion "Ledger: compensation bucket depletes with 
 {% set fr_name = 'retiro_' + district.name[3:] if district.name.startswith('Rie') else district.name %}
 {% if not district.river_offtake | default(false) %}
 constraint dist_{{ fr_name }} "{{ fr_name }}: {{ district.percentage }}% of the Res. 105 delivery (PLP entregas de riego)":
-  flow_right('{{ fr_name }}').flow{% if district.has_slack %} + flow_right('deficit_{{ fr_name[7:] if fr_name.startswith('retiro_') else fr_name }}').flow{% endif %} = {{ district.percentage / 100.0 }} * flow_right('maule_resolucion_105').flow;
+  flow_right('{{ fr_name }}').flow{% if district.has_slack %} + flow_right('deficit_{{ fr_name[7:] if fr_name.startswith('retiro_') else fr_name }}').flow{% endif %} = {{ district.percentage / 100.0 }} * flow_right('maule_resolucion_105').flow{% if district.dry_stages | default([]) %}, for(stage in {{ '{' }}{{ district.wet_stages | join(', ') }}{{ '}' }}){% endif %};
 {% endif %}
 {% if district.anchor_flow_right is defined and enable_physical_anchoring | default(true) %}
 constraint dist_anclaje_{{ fr_name }} "{{ fr_name }}: physical offtake = delivered flow":
@@ -529,6 +529,20 @@ constraint dist_anclaje_{{ fr_name }} "{{ fr_name }}: physical offtake = deliver
 constraint maule_armerillo_105 "IQA105: qa105 <= qarmr (Armerillo = hoya + Invernada + Maule{{ ' - qmne - qmoe' if descuenta_elec_armerillo | default(false) }})" scope stage:
   {{ S("flow_right('maule_resolucion_105').flow") }}{{ savings_armerillo_lhs | default('') }} <= {{ S(anchor_gen_ref_invernada) }}{% if outlet_ref_invernada is defined %} + {{ S(outlet_ref_invernada) }}{% endif %}{% if seepage_ref_invernada is defined %} + {{ S("seepage('" ~ seepage_ref_invernada ~ "').flow") }}{% endif %}{% if anchor_spill_ref_invernada is defined %} + {{ S(anchor_spill_ref_invernada) }}{% endif %}{% if _drain_invernada %} + cuenta_vertimiento * {{ S(drain_ref_invernada) }}{% endif %} + {{ S(anchor_gen_ref_maule) }}{% if anchor_spill_ref_maule is defined %} + {{ S(anchor_spill_ref_maule) }}{% endif %}{% if _drain_maule %} + cuenta_vertimiento * {{ S(drain_ref_maule) }}{% endif %}{{ _hoya.t }}{% if _options %} - descuenta_elec * {{ S("flow_right('maule_gasto_normal_elec').flow") }} - descuenta_elec * {{ S("flow_right('maule_gasto_ordinario_elec').flow") }}{% elif descuenta_elec_armerillo | default(false) %} - {{ S("flow_right('maule_gasto_normal_elec').flow") }} - {{ S("flow_right('maule_gasto_ordinario_elec').flow") }}{% endif %}{{ savings_armerillo_rhs | default('') }};
 {% endif %}
+{%- if offtakes_available | default(false) %}
+constraint maule_res105_entrega "Res. 105 delivery >= the smaller of the right and the water available for it (operation table maule_exigible)" scope stage:
+  {{ S("flow_right('maule_resolucion_105').flow") }} >= {{ S("flow_right('maule_res105_exigible').flow") }};
+constraint maule_armerillo_entrega "Res. 105: the water that passes Armerillo goes to the irrigators up to their right (maule_exigible.q_exceso: what it may leave out)" scope stage:
+  {{ river_offtake_rest | round(6) }} * {{ S("flow_right('maule_resolucion_105').flow") }}{{ savings_entrega_lhs | default('') }} + {{ S("flow_right('maule_armerillo_exceso').flow") }} >= {{ S(anchor_gen_ref_invernada) }}{% if outlet_ref_invernada is defined %} + {{ S(outlet_ref_invernada) }}{% endif %}{% if seepage_ref_invernada is defined %} + {{ S("seepage('" ~ seepage_ref_invernada ~ "').flow") }}{% endif %} + {{ S(anchor_gen_ref_maule) }}{{ _hoya.t }}{% if _options %} - descuenta_elec * {{ S("flow_right('maule_gasto_normal_elec').flow") }} - descuenta_elec * {{ S("flow_right('maule_gasto_ordinario_elec').flow") }}{% elif descuenta_elec_armerillo | default(false) %} - {{ S("flow_right('maule_gasto_normal_elec').flow") }} - {{ S("flow_right('maule_gasto_ordinario_elec').flow") }}{% endif %}{{ savings_entrega_rhs | default('') }};
+{%- if irrigation_reserve | default(false) %}
+constraint invernada_reserva_riego "La Invernada only releases what is above the water kept for the irrigation of the season (operation table maule_exigible), not an agreement rule" scope stage:
+  {{ S(anchor_gen_ref_invernada) }}{% if outlet_ref_invernada is defined %} + {{ S(outlet_ref_invernada) }}{% endif %} <= {{ S("flow_right('invernada_descarga_libre').flow") }};
+{%- endif %}
+{%- if convenio_stages | default([]) %}
+constraint maule_convenio_entrega "1947 curve above the Res. 105 one: Armerillo gets the rest of the water available for it" scope stage:
+  {{ S("flow_right('maule_convenio_exigible').flow") }} <= {{ S(anchor_gen_ref_invernada) }}{% if outlet_ref_invernada is defined %} + {{ S(outlet_ref_invernada) }}{% endif %}{% if seepage_ref_invernada is defined %} + {{ S("seepage('" ~ seepage_ref_invernada ~ "').flow") }}{% endif %} + {{ S(anchor_gen_ref_maule) }}{% set _hoya2 = namespace(t="") %}{% for ref in hoya_flow_refs | default([]) %}{% set _hoya2.t = _hoya2.t ~ " + " ~ S("flow('" ~ ref ~ "').flow") %}{% endfor %}{{ _hoya2.t }}, for(stage in {{ '{' }}{{ convenio_stages | join(', ') }}{{ '}' }});
+{%- endif %}
+{%- endif %}
 {%- if (irrigation_variant | default({})).get('maule_flow_caps') == 'plp' %}
 constraint maule_tope_elec_normal_prom "IQMNEH: stage-average normal electric flow <= GastoElecDiaMax" scope stage:
   {{ S("flow_right('maule_gasto_normal_elec').flow") }} <= {{ S("flow_right('maule_tope_elec_normal').flow") }};
@@ -537,7 +551,9 @@ constraint maule_tope_elec_ordinario_prom "IQMOEH: stage-average ordinary electr
 {%- endif %}
 {% if irrigation_sign_form_resolved | default('legacy') == 'balance_cost' %}constraint maule_riego_cargado "IQDRAH: Maule irrigation qmnr + qmor + u = qdrah (balance_cost: u priced, qdrah not)" scope stage:
   {{ S("flow_right('maule_gasto_normal_riego').flow") }} + {{ S("flow_right('maule_gasto_ordinario_riego').flow") }} + {{ S("flow_right('maule_riego_no_cargado').flow") }} = {{ S("flow_right('maule_deficit_riego').flow") }};
-{% if maule_riego_entregado | default(false) %}constraint maule_riego_servido "balance_cost: carrier of qmnr + qmor (shortfall below the art. 2 curve)" scope stage:
+{% if convenio_stages | default([]) and not offtakes_available | default(false) %}constraint maule_deficit_convenio_105 "1947 deficit above the Res. 105 shortfall (one price for one shortage)" scope stage:
+  {{ S("flow_right('maule_riego_no_cargado').flow") }} + {{ S("flow_right('maule_resolucion_105').flow") }} - {{ S("flow_right('maule_deficit_convenio').flow") }} - {{ S("flow_right('maule_res105_curva').flow") }} <= 0, for(stage in {{ '{' }}{{ convenio_stages | join(', ') }}{{ '}' }});
+{% endif %}{% if maule_riego_entregado | default(false) %}constraint maule_riego_servido "balance_cost: carrier of qmnr + qmor (shortfall below the art. 2 curve)" scope stage:
   {{ S("flow_right('maule_gasto_normal_riego').flow") }} + {{ S("flow_right('maule_gasto_ordinario_riego').flow") }} = {{ S("flow_right('maule_riego_entregado').flow") }};
 {% endif %}{% else %}constraint maule_riego_cargado "IQDRAH: Maule irrigation qmnr + qmor <= qdrah" scope stage:
   {{ S("flow_right('maule_gasto_normal_riego').flow") }} + {{ S("flow_right('maule_gasto_ordinario_riego').flow") }} <= {{ S("flow_right('maule_deficit_riego').flow") }};
@@ -573,7 +589,7 @@ constraint maule_deficit_tope "1947 art. 2/3: qdrah <= QDefRiego (the lake only 
 constraint maule_cota_425_anclaje "Cota 425: COLBUN extraction open only above Vol425":
   waterway('{{ extraction_ref_425 }}').flow <= flow_right('maule_cota_425').flow;
 {% endif %}
-{% if anchor_gen_ref_canelon is defined and costo_canelon | default(0) > 0 %}
+{% if anchor_gen_ref_canelon is defined and costo_canelon | default(0) > 0 and (irrigation_variant | default({})).get('maule_canelon_cost') != 'none' %}
 constraint maule_canelon_anclaje "BCanelon: priced intake = its generation flow":
   flow_right('maule_bocatoma_canelon').flow = {{ anchor_gen_ref_canelon }};
 {% endif %}

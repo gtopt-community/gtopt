@@ -243,14 +243,26 @@ void RunManifest::begin_run()
 
 void RunManifest::enable()
 {
-  if (m_enabled_.exchange(true, std::memory_order_acq_rel)) {
-    return;
+  if (enable_inputs()) {
+    record_binary();
   }
+}
+
+bool RunManifest::enable_inputs()
+{
+  if (m_enabled_.exchange(true, std::memory_order_acq_rel)) {
+    return false;
+  }
+  hash_pending();
+  return true;
+}
+
+void RunManifest::record_binary()
+{
   const auto exe = platform::executable_path();
   if (!exe.empty()) {
     record_process_input(manifest_role::binary, exe);
   }
-  hash_pending();
 }
 
 void RunManifest::record(std::string_view role,

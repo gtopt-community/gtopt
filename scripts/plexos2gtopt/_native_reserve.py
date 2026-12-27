@@ -732,6 +732,7 @@ class _Builder:  # pylint: disable=too-many-instance-attributes
         # Inertia reference power: the commitment's minimum stable level
         # (``Commitment.pmin``, the floor when committed), else Pmin.
         self._pmin = {g.name: g.pmin for g in case.generators}
+        self._pmax = {g.name: max((g.pmax, *g.pmax_profile)) for g in case.generators}
         for c in case.commitments:
             floor = max((c.pmin, *c.pmin_profile))
             if floor > 0.0:
@@ -1203,7 +1204,9 @@ class _Builder:  # pylint: disable=too-many-instance-attributes
         status; ``endogenous``: the dispatch-based provision)."""
         zone = DEFAULT_INERTIA_DV
         for gen, hs in self._inertia_units(inertia_def):
-            p_ref = _inertia_ref_power(self._pmin.get(gen, 0.0))
+            p_ref = _inertia_ref_power(
+                self._pmin.get(gen, 0.0), self._pmax.get(gen, 0.0)
+            )
             self.inertia_provisions.append(
                 InertiaProvisionSpec(
                     name=f"inertia_{gen}",
@@ -1615,7 +1618,7 @@ class _Builder:  # pylint: disable=too-many-instance-attributes
 
     def _add_inertia_provision(self, gen: str, zone: str, hs: float) -> None:
         """Count ``H·S`` of ``gen`` in ``zone`` (sharing a same-factor one)."""
-        p_ref = _inertia_ref_power(self._pmin.get(gen, 0.0))
+        p_ref = _inertia_ref_power(self._pmin.get(gen, 0.0), self._pmax.get(gen, 0.0))
         pf = hs / p_ref
         for i, p in enumerate(self.inertia_provisions):
             if p.generator == gen and math.isclose(p.provision_factor, pf):
@@ -1912,7 +1915,7 @@ def _single_direction(prov: Sequence[Term]) -> bool:
     )
 
 
-def _inertia_ref_power(pmin: float) -> float:
+def _inertia_ref_power(pmin: float, pmax: float = 0.0) -> float:
     """Reference power ``P_ref`` [MW] of an inertia provision.
 
     ``r <= min(p, P_ref)`` with ``P_ref = Pmin`` (gtopt's own default,
@@ -1922,9 +1925,12 @@ def _inertia_ref_power(pmin: float) -> float:
     counts ``H·S·p/Pmin`` only.  (A smaller ``P_ref`` counts the full
     ``H·S`` from the first MW: in an LP relaxation, where units run below
     ``Pmin``, that inflated the CEN 2026-11-07 day-1 inertia 2.6x.)
-    Units without ``Pmin`` use 1 MW.
+    Units without ``Pmin`` use 1 MW.  A known ``Pmax`` (> 0) is an upper
+    limit: with a larger ``P_ref`` the unit could never count all its
+    ``H·S``.
     """
-    return pmin if pmin > 0.0 else _INERTIA_REF_MW
+    p_ref = pmin if pmin > 0.0 else _INERTIA_REF_MW
+    return min(p_ref, pmax) if pmax > 0.0 else p_ref
 
 
 def _pad(values: tuple[float, ...], n: int) -> list[float]:

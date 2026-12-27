@@ -390,7 +390,7 @@ struct PlanningOptions
    *
    * Exposes the user-facing @c LpMatrixOptions fields as a JSON
    * sub-object (`json_lp_matrix_options.hpp`; docs/planning-options.md
-   * lists them).  The coefficient epsilons (`eps`, `stats_eps`) and the
+   * lists them).  The coefficient epsilon (`eps`) and the
    * name flags are internal and have no JSON key:
    *
    * ```json

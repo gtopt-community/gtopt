@@ -51,6 +51,7 @@
 #include <gtopt/memory_compress.hpp>
 #include <gtopt/pricing_mode.hpp>
 #include <gtopt/sddp_enums.hpp>
+#include <gtopt/solution_check.hpp>
 #include <gtopt/solver_backend.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_stats.hpp>
@@ -2115,6 +2116,52 @@ public:
    */
   [[nodiscard]] double get_obj_value_raw() const;
 
+  /// Lower bound of the optimum given by the last `initial_solve` /
+  /// `resolve`, in physical cost units like `get_obj_value()` (whatever
+  /// ran after it: a fixed-integer pass keeps the MIP's bound).
+  ///
+  /// Read from the backend right after the solve, so it is the same in
+  /// every low-memory mode and survives `release_backend()`.  Empty when
+  /// there is none: the backend reports none
+  /// (`SolverBackend::best_bound`), the model was infeasible, the bound was
+  /// above the objective (warned and refused), or the solve was made with
+  /// the integers fixed (`mip_fixed()`: the bound of a restricted
+  /// problem).  A caller that restricts the LP by hand (column bounds)
+  /// sets the bound of the full problem itself (`set_best_bound`).
+  [[nodiscard]] const std::optional<SolverBound>& best_bound() const noexcept
+  {
+    return m_best_bound_;
+  }
+
+  /// Replace `best_bound()` (physical units; empty drops it), until the
+  /// next solve.
+  void set_best_bound(std::optional<SolverBound> bound) noexcept
+  {
+    m_best_bound_ = bound;
+  }
+
+  /// Whether the last solve, or a fixed-integer pass after it, was
+  /// accepted at a relaxed tolerance
+  /// (`SolverBackend::accepted_relaxed_tolerance`); empty: unknown.
+  [[nodiscard]] std::optional<bool> accepted_relaxed_tolerance() const noexcept
+  {
+    return m_relaxed_tolerance_;
+  }
+
+  /// Objective, lower bound and gap of the solution this LP publishes.
+  struct SolutionBound
+  {
+    /// Physical objective of the published solution; empty when there is
+    /// none, or its objective is unknown (an unpolished incumbent).
+    std::optional<double> objective {};
+    std::optional<SolverBound> best_bound {};
+    /// `objective` to `best_bound`; empty when either is.
+    std::optional<BoundGap> gap {};
+    std::optional<bool> relaxed_tolerance {};
+  };
+  /// What `solution.csv` and `solver_status.json` publish for this LP.
+  [[nodiscard]] SolutionBound solution_bound() const;
+
   /// Accumulate a physical-scale constant onto the LP objective.
   ///
   /// Counterpart to `LinearProblem::add_obj_constant` for callers
@@ -2593,6 +2640,28 @@ public:
    * @return True if optimal solution found, false otherwise
    */
   [[nodiscard]] bool is_optimal() const;
+
+  /// Read the reduced costs of the last LP and tell whether they are
+  /// usable (finite and below the solver's infinity).  Also true when there
+  /// are none to check: a MIP, or an incumbent published without duals
+  /// (`duals_unavailable()`).  A caller about to build something on them calls
+  /// this first: when it returns false the solution is refused, so
+  /// `is_optimal()` is false too and the getters return empty views.
+  /// Already known, and free, except for the first call after a solve
+  /// under `LowMemoryMode::off`.
+  [[nodiscard]] bool has_finite_reduced_costs() const;
+
+  /// The same for the row duals.
+  [[nodiscard]] bool has_finite_row_duals() const;
+
+  /// Both of the above.
+  [[nodiscard]] bool has_finite_duals() const
+  {
+    return has_finite_reduced_costs() && has_finite_row_duals();
+  }
+
+  /// The error of a solve whose solution was refused after it returned.
+  [[nodiscard]] Error refused_solution_error() const;
 
   /**
    * @brief Checks if the problem is dual infeasible
@@ -3433,7 +3502,7 @@ public:
   {
     // Bailed dual recovery: no reduced costs exist for the preserved
     // MIP primal — empty view (see `duals_unavailable()`).
-    if (m_duals_unavailable_) {
+    if (m_duals_unavailable_ || m_solution_refused_) {
       return {};
     }
     // Single source of truth: prefer the LI cache when populated.
@@ -3441,7 +3510,12 @@ public:
     if (const auto sp = m_cache_.col_cost(); !sp.empty()) {
       return sp;
     }
-    return {backend().reduced_cost(), static_cast<size_t>(get_numcols())};
+    const std::span<const double> live {backend().reduced_cost(),
+                                        static_cast<size_t>(get_numcols())};
+    if (!accept_live_duals(SolutionPart::reduced_cost, live)) {
+      return {};
+    }
+    return live;
   }
 
   /**
@@ -3474,7 +3548,7 @@ public:
   {
     // Bailed dual recovery: no reduced costs exist for the preserved
     // MIP primal — empty view (see `duals_unavailable()`).
-    if (m_duals_unavailable_) {
+    if (m_duals_unavailable_ || m_solution_refused_) {
       return {};
     }
     const auto n = get_numcols();
@@ -3488,7 +3562,13 @@ public:
               ScaledView::Op::divide,
               m_scale_objective_};
     }
-    return {backend().reduced_cost(),
+    const double* const live = backend().reduced_cost();
+    if (!accept_live_duals(SolutionPart::reduced_cost,
+                           {live, static_cast<size_t>(n)}))
+    {
+      return {};
+    }
+    return {live,
             n,
             m_scaling_.col_scales->data(),
             m_scaling_.col_scales->size(),
@@ -3831,7 +3911,7 @@ public:
     // A bailed dual-recovery pass preserved the MIP primal but has NO
     // duals for it — return empty (the emitters treat an empty span as
     // "not available") rather than the backend's MIP dual scratch.
-    if (m_duals_unavailable_) {
+    if (m_duals_unavailable_ || m_solution_refused_) {
       return {};
     }
     // Single source of truth: prefer the LI cache when populated.
@@ -3852,7 +3932,12 @@ public:
     if (m_backend_released_ || m_backend_ == nullptr) {
       return {};
     }
-    return {backend().row_price(), static_cast<size_t>(get_numrows())};
+    const std::span<const double> live {backend().row_price(),
+                                        static_cast<size_t>(get_numrows())};
+    if (!accept_live_duals(SolutionPart::row_dual, live)) {
+      return {};
+    }
+    return live;
   }
 
   /**
@@ -3895,7 +3980,7 @@ public:
   {
     // Bailed dual recovery: no duals exist for the preserved MIP
     // primal — empty view (see `duals_unavailable()`).
-    if (m_duals_unavailable_) {
+    if (m_duals_unavailable_ || m_solution_refused_) {
       return {};
     }
     const auto n = get_numrows();
@@ -3918,7 +4003,13 @@ public:
     if (m_backend_released_ || m_backend_ == nullptr) {
       return {};
     }
-    return {backend().row_price(),
+    const double* const live = backend().row_price();
+    if (!accept_live_duals(SolutionPart::row_dual,
+                           {live, static_cast<size_t>(n)}))
+    {
+      return {};
+    }
+    return {live,
             n,
             m_scaling_.row_scales->data(),
             m_scaling_.row_scales->size(),
@@ -4133,6 +4224,12 @@ public:
   {
     return m_stats_.min_col_name;
   }
+  /// Matrix, cost, RHS and bound ranges at flatten, with the names of the
+  /// extremes (cut rows not included).
+  [[nodiscard]] constexpr const LpRanges& lp_stats_ranges() const noexcept
+  {
+    return m_stats_.ranges;
+  }
   [[nodiscard]] constexpr const auto& lp_row_type_stats() const noexcept
   {
     return m_stats_.row_type_stats;
@@ -4262,6 +4359,38 @@ private:
   /// (and cached); reset at the start of every solve.  Keeps kappa to
   /// ONE backend query per solve (`query_solve_kappa`).
   bool m_solve_kappa_read_ {false};
+  /// See `best_bound` / `accepted_relaxed_tolerance`.
+  /// Mutable: a dual refused at its first read drops it.
+  mutable std::optional<SolverBound> m_best_bound_ {};
+  std::optional<bool> m_relaxed_tolerance_ {};
+
+  /// Read the bound and the tolerance verdict of the solve that just
+  /// ended; called before anything else touches the backend.
+  void capture_best_bound();
+
+  /// Take over the solution of the solve the backend just ran: snapshot it
+  /// into the LI cache (low-memory modes) and refuse it when it holds a
+  /// value no solution can have (`solution_check.hpp`).  Checked here: the
+  /// objective and the primal, and for an LP the reduced costs and row
+  /// duals the snapshot extracted.  Under `LowMemoryMode::off` nothing
+  /// extracted those yet: they are checked when first read
+  /// (`accept_live_duals`), or here with @p duals_wanted.
+  void accept_backend_solution(bool duals_wanted = false);
+
+  /// True when the problem the backend solved is an LP (no live integer
+  /// column or SOS2 set, or all of them fixed), so its duals mean something.
+  [[nodiscard]] bool backend_solved_lp() const;
+
+  /// Refuse the solution of the last solve: one error line, and from here
+  /// on it is not optimal, has no incumbent, no bound and no duals.
+  void refuse_solution(SolutionPart part,
+                       std::size_t index,
+                       double value) const noexcept;
+
+  /// Check @p values once per solve, at their first read from the live
+  /// backend; false when they (or the solution before them) are refused.
+  [[nodiscard]] bool accept_live_duals(
+      SolutionPart part, std::span<const double> values) const noexcept;
   mutable std::size_t m_kappa_queries_ {0};
 
   /// Read this solve's kappa from the backend once (nothing under
@@ -4342,6 +4471,15 @@ private:
   /// `clear_dual_recovery_bail_state()` at the start of every solve
   /// entry point.
   bool m_duals_unavailable_ {false};
+
+  /// The backend claims a solution that `accept_backend_solution` or a
+  /// dual getter refused.  Holds until the next solve is accepted or a
+  /// solution is installed.  Mutable (with the two below): the duals are
+  /// checked inside const getters.
+  mutable bool m_solution_refused_ {false};
+  /// The reduced costs / row duals of the last LP were not checked yet.
+  mutable bool m_col_cost_unchecked_ {false};
+  mutable bool m_row_dual_unchecked_ {false};
 
   /// Outcome of the last `polish_mip` (reset at every solve entry point).
   MipPolishOutcome m_last_mip_polish_ {};

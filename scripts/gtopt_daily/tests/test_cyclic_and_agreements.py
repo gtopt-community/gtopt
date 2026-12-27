@@ -15,9 +15,11 @@ import pytest
 
 from gtopt_daily.irrigation import add_daily_electric_limit
 from gtopt_daily.builder import BuildOptions, build_case, set_cyclic_reservoirs
+from gtopt_daily.calendar import LayoutOptions
 from gtopt_daily.coarsen import coarsen_case
 from gtopt_daily.irrigation import DAILY_ELECTRIC_ROW
 from gtopt_daily.main import DAILY_LEGACY_PROFILES, build_parser
+from gtopt_daily.pcp_overlay import OverlayReport, overlay_initial_states
 from gtopt_shared.case_files import load_case_planning
 
 from .synth import write_base
@@ -42,16 +44,110 @@ def test_pangue_is_circular_over_the_week(caplog: pytest.LogCaptureFixture) -> N
     with caplog.at_level(logging.WARNING):
         assert set_cyclic_reservoirs(system, 7, "week", "PANGUE") == ["PANGUE", "POND"]
     assert "PANGUE has a volume state" in caplog.text
+    assert "no initial volume" not in caplog.text
     pangue, pond, ralco = system["reservoir_array"]
     close = ["none"] * 6 + ["equal"]
     assert pangue == {
         "name": "PANGUE",
+        "eini": 5.0,
         "daily_cycle": True,
         "use_state_variable": False,
         "cycle_close": close,
     }
-    assert pond["cycle_close"] == close and "eini" not in pond
+    assert pond["cycle_close"] == close and pond["eini"] == 1.0
     assert ralco == {"name": "RALCO", "eini": 9.0}
+
+
+def test_plain_load_blocks_keep_the_volume_state(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A base with a state is not touched; a cyclic one takes it back."""
+    system = _reservoirs()
+    system["reservoir_array"].append(
+        {
+            "name": "PEHUENCHE",
+            "eini": 2.0,
+            "daily_cycle": True,
+            "use_state_variable": False,
+        }
+    )
+    names = "PANGUE,PEHUENCHE"
+    with caplog.at_level(logging.WARNING):
+        assert set_cyclic_reservoirs(system, 1, "week", names, [3]) == ["POND"]
+    pangue, *_, pehuenche = system["reservoir_array"]
+    assert pangue == {"name": "PANGUE", "eini": 5.0, "efin": 5.0}
+    assert pehuenche == {"name": "PEHUENCHE", "eini": 2.0}
+    assert "PANGUE, PEHUENCHE: NOT CYCLIC" in caplog.text
+    assert "--daily-cycle-reservoirs none" in caplog.text
+    # no listed reservoir in the case: nothing to say
+    caplog.clear()
+    set_cyclic_reservoirs(_reservoirs(), 1, "week", "RAPEL", [3])
+    assert "NOT CYCLIC" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("typical_base", "layout", "cyclic"),
+    [
+        (True, {}, True),
+        (False, {}, False),
+        (False, {"mode": "legacy"}, False),
+        (False, {"mode": "months"}, True),
+        (False, {"mode": "months", "month_blocks": "plp"}, False),
+        (True, {"mode": "months", "month_blocks": "plp"}, True),
+    ],
+)
+def test_cyclic_by_the_stages_of_the_case(
+    tmp_path: Path, typical_base: bool, layout: dict[str, Any], cyclic: bool
+) -> None:
+    """The load blocks of the PLP base follow a day only when the base says
+    so; a typical-day grid always does."""
+    path = write_base(tmp_path / "b")
+    case = json.loads(path.read_text())
+    rsv = case["system"]["reservoir_array"][0]
+    if typical_base:
+        for stage in case["simulation"]["stage_array"]:
+            stage["period_hours"] = 24.0
+    path.write_text(json.dumps(case))
+    opts = BuildOptions(
+        name="t",
+        layout=LayoutOptions(**layout),
+        month_shapes="plp",
+        daily_cycle_reservoirs=rsv["name"],
+    )
+    rep = build_case(tmp_path / "b", tmp_path / "o", DAY, None, opts)
+    assert rep["cyclic_reservoirs"] == ([rsv["name"]] if cyclic else [])
+    new = json.loads((tmp_path / "o" / "t.json").read_text())
+    pond = new["system"]["reservoir_array"][0]
+    assert pond["eini"] == rsv["eini"]
+    assert ("daily_cycle" in pond) == cyclic
+
+
+def test_base_without_the_initial_volume_warns(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A base converted before the volume was kept: the level stays free."""
+    system = {"reservoir_array": [{"name": "PANGUE", "daily_cycle": True}]}
+    with caplog.at_level(logging.WARNING):
+        set_cyclic_reservoirs(system, 7, "week", "PANGUE")
+    assert "PANGUE has no initial volume" in caplog.text
+
+
+def test_cyclic_volume_when_the_pcp_case_has_none() -> None:
+    """The PCP volume when the PCP case has one, else that of the base."""
+    base = _reservoirs()
+    pcp = {
+        "system": {
+            "reservoir_array": [
+                {"name": "PANGUE", "emin": 0.0, "emax": 9.0},
+                {"name": "RALCO", "emin": 0.0, "emax": 9.0, "eini": 7.0},
+            ]
+        }
+    }
+    report = OverlayReport()
+    overlay_initial_states(pcp, base, {}, report)
+    pangue, _, ralco = base["reservoir_array"]
+    assert (pangue["eini"], ralco["eini"]) == (5.0, 7.0)
+    assert any("PANGUE: no initial volume in the PCP" in n for n in report.notes)
 
 
 def test_equal_keeps_the_close_per_stage_and_none_the_base() -> None:

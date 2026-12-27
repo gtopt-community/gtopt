@@ -182,7 +182,9 @@ enum class DroppedTermKind : std::uint8_t
   inactive,  ///< element inactive at this stage
   prev_first_block,  ///< `prev(...)` / `_prev` at the stage's first block
   block_omitted,  ///< column registered at this stage, not this block
-  zero_capacity,  ///< pmax / lmax / tmax / fmin = fmax = 0 at this block
+  /// pmax / lmax / tmax / fmin = fmax = 0 at this block, of the element or
+  /// of the one that gives its capacity (the unit of a provision)
+  zero_capacity,
   not_materialised,  ///< attribute never built for this element so far
   /// The element is ACTIVE here and its column for this attribute was
   /// registered at an earlier stage of this LP, but not at this one: a

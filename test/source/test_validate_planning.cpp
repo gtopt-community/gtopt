@@ -1087,6 +1087,41 @@ TEST_CASE(  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
+    "validate_planning - seepage of zero up to rounding does not warn")
+{
+  // f(V) = -7.7963 + 0.0118 V is zero at the break-point of the data; in
+  // floating point it is about -9e-16 m3/s, below fmin = 0.
+  constexpr double volume = 660.7033898305084;
+  auto p = make_minimal_with_reservoir_and_waterway();
+  p.system.reservoir_array.front().emin = volume;
+  const auto warns = [&p](double constant)
+  {
+    p.system.reservoir_seepage_array = {
+        {
+            .uid = Uid {1},
+            .name = "seep1",
+            .waterway = Uid {1},
+            .reservoir = Uid {1},
+            .segments =
+                {
+                    {
+                        .volume = volume,
+                        .slope = 0.0118,
+                        .constant = constant,
+                    },
+                },
+        },
+    };
+    return std::ranges::any_of(
+        validate_planning(p).warnings,
+        [](const auto& w)
+        { return w.contains("seep1") && w.contains("fmin"); });
+  };
+  CHECK_FALSE(warns(-7.7963));
+  CHECK(warns(-7.7964));  // 1e-4 m3/s below fmin is a real violation
+}
+
+TEST_CASE(  // NOLINT
     "validate_planning - seepage segment above waterway fmax warns")
 {
   auto p = make_minimal_with_reservoir_and_waterway();

@@ -59,6 +59,12 @@ Pass ``CASE_DIR <dir>`` to read the case from ``<dir>`` instead of
 ``${CASES_DIR}/<case>`` (e.g. a case of the external case repository
 found with ``gtopt_find_external_case``).
 
+Pass ``BOTH_LP_MODES`` when the goldens hold reduced costs or duals of
+columns that ``lp_reduction`` leaves out (a solar unit at night).  The
+goldens are then checked with ``--no-lp-reduction``, and the tests
+``e2e_<case>_reduced_*`` run the default (reduced) LP against the
+objective and the ``*_sol`` files.
+
 #]=======================================================================]
 
 include_guard(GLOBAL)
@@ -84,7 +90,7 @@ function(_gtopt_e2e_no_golden_allowed case_name out_var)
 endfunction()
 
 function(add_e2e_case case_name system_json)
-  cmake_parse_arguments(ARG "" "CASE_DIR" "LABELS" ${ARGN})
+  cmake_parse_arguments(ARG "BOTH_LP_MODES" "CASE_DIR" "LABELS" ${ARGN})
 
   # Resolve the gtopt binary reference.  Prefer GTOPT_EXECUTABLE_FILE (may
   # be a genex like $<TARGET_FILE:gtoptStandalone> or a literal path);
@@ -125,6 +131,11 @@ function(add_e2e_case case_name system_json)
       "integration_test/e2e_no_golden.txt")
   endif()
 
+  set(lp_mode_args "")
+  if(ARG_BOTH_LP_MODES)
+    set(lp_mode_args "-DEXTRA_ARGS=--no-lp-reduction")
+  endif()
+
   # Test 1: run gtopt on the case and produce output
   add_test(
     NAME e2e_${case_name}_solve
@@ -133,6 +144,7 @@ function(add_e2e_case case_name system_json)
       -DINPUT_FILE=${input_file}
       -DOUTPUT_DIR=${test_output}
       -DWORKING_DIR=${case_dir}
+      ${lp_mode_args}
       -P ${CMAKE_SCRIPTS_DIR}/run_gtopt.cmake
     WORKING_DIRECTORY "${case_dir}"
   )
@@ -198,5 +210,44 @@ function(add_e2e_case case_name system_json)
       set_tests_properties(e2e_${case_name}_compare_${test_suffix}
         PROPERTIES LABELS "${ARG_LABELS}")
     endif()
+  endforeach()
+
+  if(NOT ARG_BOTH_LP_MODES)
+    return()
+  endif()
+
+  # The default (reduced) LP: same objective and solution.
+  set(reduced_output "${test_output}_reduced")
+  add_test(
+    NAME e2e_${case_name}_reduced_solve
+    COMMAND ${CMAKE_COMMAND}
+      -DGTOPT_BINARY=${GTOPT_EXECUTABLE_FILE}
+      -DINPUT_FILE=${input_file}
+      -DOUTPUT_DIR=${reduced_output}
+      -DWORKING_DIR=${case_dir}
+      -DEXTRA_ARGS=--lp-reduction
+      -P ${CMAKE_SCRIPTS_DIR}/run_gtopt.cmake
+    WORKING_DIRECTORY "${case_dir}"
+  )
+  set_tests_properties(e2e_${case_name}_reduced_solve
+    PROPERTIES SKIP_RETURN_CODE 77 LABELS "${ARG_LABELS}")
+  foreach(csv_file ${expected_csvs})
+    if(NOT csv_file MATCHES "(^solution|_sol(_s[0-9]+)?)\\.csv$")
+      continue()
+    endif()
+    string(REPLACE "/" "_" test_suffix "${csv_file}")
+    string(REPLACE ".csv" "" test_suffix "${test_suffix}")
+    add_test(
+      NAME e2e_${case_name}_reduced_compare_${test_suffix}
+      COMMAND ${CMAKE_COMMAND}
+        -DACTUAL_FILE=${reduced_output}/${csv_file}
+        -DEXPECTED_FILE=${expected_dir}/${csv_file}
+        -DCASE_DIR=${case_dir}
+        -DCSV_REL_PATH=${csv_file}
+        -P ${CMAKE_SCRIPTS_DIR}/compare_csv.cmake
+    )
+    set_tests_properties(e2e_${case_name}_reduced_compare_${test_suffix}
+      PROPERTIES DEPENDS e2e_${case_name}_reduced_solve SKIP_RETURN_CODE 77
+                 LABELS "${ARG_LABELS}")
   endforeach()
 endfunction()

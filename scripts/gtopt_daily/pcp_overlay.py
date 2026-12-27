@@ -635,9 +635,10 @@ def overlay_commitments(
     sched: dict[str, list[pd.DataFrame]] = {}
     skipped = []
     for uid, c in enumerate(pcp["system"].get("commitment_array", []), start=1):
-        tgt = gen_map.get(str(c["generator"]))
+        # configuration and machine commitments have no generator
+        tgt = gen_map.get(str(c.get("generator", "")))
         if tgt is None:
-            skipped.append(str(c["generator"]))
+            skipped.append(str(c.get("generator", c["name"])))
             continue
         new: dict[str, Any] = {
             "uid": uid,
@@ -857,6 +858,12 @@ def overlay_initial_states(
     report.notes.extend(
         f"reservoir {n}: no PCP state, keeps the base eini (base start date)"
         for n in rmap.unmatched_target
+    )
+    report.notes.extend(
+        f"reservoir {tgt}: no initial volume in the PCP case, keeps the base "
+        "eini (base start date)"
+        for r in pres
+        if r.get("eini") is None and (tgt := rmap.get(r["name"])) is not None
     )
     pbat = pcp["system"].get("battery_array", [])
     bbat = base_sys.get("battery_array", [])

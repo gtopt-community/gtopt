@@ -271,6 +271,8 @@ SimulationLP::SimulationLP(const Simulation& simulation,
     m_arrow_index_cache_ = std::move(shared_index_cache);
   }
 
+  m_terminal_alpha_scenarios_.resize(m_scene_array_.size(), 1);
+
   // Populate the (scenario_uid → scene_index) lookup by iterating each
   // scene's scenario list.  Scenes partition scenarios by construction
   // (see Simulation/Scene.first_scenario / count_scenario), so every

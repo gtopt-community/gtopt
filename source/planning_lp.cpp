@@ -4709,14 +4709,18 @@ void PlanningLP::write_out()
       // is written, so the row says so instead of `unknown`.  The objective
       // is the one the polish recorded before its fixed LP failed; without
       // a polish it is not reliably cached in every low_memory mode (NaN).
-      double obj_value = optimal ? li.get_obj_value()
-                                 : std::numeric_limits<double>::quiet_NaN();
+      const auto sol = li.solution_bound();
+      const double obj_value =
+          sol.objective.value_or(std::numeric_limits<double>::quiet_NaN());
       if (!optimal && li.has_usable_solution()) {
         status = solution_status_limit_incumbent;
-        if (polish.bailed) {
-          obj_value = polish.incumbent_obj;
-        }
       }
+      // The bound of one SDDP cell (subproblem plus cuts) says nothing about
+      // the policy; the run's gap is in `gap`.
+      const bool with_bound =
+          m_options_.method_type_enum() == MethodType::monolithic;
+      const auto bound = with_bound ? sol.best_bound : std::nullopt;
+      const auto bgap = with_bound ? sol.gap : std::nullopt;
       rows.push_back({
           .scene_uid = system.scene().uid(),
           .phase_uid = system.phase().uid(),
@@ -4735,6 +4739,14 @@ void PlanningLP::write_out()
           .solve_calls = li.solver_stats().total_solve_calls(),
           .infeasible_count = li.solver_stats().infeasible_count,
           .scale_objective = li.scale_objective(),
+          .best_bound =
+              bound.transform([](const SolverBound& b) { return b.value; }),
+          .bound_gap_abs =
+              bgap.transform([](const BoundGap& g) { return g.abs; }),
+          .bound_gap = bgap.and_then([](const BoundGap& g) { return g.rel; }),
+          .bound_approximate = bound.has_value() && bound->approximate,
+          .relaxed_tolerance =
+              with_bound ? sol.relaxed_tolerance : std::optional<bool> {},
           .gtopt_version = build.version,
           .gtopt_revision = build.git_revision,
       });

@@ -1102,6 +1102,7 @@ A stage groups consecutive blocks into a planning/investment period.
 | `sampling`       | string  | —     | No       | `"block"` (default: a value holds constant over its block) or `"point"` (values are samples AT `Block.time`, required and increasing; durations are quadrature weights). Point stages integrate storage between nodes (`storage_integration`: `lg4_pos` for reservoirs, `block` for batteries by default), use interval-slope (`backward`) ramps scaled by `h_k = t_k − t_{k−1}`, floor commitment periods at 1 h, and count min up/down, commitment periods and `max_cycles_day` days on the quadrature cells; a periodic grid has N nodes (node N ≡ node 0 dropped, its weight added to node 0); duals ÷ duration are prices AT `t_k`; `block_time.csv` is written to the output directory |
 | `start_hour`     | number  | h     | No       | Clock time of the stage start (hours after midnight, taken modulo 24; e.g. 12 for a typical week from Wednesday 12:00). Only read by the daily commitment grid (`commitment_breaks`). Default: 0 |
 | `commitment_breaks` | number[] | h | No       | Daily commitment grid of this stage (cell boundaries in hours of the day, see `Commitment.commitment_breaks`), e.g. a seasonal sunrise / sunset pattern per month. Overrides `model_options.commitment_breaks` on this stage for units without their own `commitment_breaks` / `commitment_period` / legacy grid. Default: unset |
+| `start_date`     | string  | —     | No       | Calendar date of the stage start, `YYYY-MM-DD`; the clock hour is `start_hour`. Only read by the `week` and `month` windows of [user constraints](user-constraints.md#time-windows). Default: unset (the date is not known) |
 
 ### 2.3 Scenario
 
@@ -1283,6 +1284,8 @@ array is optional; an absent array is empty.
 | `decision_variable_array`, `user_model_array` | DecisionVariable, UserModel | [§3.34](#334-decision-variables-and-user-models) |
 | `lng_terminal_array` | LngTerminal | [§3.35](#335-lng-terminal) |
 | `contingency_array` | Contingency | [§3.37](#337-contingency) |
+| `flowgate_array` | Flowgate | [§3.47](#347-flowgate) |
+| `fuel_group_array` | FuelGroup | [§3.48](#348-fuel-group) |
 
 ### 3.0 Geographic metadata (optional)
 
@@ -1565,13 +1568,13 @@ An electrical demand (load) connected to a bus.
 | `lmax`             | number\|array\|string| MW          | No       | Maximum served load |
 | `lmin`             | number\|array\|string| MW          | No       | Minimum served load per (stage, block) |
 | `lossfactor`       | number\|array\|string| p.u.        | No       | Network loss factor per (stage, block): the bus supplies `(1 + lossfactor) · load`. A cascade level with `transition.demand_loss_estimate` adds the analytic line losses of the previous level to it ([Cascade §3.4](methods/cascade.md#34-line-losses-of-a-lossless-level-served-as-demand)) |
-| `fcost`            | number\|array\|string| $/MWh       | No       | Demand curtailment cost; falls back to `model_options.demand_fail_cost` (default 1000). `0` = freely dispatchable load |
+| `fcost`            | number\|array\|string| $/MWh       | No       | Demand curtailment cost; falls back to `model_options.demand_fail_cost` (default 1000). `0` = load curtailed for free, still reported as unserved; optional consumption is `sink_price: 0` |
 | `fail_segments`    | array of objects    | —            | No       | Stepwise curtailment (VoLL) curve `[{fraction, cost}, …]`; overrides `fcost` (see below) |
 | `forced`           | boolean             | —            | No       | When `true`, load is fixed at `lmax` (hard, non-sheddable demand; no curtailment) |
 | `emin`             | number\|array\|string| MWh         | No       | Minimum energy per stage (per day with `emin_period = "day"`); formulation set by `emin_mode` |
 | `ecost`            | number\|array\|string| $/MWh       | No       | `served`: price of the shortfall `eshort` (unset = hard floor).  `lman`: reward of the extra load (unset = top tranche cost → `fcost` → `demand_fail_cost`) |
 | `emin_mode`        | string              | —            | No       | `"served"` (default): the floor acts on the served load, `Σ Δ·load + eshort ≥ emin`.  `"lman"`: the legacy PLP extra load `lman` (independent of `lmax`) rewarded at `ecost`.  Unset = `"served"` when `emin_period` is set, else `model_options.demand_emin_mode`.  See [demand.md](elements/demand.md) |
-| `emin_period`      | string              | —            | No       | `"stage"` or `"day"`: `emin` applies to the SERVED load, `Σ Δt·load ≥ emin` per stage, or per calendar day (`emin` in MWh/day; 24 h windows of the real block hours, a partial last day pro rata). Hard unless `ecost` is set (then a shortfall column `eshort` priced at `ecost`). Use `fcost: 0` for a flexible load (a managed EV fleet: `lmax` = plugged × charger power). Unset = `"stage"`; not allowed under `emin_mode = "lman"` |
+| `emin_period`      | string              | —            | No       | `"stage"` or `"day"`: `emin` applies to the SERVED load, `Σ Δt·load ≥ emin` per stage, or per calendar day (`emin` in MWh/day; 24 h windows of the real block hours, a partial last day pro rata). Hard unless `ecost` is set (then a shortfall column `eshort` priced at `ecost`). Use `sink_price: 0` for a flexible load (a managed EV fleet: `lmax` = plugged × charger power). Unset = `"stage"`; not allowed under `emin_mode = "lman"` |
 | `capacity`         | number\|array\|string| MW          | No       | Installed capacity |
 | `expcap`           | number\|array\|string| MW          | No       | Capacity added per expansion module |
 | `expmod`           | number\|array\|string| —           | No       | Maximum number of expansion modules |
@@ -2250,7 +2253,8 @@ unset, the global `model_options.demand_fail_cost`, which defaults to
 |------|-----|
 | Value of lost load for all demands | `model_options.demand_fail_cost` (default 1000) |
 | Different cost for one demand | `Demand.fcost` (scalar, per-(stage, block) array, or file) |
-| Freely dispatchable load (no penalty, e.g. a charging sink or the demand linked to a `Pump`) | `Demand.fcost = 0` (or the global `demand_fail_cost = 0`) |
+| Demand linked to a `Pump` or a `Converter` | `Demand.fcost = 0` (idle capacity is not reported as unserved) |
+| Other optional consumption (managed charging, an electrolyser, a surplus absorber) | `Demand.sink_price = 0` |
 | Hard, non-sheddable demand | `Demand.forced = true` (load fixed at `lmax`; the LP is infeasible if it cannot be served) |
 
 An explicit `demand_fail_cost: 0` keeps its literal meaning (zero
@@ -2479,7 +2483,7 @@ A water reservoir connected to a junction.  Volume units: **hm³** (1 hm³ = 10�
 | `emin_ramp_mode`       | string              | —           | No       | `rate` (`eini + emin_ramp_rate · hours`) or `inflow` (scenario-minimum junction inflow minus waterway `fmin` and seepage); default `rate` when `emin_ramp_rate` is set, else `inflow` |
 | `emin_ramp_rate`       | number              | hm³/h       | No       | Ramp rate of mode `rate` (> 0) |
 | `use_state_variable`   | boolean             | —           | No       | Enable stage/phase coupling of the reservoir state variable |
-| `daily_cycle`          | boolean             | —           | No       | Enforce daily cycling (initial volume equals final volume each day) |
+| `daily_cycle`          | boolean             | —           | No       | Cyclic reservoir: the volume at the end of each stage equals the one at its start. With `eini`, every stage starts and ends at that volume (limited to the band of the stage); without it the level is free. Not a state: boundary cuts are read without its coefficient |
 | `cycle_close`          | string or array     | —           | No       | Form of the per-stage close without a state variable: `equal` (default), `le` (`efin <= eini`) or `none` (level carries to the next stage); one name or one per active stage |
 | `periodic_bounds`      | string or array     | —           | No       | Cycles of a periodic stage that hold the volume limits (`periodic_storage`, state variable): `first_last`, `last` or `none`; one name or one per active stage (`""` = `model_options.reservoir_periodic_bounds`) |
 | `storage_integration`  | string              | —           | No       | Point-stage storage integration of this reservoir (overrides `model_options.reservoir_storage_integration`; default `lg4_pos`) |
@@ -2921,10 +2925,11 @@ Generalizes the PLP "Ralco" constraint (`plpralco.dat`).
 | `uid`       | integer | —       | Yes      | Unique identifier |
 | `name`      | string  | —       | Yes      | Discharge limit element name |
 | `active`    | boolean | —       | No       | Whether the element is active |
-| `waterway`  | integer\|string | — | One of | Source waterway UID or name (classic Reservoir → Waterway topology); not needed with `applies_to = net_drawdown` |
+| `waterway`  | integer\|string | — | One of | Source waterway UID or name (classic Reservoir → Waterway topology); not needed with `applies_to = net_drawdown` or `net_rise` |
 | `turbine`   | integer\|string | — | One of | Source turbine (built-in waterway mode, `junction_a`); exactly one of `waterway` / `turbine` |
 | `reservoir` | integer\|string | — | Yes   | Associated reservoir UID or name |
-| `applies_to` | string | —       | No       | `turbine` (default: the rows above) or `net_drawdown`: one stage row capping the stage-average net storage drawdown (turbine + spill net of inflows, PLP `qe`); no `waterway` / `turbine` needed |
+| `applies_to` | string | —       | No       | `turbine` (default: the rows above) or `net_drawdown`: one stage row capping the stage-average net storage drawdown (turbine + spill net of inflows, PLP `qe`); or `net_rise`: the same with the sign changed, how fast the reservoir fills. The last two need no `waterway` / `turbine` |
+| `period`    | string  | —       | No       | `stage` (default: the rows above), `day`: one row per day on the mean flow of the day, or `block`: one row per block, see below |
 | `segments`  | array   | —       | No       | Piecewise-linear segments |
 
 Each segment has:
@@ -2934,6 +2939,76 @@ Each segment has:
 | `volume`    | number | hm³         | Volume breakpoint |
 | `slope`     | number | m³/s / hm³  | Discharge limit slope |
 | `intercept` | number | m³/s        | Discharge limit intercept |
+
+**Daily limit** (`period = "day"`).  The cap holds for the mean flow of
+each day (from midnight), for example a drawdown limit in cm per day.  A
+chronological stage has one row per day, with the volume at the end of
+that day; a typical period has one row per day of the period, and a stage
+of load blocks one row with the stage mean, both with `efin`.  A limit
+for the week is a second element with `period = "stage"` on a stage of
+one week.
+
+```json
+{
+  "reservoir_discharge_limit_array": [
+    {
+      "uid": 1, "name": "daily_drawdown", "reservoir": "dam",
+      "applies_to": "net_drawdown", "period": "day",
+      "segments": [{"volume": 0, "slope": 0.0, "intercept": 62.0}]
+    }
+  ]
+}
+```
+
+**Rate of change of the volume** (hm³/h, or cm/h and m/day of level).
+Operators limit how fast a lake falls or rises.  The change of the
+volume in one hour is its net flow, so the limit is a net flow:
+
+| Rule | `applies_to` | `period` |
+|------|--------------|----------|
+| fall per hour | `net_drawdown` | `block` |
+| rise per hour | `net_rise` | `block` |
+| fall / rise per day | `net_drawdown` / `net_rise` | `day` |
+| fall / rise per week or month | `net_drawdown` / `net_rise` | `stage`, on a stage of that length |
+
+- Flow of a rate in volume: $`q = R / f`$, with $`f`$ the reservoir's
+  `flow_conversion_rate` (0.0036 hm³ per m³/s and hour): 1 hm³/h is
+  277.78 m³/s and 1 hm³/day is 11.574 m³/s.
+- Rate in level: `area × rate`.  The area grows with the volume, which is
+  what the segments are for: with the level-volume table of the lake,
+  each piece $`(V_k, z_k) \to (V_{k+1}, z_{k+1})`$ has a mean area
+  $`(V_{k+1} - V_k)/(z_{k+1} - z_k)`$ [hm³/m].  This conversion is work
+  of the case (Python), gtopt only reads flows.
+- `block` holds in the three kinds of stage.  In a block longer than one
+  hour it caps the mean rate of the block, not of each hour.  A
+  chronological stage reads the segment at the volume of the end of the
+  block, the others at `efin`.
+- The row is on flows of one stage: the first block needs no volume from
+  the previous stage, so it is the same in SDDP and in a monolithic run.
+- Evaporation (`annual_loss`) is not in the net flow.
+- The limit is hard.  The reservoir can always spill to respect a rise
+  limit if it has a drain.
+- `Reservoir.fmin` / `fmax` also bound the flow between the reservoir and
+  its junction in every block, but not the drain: the lake can fall
+  faster by spilling, and in a flood the rise bound forbids water that
+  the drain lets go in the same hour.
+
+```json
+{
+  "reservoir_discharge_limit_array": [
+    {
+      "uid": 1, "name": "fall_per_hour", "reservoir": "dam",
+      "applies_to": "net_drawdown", "period": "block",
+      "segments": [{"volume": 0, "slope": 0.0, "intercept": 138.9}]
+    },
+    {
+      "uid": 2, "name": "rise_per_hour", "reservoir": "dam",
+      "applies_to": "net_rise", "period": "block",
+      "segments": [{"volume": 0, "slope": 0.0, "intercept": 277.8}]
+    }
+  ]
+}
+```
 
 ### 3.15 Generator Profile
 
@@ -3090,6 +3165,7 @@ to reserve zones (or a standalone reserve offer in `corrective` mode when
 | `urmax`                | number\|array\|string| MW    | No       | Maximum up-reserve offer |
 | `drmax`                | number\|array\|string| MW    | No       | Maximum down-reserve offer |
 | `urmin` / `drmin`     | number\|array\|string| MW    | No       | Hard floor of this provision's up / down reserve per (stage, block): lower bound `provision ≥ urmin`; with a unit commitment it becomes `provision ≥ urmin·u`, binding only when committed (PLEXOS `Min Provision`) |
+| `output_min` / `output_max` | number\|array\|string| MW | No | Output range of the generator where it gives this reserve: `p − down ≥ output_min` and `p + up ≤ output_max`; outside the range or off, the provision is 0 and `p` is free. Unset = no limit on that side. See [unit commitment](unit-commitment.md#output-range-of-a-reserve-output_min-output_max) |
 | `ur_capacity_factor`   | number\|array\|string| p.u.  | No       | Up-reserve capacity factor |
 | `dr_capacity_factor`   | number\|array\|string| p.u.  | No       | Down-reserve capacity factor |
 | `ur_provision_factor`  | number\|array\|string| p.u.  | No       | Up-reserve provision factor: coefficient of the up column in each zone's requirement row.  Default 1 when `urmax` is set; with neither `urmax` nor `ur_provision_factor` the up direction is not wired.  An explicit 0 with a positive `urmax` is honoured (the up direction is not built and serves no zone) and `validate_planning` warns |
@@ -3099,7 +3175,7 @@ to reserve zones (or a standalone reserve offer in `corrective` mode when
 | `allow_negative_cost`  | boolean             | —      | No       | Opt-in (default false): accept a signed `urcost` / `drcost`, e.g. the CEN PCP expected-activation credit `(PCO − CV + CC + Offer)·γ` of a thermal down reserve.  Each side with a cost then needs `urmax` / `drmax` (validation error otherwise; the LP builder also refuses a negative block cost without a finite explicit max).  Every use is reported loudly: a multi-line WARN block at validation and after the LP build (count, most negative value, element, block), a one-line WARN at the end of the run, and a validation warning; an opt-in with no negative cost logs an INFO note.  Operator-replica mode only: planning / SDDP studies keep non-negative wear costs |
 | `ur_zone_factors` / `dr_zone_factors` | array of numbers | p.u. | No | Per-zone effectiveness factor, parallel to `reserve_zones` (default 1) |
 | `shared_headroom`      | boolean             | —      | No       | One headroom row shared by all flagged provisions of the generator |
-| `offline`              | boolean             | —      | No       | Cold up reserve: no headroom row, $r \le$ urmax·(1−u) |
+| `offline`              | boolean             | —      | No       | Cold up reserve: no headroom row, $r \le$ min(urmax, pmax of the block)·(1−u) |
 | `symmetric`            | boolean             | —      | No       | $`r^{up} = r^{dn}`$; a side not offered in a block counts as 0 |
 | `urmax_response` / `drmax_response` | number\|array\|string | MW | No | Native BESS only: cap on the discharge-side part (PLEXOS Max Response) |
 | `urmax_charge_response` / `drmax_charge_response` | number\|array\|string | MW | No | Native BESS only: cap on the charge-side part (PLEXOS Max Charge Response) |
@@ -3471,6 +3547,32 @@ its output `Commitment/generation`; each member is a `Commitment` row of
 its own (uid after the largest input uid) whose `status` is the share
 `u_k`.
 
+**Machine commitment** (`status_sum`): a gas or steam turbine that several
+operating configurations of a combined cycle share.  Its status is the
+weighted sum of the statuses of other commitments, `u = Σ coef_c·u_c`, and
+its start / shutdown / no-load costs, minimum up / down times, start
+counts and initial state follow that sum.  A change between two
+configurations that both use the machine is no start of it; a real start
+is counted once; `u ≤ 1` lets at most one of them run.
+
+```json
+{"uid": 8, "name": "TG1",
+ "status_sum": [{"commitment": "TG1_open"},
+                {"commitment": "TG1_TV_closed"}],
+ "startup_cost": 12000, "min_up_time": 6, "max_starts": 2}
+```
+
+Without a target the commitment has no output, and the fields that need
+one (`pmin`, ramps, `initial_power`, `noload_fuel`, prohibited zones,
+trajectories) are rejected.  With `generator` or `members` the sum is one
+more condition on the status of that unit.  A term is a commitment, a
+configuration or a configuration member (by name), never a commitment with
+a `status_sum` of its own; a term that is out of service counts as 0.
+A unit with `pmax` 0 stays off only if its commitment has a `pmin` > 0 (or
+with `lp_reduction`); set `active` to false for a unit out of service.
+Output `Commitment/status_sum_dual`.  See
+[Unit commitment §4.5.2](unit-commitment.md#452-machine-shared-by-several-configurations).
+
 > **Full documentation**: See [Unit Commitment Guide](unit-commitment.md)
 > for the mathematical formulation, worked examples, and advanced features.
 
@@ -3481,8 +3583,9 @@ its own (uid after the largest input uid) whose `status` is the share
 | `uid` | integer | — | Yes | Unique identifier |
 | `name` | string | — | No | Human-readable name |
 | `active` | boolean | — | No | Whether this commitment is active (default: `true`) |
-| `generator` | integer\|string | — | One target | Foreign key to Generator (uid or name).  Exactly one of `generator`, `members`, `demand`, `battery` is set |
+| `generator` | integer\|string | — | One target | Foreign key to Generator (uid or name).  Exactly one of `generator`, `members`, `demand`, `battery` is set (none for a machine commitment, `status_sum`) |
 | `members` | array | — | One target | Configuration commitment: several generators (the fuel / contract variants of one unit) sharing ONE status `y` (see below).  Each entry: `generator` (uid or name, required), `name` (member status element, default `"<name>:<generator>"`), `pmin` [MW] (member minimum while it carries the unit, `p_k ≥ pmin_k·u_k`), `noload_cost` [$/h] (on the member share `u_k`), `startup_cost` [$/start] (with `startup_cost_mode = "member"` only) |
+| `status_sum` | array | — | No | The status is a sum of other statuses, `u = Σ coefficient·u_c` (see below).  Each entry: `commitment` (uid or name, required) and `coefficient` (> 0, default 1).  Without a target: a *machine commitment*, no output of its own |
 | `startup_cost_mode` | string | — | No | Configuration commitments: `"configuration"` (default; `startup_cost` on the configuration start) or `"member"` (fuel-weighted: each member also pays its `startup_cost` times its share at a start) |
 | `prohibited_zones` | array | `[]` | No | Prohibited (rough-running / forbidden) operating zones [MW], entries `{"lower": L, "upper": U}` with `0 ≤ L < U`, at most 15: the committed output never lies strictly inside `(L, U)`.  One band binary per allowed band and block (Σ y_k = u, Σ L_k·y_k ≤ p ≤ Σ U_k·y_k) and the reserve headroom stays inside the selected band.  Integer commitments only: chronological stage, not `relax`, not a continuous phase, `uc_formulation = "energy_block"`, `method = "monolithic"`; elsewhere not emitted (INFO).  Generator targets only.  `model_options.use_prohibited_zones = false` ignores them.  See [Unit commitment](unit-commitment.md#prohibited-operating-zones) |
 | `demand` | integer\|string | — | One target | Foreign key to a dispatchable Demand: the served load is gated (`load ≤ lmax·u`, `load ≥ pmin·u`).  `Demand.lmin` stays a hard floor (use `pmin`).  Generator-only fields (`noload_fuel`, `uc_formulation = "power_based"`, trajectories) are rejected |
@@ -3526,6 +3629,8 @@ its own (uid after the largest input uid) whose `status` is the share
 | `cold_start_cost` | number | $/start | No | Startup cost for cold start |
 | `hot_start_time` | number | hours | No | A start is hot when the unit has been offline less than this |
 | `cold_start_time` | number | hours | No | A start is cold when the unit has been offline at least this (warm in between) |
+| `hot_min_up_time` / `warm_min_up_time` / `cold_min_up_time` | number | hours | No | Minimum up time after a hot / warm / cold start; unset = `min_up_time`. Need `hot_start_time` and `cold_start_time`, not the tier costs |
+| `initial_start_type` | string | — | No | `"hot"`, `"warm"` or `"cold"`: type of the start of a unit online at t = 0, for the minimum up time still to serve; unset = unknown, the longest of the three |
 | `initial_power` | number | MW | No | Output at `t = 0⁻` used by the first-block ramp rows; unset: `Generator.initial_generation` at the horizon start, else 0 |
 | `fixed_status` | number\|array\|string | 0/1 | No | Pin the status `u` per stage and block (`1` on, `0` off); a value outside `[0, 1]` (`-1`) leaves the block free.  An absent row of a long file reads as 0 (pinned off): write `-1` rows for free blocks. Wins over `must_run` where set |
 | `max_starts` / `min_starts` | integer | starts | No | Hard bounds on the number of starts within each `starts_scope` window |
@@ -3559,6 +3664,27 @@ its own (uid after the largest input uid) whose `status` is the share
 > blocks.  Not applied with `initial_hours` unset, on cyclic units, or
 > after a phase boundary.  A negative `initial_hours` (an older signed
 > convention) is read as its magnitude, with a validation warning.
+
+> **Minimum up time by start type** (`hot_min_up_time`,
+> `warm_min_up_time`, `cold_min_up_time`): the hours in service after a
+> start depend on the hours offline before it, with the thresholds of the
+> startup tiers.  Both thresholds are required (validation error
+> otherwise); the tier costs are not.  The type of every start is exact:
+> the times and the costs may be in any order, and the solver cannot
+> declare another type to get a shorter time or a lower cost.  Example,
+> an environmental rule with 36 h after a cold start (48 h offline or
+> more), 36 h after a warm one and 20 h after a hot one (less than 8 h):
+>
+> ```json
+> {"uid": 3, "name": "uc_u3", "generator": "u3",
+>  "hot_start_time": 8, "cold_start_time": 48,
+>  "hot_min_up_time": 20, "warm_min_up_time": 36, "cold_min_up_time": 36,
+>  "initial_status": 1, "initial_hours": 10, "initial_start_type": "cold"}
+> ```
+>
+> A unit offline **exactly** `cold_start_time` hours starts cold.  For a
+> rule that says "cold: *more than* 48 h", write 48.01.  See
+> [Unit Commitment §4.5.1](unit-commitment.md#451-minimum-up-time-by-start-type).
 
 > **Startup tiers** require all five fields (`hot_start_cost`, `warm_start_cost`,
 > `cold_start_cost`, `hot_start_time`, `cold_start_time`) to be present.
@@ -3704,7 +3830,10 @@ function, FCF: α / `varphi_s`) and the boundary cuts that linearise it.  It
 is the **single place** where the FCF boundary cuts are configured, for
 every planning method: `monolithic`, `sddp`, `cascade` (and the monolithic
 fallback of a single-phase SDDP run) all read only the resolved FutureCost
-element.  The first active element is used.
+element.  The first active element is used.  When a scene holds several
+scenarios, the cuts price the end state of each scenario, with its
+probability.  `mode = "separated"` matches the `scene` column with the
+scene uid, never with the scenario uid.
 
 **JSON array name:** `future_cost_array`
 
@@ -4063,6 +4192,39 @@ power block, …) moves energy from one carrier's node to another's:
 | `max_offtake` / `min_offtake` | number\|array\|string | fuel unit/stage | No | Cap / floor on the fuel burnt by all generators on this fuel per stage |
 | `max_offtake_cost` / `min_offtake_cost` | number\|array\|string | $/fuel unit | No | Penalty that makes the cap / floor soft (unset = hard) |
 | `max_offtake_per_block` / `min_offtake_per_block` | boolean | — | No | Enforce the stage limit per block, pro-rated by block duration |
+| `max_offtake_day` | number\|array\|string | fuel unit/day | No | Daily cap on the fuel burnt by all generators on this fuel, per (stage, block); see below |
+| `max_offtake_day_cost` | number\|array\|string | $/fuel unit | No | Penalty that makes the daily cap soft (unset = hard) |
+| `offtake_day_start_hour` | number | h | No | Clock hour at which the day of `max_offtake_day` starts, in [0, 24); default 0, 6 for a gas day |
+
+**Daily cap.**  `max_offtake_day` is a rate.  A day gets the sum of
+`value × hours / 24` over its blocks, so a whole day with 500 may burn
+500 fuel units, and a day cut to 18 h by the end of the stage may burn
+375.  To give a cut day of `h` hours its own total `C`, write `C × 24 / h`
+on its blocks.  Which days get a row depends on the stage:
+
+- chronological: one row per day, from `offtake_day_start_hour`.  The
+  stage starts at `Stage.start_hour` (default midnight);
+- typical period: one row per day of the period (a typical day has one
+  row, its mean day; a typical week has 7), and the day wraps from the
+  end of the period to its start;
+- load blocks: one row for the stage, its mean day.
+
+A gas contract of 500 units per gas day, with a priced excess:
+
+```json
+{
+  "fuel_array": [
+    {
+      "uid": 1, "name": "gas", "price": 5.0,
+      "max_offtake_day": 500.0,
+      "max_offtake_day_cost": 1000.0,
+      "offtake_day_start_hour": 6
+    }
+  ]
+}
+```
+
+A cap shared by several fuels is a [fuel group](#348-fuel-group).
 
 ### 3.30 Plant
 
@@ -4838,6 +5000,65 @@ own stages.
 
 Do not set `forfeit` on a right read with `right_in`: a balance that can be
 dropped for free is an arbitrary number to the table.
+
+### 3.47 Flowgate
+
+**JSON array name:** `flowgate_array`.  Joint limits on the signed sum of
+the flows of several lines.  Element guide:
+[Network](elements/network.md#flowgate-flowgate_array).
+
+| Field | Type | Units | Required | Description |
+|-------|------|-------|----------|-------------|
+| `uid` | integer | — | Yes | Unique identifier |
+| `name` | string | — | Yes | Flowgate name |
+| `active` | integer\|array\|string | — | No | 1 = active, 0 = inactive (default 1) |
+| `description` | string | — | No | Free text |
+| `lines` | array | — | Yes | Lines (uid or name), each one once |
+| `coefficients` | array | — | No | Coefficient of each line, in the order of `lines`; -1 counts the flow from `bus_b` to `bus_a` (default 1 each) |
+| `min_flow` | number\|array\|string | MW | No | Lower limit per (stage, block); negative for a limit in the reverse direction (unset: none) |
+| `max_flow` | number\|array\|string | MW | No | Upper limit per (stage, block) (unset: none) |
+| `penalty` | number | $/MWh | No | Cost of a flow outside the limits (unset: hard limits) |
+| `penalty_mode` | string | — | No | `hard` or `soft` (default: `soft` when `penalty` > 0) |
+
+Without any limit the flowgate adds no row and only reports its flow.
+
+### 3.48 Fuel Group
+
+**JSON array name:** `fuel_group_array`.  One daily cap on the burn of
+several fuels that share one supply, for example the diesel that all the
+plants of a system receive from the same depots.  For one fuel use
+`Fuel.max_offtake_day` ([§3.29](#329-fuel)).  Element guide:
+[Generation](elements/generation.md#fuel-group-fuel_group_array).
+
+| Field | Type | Units | Required | Description |
+|-------|------|-------|----------|-------------|
+| `uid` | integer | — | Yes | Unique identifier |
+| `name` | string | — | Yes | Group name |
+| `active` | integer\|array\|string | — | No | 1 = active, 0 = inactive (default 1) |
+| `description` | string | — | No | Free text |
+| `fuels` | array | — | Yes | Fuels (uid or name), each one once |
+| `coefficients` | array | group unit/fuel unit | No | Units of the group per unit of each fuel, in the order of `fuels`, > 0 (default 1 each) |
+| `max_offtake_day` | number\|array\|string | group unit/day | No | Daily cap on the weighted burn, per (stage, block) (unset: no cap) |
+| `max_offtake_day_cost` | number\|array\|string | $/group unit | No | Cost of the burn above the cap, per stage (unset: hard) |
+| `offtake_day_start_hour` | number | h | No | Clock hour at which the day starts, in [0, 24) (default 0) |
+
+The cap has the days, the partial days and the kinds of stage of
+`Fuel.max_offtake_day` (["Daily cap"](#329-fuel)).  The coefficients join
+fuels measured in different units: with a group in GJ/day they are heat
+contents, 42.6 GJ/t for a fuel in tonnes and 36.2 GJ/m³ for one in m³:
+
+```json
+{
+  "fuel_group_array": [
+    {
+      "uid": 1, "name": "diesel_supply",
+      "fuels": ["diesel_north", "diesel_south"],
+      "coefficients": [42.6, 36.2],
+      "max_offtake_day": 395000
+    }
+  ]
+}
+```
 
 ## 4. External Data Files
 

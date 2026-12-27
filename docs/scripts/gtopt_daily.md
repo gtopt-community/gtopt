@@ -589,7 +589,16 @@ output directory (the **PCP week**) of the same day.
    `efin_week <= eini_week` (feasible for a battery that cannot charge or
    starts full); the PLP phases keep the daily close.  Reservoirs carry
    their state, except the cyclic ones (`--daily-cycle-reservoirs`,
-   default PANGUE and PEHUENCHE), which close the week as the batteries do.  `none` / `le` apply one value to every PCP day, `equal`
+   default PANGUE and PEHUENCHE), which close the week as the batteries do
+   but from a given volume: the week, and every stage after it, starts and
+   ends with the initial volume of the case.  That is the PCP one when the
+   PCP case has it (`plexos2gtopt` writes none for these two by default),
+   else the PLP one of the base; a base converted without it leaves the
+   level free, with a warning.  When a bridge or a month takes the PLP load
+   blocks of a base without typical days (`plp2gtopt --typical-day-volume
+   off`), the two keep a volume state in the whole horizon, as in PLP, and
+   the log has a large warning; the typical-day grids of `--layout months`
+   always follow a day.  `none` / `le` apply one value to every PCP day, `equal`
    restores the daily close.  Batteries whose daily close could not hold
    are listed in `pmin_check.battery_close_conflicts`;
    `--battery-no-loss-when-unchargeable` is a provisional stop-gap for
@@ -995,11 +1004,11 @@ missing one (what was fetched stays).
 | `--no-emissions` | off | No emission sources (default: accounting from the PCP fuels) |
 | `--emission-price USD_PER_TCO2E` | — | Carbon price of the `global_ghg` zone; also the price of `--carbon-price-schedule constant` (default 35) |
 | `--phase0-cycle-close {week,none,le,equal}` | `week` | `Battery.cycle_close` on the PCP-week stages (see 7c above) |
-| `--daily-cycle-reservoirs NAMES\|none` | `PANGUE,PEHUENCHE` | Reservoirs without a volume state between stages, whatever the base has: circular over the PCP week (`cycle_close`, free start), daily cycle after it.  `none` (set by `--legacy-profile cen`) keeps the base |
+| `--daily-cycle-reservoirs NAMES\|none` | `PANGUE,PEHUENCHE` | Reservoirs without a volume state between stages, whatever the base has: circular over the PCP week (`cycle_close`), daily cycle after it, each cycle from the initial volume of the case back to it.  With load blocks that are not a typical day they keep the volume state (large warning).  `none` (set by `--legacy-profile cen`) keeps the base |
 | `--cascade-exclude-agreements` / `--no-cascade-exclude-agreements` | on | The uninodal cascade levels (`warmup`, `uninodal`) solve without the irrigation agreements (`exclude_files`); the network levels keep them |
 | `--maule-daily-electric` / `--no-maule-daily-electric` | on | PCP week: the electric extraction of the Maule stays under 30 m³/s of daily mean (1947 agreement, art. 4), one row per day over the extractions of the monthly counter. PLP has no days inside a stage; off under `--legacy-profile cen` |
 | `--daily-drawdown` / `--no-daily-drawdown` | on | PCP week: the net drawdown of Ralco, spill included, stays under its maximum of each day (operation order B-06: 25 cm per day below 710 m; 60 cm above, with 2.8 m in 7 days), taken from the `plpralco.dat` limit at the volume of the week start. Off (and `--legacy-profile cen`) = only the mean of the stage, as PLP |
-| `--instructions {cen,historial,none,FILE}` | `cen` | AMPL input file with the daily operating instructions of the Coordinador (daily report, section 3.4) that PLP and PLEXOS do not have. `cen` = the shipped `gtopt_daily/data/instrucciones_cen.tampl`: 40 m³/s below Pangue in every hour; load pick-up of Pangue (180 MW/h May to December, 50 MW/h January to April) and of Antuco (82 MW/h, 110 MW/h from 19:00 to 22:00); no increase of the flow and no reserve of Angostura from 09:00 to 21:00, December to March; and the hydro orders of 2025 and 2026 (levels of Pangue and Colbún, flows of Pangue, constant generation of Antuco in the irrigation season, plants without CPF, CSF or CTF, maximum power of Rapel in a flood), each one in its days only. The end of the file lists the orders that are not written, with the reason. Every instruction carries its description, source, date, the days in force (`desde`, `hasta`), an optional season of the year (`temporada='12-01..03-31'`) and `activa`; outside of its days it is written as a comment. `historial` = `instrucciones_cen_historial.tampl`, the expired hydro orders of 2020 to 2025, kept to copy when a similar order comes out; `instrucciones_cen_historial.csv` lists every order found since 2020, of all the plants (plant, first and last report, order numbers, topics, limits, the instruction that writes it or the closest one). Copy the file, edit it for the day and pass the copy; the build writes `<name>.pampl` in the case with all the units of each plant and the hours of the week. The limits are also options (`--set ampl.instrucciones_cen.antuco_subida=70`). The same file serves the three kinds of stage: `cronologica` (real hours, the PCP week: every limit in every hour), `tipica` (a typical day or week that repeats, blocks in order) and `bloques` (plain load blocks). Where a block joins hours a limit is exact, an approximation on the mean of the block, or not applied (a pick-up in plain load blocks, a window shorter than the blocks, a rule on the level at the start after the first phase); every instruction says it in `bloques` and `tipica`, and the build report in `forms`. `horas(etapas='cronologica')` or `horas(etapas=('tipica', 'bloques'))` writes a row for some kinds only, and `horas(disponible='RALCO')` only while that plant has power. `gtopt-daily coarsen` writes the limits again for its blocks, from the copy of the file in the case. `none` under `--legacy-profile cen` |
+| `--instructions {cen,historial,OPERATOR,none,FILE}` | `cen` | AMPL input file with the daily operating instructions of the Coordinador (daily report, section 3.4) that PLP and PLEXOS do not have. `cen` = the shipped `gtopt_daily/data/instrucciones_cen.tampl`: 40 m³/s below Pangue in every hour; load pick-up of Pangue (180 MW/h May to December, 50 MW/h January to April) and of Antuco (82 MW/h, 110 MW/h from 19:00 to 22:00); no increase of the flow and no reserve of Angostura from 09:00 to 21:00, December to March; and the hydro orders of 2025 and 2026 (levels of Pangue and Colbún, flows of Pangue, constant generation of Antuco in the irrigation season, plants without CPF, CSF or CTF, maximum power of Rapel in a flood), each one in its days only. The end of the file lists the orders that are not written, with the reason. Every instruction carries its description, source, date, the days in force (`desde`, `hasta`), an optional season of the year (`temporada='12-01..03-31'`) and `activa`; outside of its days it is written as a comment. `historial` = `instrucciones_cen_historial.tampl`, the expired hydro orders of 2020 to 2025, kept to copy when a similar order comes out; `instrucciones_cen_historial.csv` lists every order found since 2020, of all the plants (plant, first and last report, order numbers, topics, limits, the instruction that writes it or the closest one). Copy the file, edit it for the day and pass the copy; the build writes `<name>.pampl` in the case with all the units of each plant and the hours of the week. The limits are also options (`--set ampl.instrucciones_cen.antuco_subida=70`). The same file serves the three kinds of stage: `cronologica` (real hours, the PCP week: every limit in every hour), `tipica` (a typical day or week that repeats, blocks in order) and `bloques` (plain load blocks). Where a block joins hours a limit is exact, an approximation on the mean of the block, or not applied (a pick-up in plain load blocks, a window shorter than the blocks, a rule on the level at the start after the first phase); every instruction says it in `bloques` and `tipica`, and the build report in `forms`. `horas(etapas='cronologica')` or `horas(etapas=('tipica', 'bloques'))` writes a row for some kinds only, and `horas(disponible='RALCO')` only while that plant has power. `gtopt-daily coarsen` writes the limits again for its blocks, from the copy of the file in the case. The rules that PLEXOS has as user constraints on starts (Nueva Ventanas, Campiche, Nueva Renca, Guacolda), on synchronous units in service and on the 500 kV lines to Ancoa are instructions too: `fila_pcp('ROW')` takes the units and their weights from the PCP row and `fila_pcp('ROW', 'startup')` its starts alone; the limit holds in the PCP week, and the PCP row becomes inactive (`replaces` in the build report) when the instruction is in force all the week. `none` under `--legacy-profile cen`.  Either-or rules and lower technical minimums: [Orders with a variable or a new minimum](#orders-with-a-variable-or-a-new-minimum).  Other operators: [Orders of other operators](#orders-of-other-operators) |
 | `--instructions-stages {all,week}` | `all` | Stages with the instructions in force: `all`, or `week` for the first phase alone |
 | `--boundary-cuts-mode MODE` | the base's | `FutureCost.mode` of the base boundary cuts (`average`, `phi_expectation`, ...).  With `run_gtopt --stage mip --mip-boundary-mode case` the UC week's imported SDDP cuts use the same mode |
 | `--boundary-cut-filter FILTER` | the base's | `FutureCost.cut_filter` of the base boundary cuts (`dominated`: drop the cuts dominated on the reservoir box).  `run_gtopt --stage mip --mip-cut-filter case` applies it to the UC week's cuts too |
@@ -1008,6 +1017,85 @@ missing one (what was fetched stays).
 | `--bess-energy-usage {off,pcp}` | `off` | `--base pcp`: `off` drops the expected-deployment coefficients of the battery reserves that an older PCP case carries (`ur/dr_energy_usage`, `reserve_energy_usage_*`) and reports how many; the reserve still holds its energy (`reserve_sustain_hours`).  `pcp` (`--legacy-profile cen`) keeps them |
 | `--battery-no-loss-when-unchargeable` | off | Zero the standing loss of a battery in stages where it cannot charge |
 | `--carbon-price-schedule`, `--pollutant-prices`, `--local-pollutants`, `--commune-map`, `--price-start-year`, `--social-costs-file` | — | See [Emissions and the carbon price](#emissions-and-the-carbon-price) |
+
+#### Orders with a variable or a new minimum
+
+Some orders of the Coordinador are either-or rules ("one unit takes load at a
+time", "no AGC below 35 MW") or give a unit a technical minimum below the one
+of the PCP.  They use two statements of gtopt 1.6
+([user constraints](../user-constraints.md)), in the same file:
+
+```ampl
+var rapel_u3_agc binary "Rapel U3: gives the service";
+let {{ minimo_tecnico('RAPEL_U3') }} := rapel_minimo;
+```
+
+- They are written in the PCP week alone, where units start and stop.  A case
+  with `--no-commitments` gets no variable, no `let` and no row from them.
+  In the cascade, the LP levels relax the variable (`continuous_phases`) and
+  leave out the rows that name a commitment (`skip_commitment`).
+- A row with a `var` must use `horas_uc()`.  If one of the rows of a variable
+  cannot be written, none is, and the variable goes too.
+- `let` changes `Commitment.pmin`, the minimum of a unit that runs, never
+  `Generator.pmin`, which would force it to run.  A `let` has no hours: it
+  changes the whole case.  In the blocks where the instruction is not in force
+  the build adds a row with the old minimum.
+- The `let` is not written, with the reason in the report, when the case
+  already has that minimum or a lower one, when the unit has no commitment,
+  when `Generator.pmin` is higher, or when the unit is one fuel of a
+  configuration commitment.
+- A higher minimum is a constraint:
+  `potencia_baja('U') - mw * estado('U') >= 0`.
+- The report has the changed fields in `lets` and the variables in `vars`.
+
+| Name | Meaning |
+|------|---------|
+| `horas_uc(...)` | `horas(...)` in the PCP week alone; nothing in a case without commitments |
+| `horas(fuera='PLANT')` | only while that plant has no power |
+| `horas(por_hora=True)` | only blocks of one hour that follow a block of one hour |
+| `estado_previo('UNIT')`, `detencion('UNIT')` | units on one hour before, and units that stop |
+| `potencia_baja('UNIT', 'CSF')`, `potencia_alta(...)` | power with its down (up) reserve in use [MW]; no service = all of them |
+| `potencia_max('UNIT')`, `reserva_max('UNIT', 'CSF')` | largest power and largest reserve in the week [MW]: the bounds of the either-or rows |
+| `minimo_tecnico('UNIT')` | target of a `let` |
+| `'QUINTERO_1A_G*'` | a machine with one generator for every fuel: those with power in the week |
+
+El Toro U1 has two orders without a number in MW.  They are off
+(`activa=False`): write the technical minimum and the margin, and turn them on.
+
+#### Orders of other operators
+
+The same kind of file holds the orders of four more operators, read from their
+public documents of 2022 to 2026 (a sample, not every day):
+
+| `--instructions` | Operator | Source | In force / expired (`_historial`) |
+|------------------|----------|--------|-----------------------------------|
+| `amm` | AMM, Guatemala | daily and weekly dispatch programmes | 8 / 20 |
+| `coes` | COES, Peru | annex 5 of the daily programme | 12 / 37 |
+| `cammesa` | CAMMESA, Argentina | comments of the weekly programme | 7 / 16 |
+| `ons` | ONS and ANA, Brazil | basin reports with the FSARH forms | 20 / 9 |
+
+`gtopt-daily build` works on Chilean cases; for another country copy the file,
+write the names of the plants of the case and call
+`gtopt_daily.instructions.add_instructions`.  A plant is the junction of its
+turbines, a generator, or the common part of the names of its units (`CHX` for
+`CHX-H1`, `CHX-H2`; its power only, not its flow).  An order on a plant that
+the case does not have is left out, with the reason in the report.
+
+They use these names too:
+
+| Name | Meaning |
+|------|---------|
+| `caudal(...)` of a lake without turbines | flow of the waterways that leave it (its gates) and its spill |
+| `caudal_previo`, `volumen_previo` | the same value one hour before; with `horas(primera=False)`, which leaves out the first hour of the case |
+| `energia_diaria('PLANT')` | energy of the day [MWh]; with `dias()` |
+| `estado('PLANT')`, `partida('PLANT')` | units on, and units that start; they need a `Commitment` (a unit without power in the week counts as off), so not in plain load blocks |
+| `reserva(..., sentido='subida')` | only the up (`subida`) or down (`bajada`) reserve; services `RRR`, `RRO`, `RRa` (AMM), `RPF`, `RSF` (COES), `R5M`, `R10`, `R20` (CAMMESA) |
+| `reserva_sistema('R5M')`, `demanda()` | reserve of all the units and demand served [MW] |
+| `volumen_util('LAKE', 15)` | volume [hm3] with 15 % of the useful volume |
+| `horas(dia='sábado')` | only on these days of the week (a name or a list) |
+
+Minimum up and down times, start limits by day or week and forbidden zones
+are fields of `Commitment`, not instructions.
 
 ### `uc`
 
@@ -1069,6 +1157,10 @@ cuts](#weekly-uc-mip-from-the-sddp-cuts-gtopt-daily-uc).
 - UC step: `test_uc_week.py` (week sub-case, one hydrology, battery
   programs, battery / line binaries, cut scale, solver arguments, CLI,
   `--run` with a stand-in gtopt);
+- instructions: `test_instructions.py` and `test_instructions_uc.py` (text
+  written), `test_instructions_e2e.py`, `test_instructions_pcp_e2e.py`,
+  `test_instructions_uc_e2e.py` and `test_instructions_operators_e2e.py`
+  (every instruction solved without and with it, `GTOPT_BIN` required);
 - large integration: `test_integration_cen.py` builds the 2026-11-03 day
   from `$GTOPT_CASES_DIR` (PCP) and the downloaded monthly PLP
   (`$GTOPT_DAILY_PLP_DIR`), skipped without them.

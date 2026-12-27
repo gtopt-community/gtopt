@@ -128,6 +128,13 @@ SKIP_COLUMNS = frozenset(
         "solve_time_s",
         "solve_calls",
         "infeasible_count",
+        # What the solver proved, not the solution: it depends on the solver,
+        # its tolerances and where the MIP stopped.
+        "best_bound",
+        "bound_gap_abs",
+        "bound_gap",
+        "bound_kind",
+        "relaxed_tolerance",
         # LP-scaling metadata, not a result: it only reconciles obj_value
         # units (see _ObjectiveColumns) and legitimately differs between
         # methods (SDDP/cascade default 1, monolithic 1000) and options.

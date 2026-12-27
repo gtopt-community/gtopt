@@ -146,6 +146,8 @@ private:
   bool m_spill_om_resolved_ {false};
   STBIndexHolder<RowIndex> balance_rows;  ///< Balance constraint row indices
   STBIndexHolder<ColIndex> drain_cols;  ///< Drain variable column indices
+  /// Blocks of a drain with zero capacity, no column (`lp_reduction`).
+  ZeroCells zero_cells_;
 };
 
 using JunctionLPId = ObjectId<class JunctionLP>;

@@ -326,16 +326,13 @@ TEST_CASE(  // NOLINT
   REQUIRE(base_table.has_value());
   CHECK((*base_table)->num_rows() > 0);
 
-  // Skip variant: extraction elided (fmin==fmax==0) — the write-out rule
-  // "elided extraction == 0" renders as no emitted rows in the long output.
-  // The dataset may not be written at all if it has no surviving rows.
+  // Skip variant: extraction elided (fmin==fmax==0) — the active reservoir
+  // keeps its rows, with 0.
   const auto zero_dataset = zero_dir / "Reservoir" / "extraction_sol.parquet";
-  const auto zero_pq = leaf_parquet(zero_dataset);
-  if (std::filesystem::exists(zero_pq)) {
-    const auto zero_table = parquet_read_table(leaf_parquet_stem(zero_dataset));
-    REQUIRE(zero_table.has_value());
-    CHECK((*zero_table)->num_rows() == 0);
-  }
+  REQUIRE(std::filesystem::exists(leaf_parquet(zero_dataset)));
+  const auto zero_table = parquet_read_table(leaf_parquet_stem(zero_dataset));
+  REQUIRE(zero_table.has_value());
+  CHECK((*zero_table)->num_rows() == (*base_table)->num_rows());
 
   std::filesystem::remove_all(base_dir);
   std::filesystem::remove_all(zero_dir);
@@ -532,21 +529,17 @@ TEST_CASE(  // NOLINT
   // in long output legitimately yields zero rows — the discriminating
   // guarantee is the structural LP-size diff, not this row count.
   const auto base_dataset = base_dir / "Commitment" / "status_sol.parquet";
-  if (std::filesystem::exists(leaf_parquet(base_dataset))) {
-    const auto base_table = parquet_read_table(leaf_parquet_stem(base_dataset));
-    REQUIRE(base_table.has_value());
-  }
+  REQUIRE(std::filesystem::exists(leaf_parquet(base_dataset)));
+  const auto base_table = parquet_read_table(leaf_parquet_stem(base_dataset));
+  REQUIRE(base_table.has_value());
 
-  // Skip: the orphan-binary elimination leaves no status for the OFF
-  // generator (no gcol → no u), so the long output emits no rows.  Dataset
-  // may be absent entirely.
+  // Skip: the orphan-binary elimination leaves no status column for the OFF
+  // generator (no gcol → no u); its rows say 0.
   const auto zero_dataset = zero_dir / "Commitment" / "status_sol.parquet";
-  const auto zero_pq = leaf_parquet(zero_dataset);
-  if (std::filesystem::exists(zero_pq)) {
-    const auto zero_table = parquet_read_table(leaf_parquet_stem(zero_dataset));
-    REQUIRE(zero_table.has_value());
-    CHECK((*zero_table)->num_rows() == 0);
-  }
+  REQUIRE(std::filesystem::exists(leaf_parquet(zero_dataset)));
+  const auto zero_table = parquet_read_table(leaf_parquet_stem(zero_dataset));
+  REQUIRE(zero_table.has_value());
+  CHECK((*zero_table)->num_rows() == (*base_table)->num_rows());
 
   std::filesystem::remove_all(base_dir);
   std::filesystem::remove_all(zero_dir);

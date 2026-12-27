@@ -29,8 +29,11 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <vector>
+
+#include <gtopt/solver_bound.hpp>
 
 namespace gtopt
 {
@@ -45,12 +48,70 @@ struct CuOptSolutionCache
   std::vector<double> dual {};  // row prices (one per row)
   std::vector<double> reduced {};  // reduced costs (one per col)
   double obj {0.0};
+  std::optional<SolverBound> bound {};  ///< proven lower bound, if any
+  /// LP: Optimal at tolerances looser than requested; empty: unknown, a MIP,
+  /// or no optimal solution (cuopt_stopping_criterion.hpp).
+  std::optional<bool> relaxed_tolerance {};
   int termination {0};  // CUOPT_TERMINATION_STATUS_*
   bool solved {false};
   /// Rows or columns were added or deleted since the solve: the vectors no
   /// longer describe the model (the getters return zeros), but stay as the
   /// warm-start snapshot.
   bool structure_edited {false};
+
+  /// The bound of an LP that ended OPTIMAL, from the cached duals:
+  /// weak duality with d = c - A'y.  cuOpt's own dual objective is not
+  /// used: for its dual simplex and barrier it is a copy of the primal
+  /// one, and "optimal" includes the barrier's suboptimal end.  Empty when
+  /// the duals prove nothing; approximate when `relaxed_tolerance` (set it
+  /// first) says the point missed the requested tolerances.  @p rows: the
+  /// plugin's row-major matrix.
+  template<typename Rows>
+  [[nodiscard]] std::optional<SolverBound> lp_bound(
+      const Rows& rows,
+      std::span<const double> row_lb,
+      std::span<const double> row_ub,
+      std::span<const double> col_lb,
+      std::span<const double> col_ub,
+      std::span<const double> col_obj,
+      double obj_offset) const
+  {
+    if (rows.size() != dual.size()) {
+      return std::nullopt;
+    }
+    const auto value = lp_dual_objective(
+        LpDualPoint {
+            .row_lb = row_lb,
+            .row_ub = row_ub,
+            .col_lb = col_lb,
+            .col_ub = col_ub,
+            .cost = col_obj,
+            .row_dual = dual,
+            .primal = primal,
+            .offset = obj_offset,
+            .dual_tol = 1e-6,  // cuOpt's absolute dual tolerance
+        },
+        [&](auto&& visit)
+        {
+          std::size_t i = 0;
+          for (const auto& row : rows) {
+            for (const auto& [j, a] : row) {
+              visit(i, static_cast<std::size_t>(j), a);
+            }
+            ++i;
+          }
+        });
+    if (!value.has_value()) {
+      return std::nullopt;
+    }
+    return SolverBound {
+        .value = value->value,
+        .from_mip = false,
+        .approximate = relaxed_tolerance.value_or(false) || value->estimated
+            || duality_gap_is_open(obj, value->value),
+        .error = value->error,
+    };
+  }
 
   /// True when the getters may return @p snap for a model with @p n
   /// entries: solved, no structural edit since, and the size matches.

@@ -83,7 +83,7 @@ def test_all_positive(tmp_path: Path) -> None:
     assert ind["magnitude"] == {}
     assert ind["top_buses"] == []
     assert [f.severity for f in findings] == ["INFO"]
-    assert "none below -1e-06" in findings[0].message
+    assert "none below -0.01 $/MWh and the noise band" in findings[0].message
     # Detail lines of a clean run: only the two share lines.
     stats = nd.compute_negative_dual_stats(res, _PLANNING)
     assert stats is not None
@@ -91,11 +91,11 @@ def test_all_positive(tmp_path: Path) -> None:
 
 
 def test_tolerance_excludes_tiny_negatives(tmp_path: Path) -> None:
-    res = _wide(tmp_path, {"block": [1, 2], "uid:1": [-1e-9, -1e-3]})
+    res = _wide(tmp_path, {"block": [1, 2], "uid:1": [-1e-9, -1e-1]})
     stats = nd.compute_negative_dual_stats(res, _PLANNING)
     assert stats is not None
     assert stats["neg_cells"] == 1
-    loose = nd.compute_negative_dual_stats(res, _PLANNING, tol=1e-2)
+    loose = nd.compute_negative_dual_stats(res, _PLANNING, tol=1.0)
     assert loose is not None
     assert loose["neg_cells"] == 0
 
@@ -259,13 +259,15 @@ def test_threshold_warning(tmp_path: Path) -> None:
     assert "3 bus-block(s) at 2 bus(es)" in msg
     assert "min LMP -5 $/MWh at b2 (uid 2) s1/t1/b1" in msg
     assert "threshold 0%" in msg
-    assert findings[1].message == (
-        "negative duals: top 2 bus(es): b3 60.00% (min -2), b2 25.00% (min -5)"
-    )
+    # no line in the planning: the whole system has the surplus
+    assert findings[1].message.startswith("negative price cause: energy surplus system")
     warn = [f for f in findings if f.severity == "WARNING"]
-    assert any("loss_arbitrage" in f.message for f in warn)
-    # no line in the planning: nothing is KVL-coupled, nothing named
-    assert any(f.message.startswith("negative duals unattributed: 3") for f in warn)
+    texts = [f.message for f in findings]
+    assert (
+        "negative duals: top 2 bus(es): b3 60.00% (min -2), b2 25.00% (min -5)" in texts
+    )
+    assert any("loss_arbitrage" in t for t in texts)
+    assert any(t.startswith("negative duals unattributed: 3") for t in texts)
     assert ind["attribution"]["classes"]["unattributed"]["cells"] == 3
     assert all(f.severity == "INFO" for f in findings[len(warn) :])
 

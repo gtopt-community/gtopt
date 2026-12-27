@@ -30,11 +30,15 @@ spilling block below the effective vmax is classified:
   stage does overflow and only the intra-stage booking is uneven (spill
   switching on and off while ``V < vmax``);
 * ``fictitious`` — no block from it to the end of the stage reaches vmax:
-  the water was dumped below the crest.
+  the water was dumped below the crest;
+* ``rise`` — a limit on how fast the volume may rise binds
+  (``ReservoirDischargeLimit`` with ``applies_to = "net_rise"``, dual not
+  zero in the block, or in the stage for a daily or stage limit): the
+  limit makes the spill.
 
-Reservoirs with an ``emax`` schedule (a file reference) are skipped and
-named.  The spill cost is NOT a lever against these hits: it is only the
-gates' O&M tie-break (owner rule 2026-12-23).
+An ``emax`` schedule (inline or an input table) is read per block; a
+reservoir whose table is not found is named, not checked.  The spill cost is NOT a lever
+against these hits: it is only the gates' O&M tie-break (owner rule 2026-12-23).
 """
 
 from __future__ import annotations
@@ -43,9 +47,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from ._reader import get_block_durations, open_dataset
+from ._resolve import CaseFields, fields_of, number
 from ._seepage_floor import _long_frame
 
 CHECK_ID = "spill_below_vmax"
@@ -59,10 +65,14 @@ DEFAULT_VOL_TOL = 1e-2
 DEFAULT_REL_TOL = 1e-4
 #: hm³ per (m³/s · h).
 HM3_PER_FLOW_HOUR = 0.0036
+#: ``|dual|`` of a limit that binds.
+DUAL_TOL = 1e-6
 #: Hit kinds (see the module docstring).
 KIND_FICTITIOUS = "fictitious"
 KIND_PULSE = "pulse"
+KIND_RISE = "rise"
 #: Waterway name markers of a spill arc (spill_om_cost.hpp convention).
+_TIME = ("scenario", "stage", "block")
 _SPILL_MARKERS = ("_ver_", "_ver", "vert_")
 
 
@@ -84,12 +94,6 @@ class SpillBelowVmaxHit:  # pylint: disable=too-many-instance-attributes
     def gap(self) -> float:
         """``vmax − V`` [hm³]."""
         return self.emax - self.volume
-
-
-def _num(value: Any) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return float(value)
 
 
 def _curve_at(segments: list[dict], volume: float) -> float:
@@ -118,7 +122,7 @@ def _outlet_capacity(system: dict, junction: str) -> float | None:
     for way in system.get("waterway_array", []) or []:
         if way.get("junction_a") != junction:
             continue
-        fmax = _num(way.get("fmax"))
+        fmax = number(way.get("fmax"))
         if fmax is None:
             return None
         cap += fmax
@@ -164,27 +168,42 @@ def seepage_vmax(system: dict, reservoir: dict, emax: float) -> float:
 
 
 def large_reservoirs(
-    planning: dict, large_emax: float = DEFAULT_LARGE_EMAX
-) -> tuple[dict[int, tuple[str, float]], list[str]]:
-    """``({uid: (name, effective vmax)}, skipped names)`` of the large
-    reservoirs.
-
-    Large = scalar ``emax >= large_emax``; a non-scalar ``emax`` (a
-    schedule) is skipped and named.  The effective vmax is
-    :func:`seepage_vmax`."""
-    system = planning.get("system", {})
-    out: dict[int, tuple[str, float]] = {}
-    skipped: list[str] = []
-    for rsv in system.get("reservoir_array", []) or []:
-        name = str(rsv.get("name", rsv.get("uid")))
+    planning: dict,
+    large_emax: float = DEFAULT_LARGE_EMAX,
+    fields: CaseFields | None = None,
+) -> tuple[dict[int, dict], list[str]]:
+    """``({uid: planning row}, unknown names)`` of the large reservoirs:
+    those whose largest ``emax`` of the horizon is >= *large_emax*.  A
+    reservoir whose ``emax`` table is not found is named instead."""
+    fields = fields or CaseFields(planning)
+    out: dict[int, dict] = {}
+    unknown: list[str] = []
+    for rsv in planning.get("system", {}).get("reservoir_array", []) or []:
         emax = rsv.get("emax")
-        if isinstance(emax, bool) or not isinstance(emax, (int, float)):
-            if emax is not None:
-                skipped.append(name)
+        if emax is None:
             continue
-        if float(emax) >= large_emax:
-            out[int(rsv["uid"])] = (name, seepage_vmax(system, rsv, float(emax)))
-    return out, skipped
+        uid = int(rsv["uid"])
+        largest = fields.largest("Reservoir", uid, emax)
+        if largest is None:
+            unknown.append(str(rsv.get("name", uid)))
+        elif largest >= large_emax:
+            out[uid] = rsv
+    return out, unknown
+
+
+def _effective_vmax(
+    system: dict, large: dict[int, dict], fields: CaseFields, cells: pd.DataFrame
+) -> np.ndarray:
+    """:func:`seepage_vmax` of every row, at the ``emax`` of its block."""
+    rows = cells.assign(**{c: 1 for c in _TIME if c not in cells.columns})
+    emax = fields.at("Reservoir", {u: r["emax"] for u, r in large.items()}, rows)
+    out = np.array(emax)
+    uids = cells["uid"].to_numpy()
+    for uid, rsv in large.items():
+        mine = uids == uid
+        for value in np.unique(emax[mine & ~np.isnan(emax)]):
+            out[mine & (emax == value)] = seepage_vmax(system, rsv, float(value))
+    return out
 
 
 def _is_spill_way(way: dict) -> bool:
@@ -237,6 +256,30 @@ def _block_order(planning: dict) -> dict[int, int]:
     return {int(b.get("uid", k)): k for k, b in enumerate(blocks)}
 
 
+def _rise_limited(
+    results_dir: Path, planning: dict, large: dict[int, dict]
+) -> set[tuple[int, ...]]:
+    """``(uid, scenario, stage, block)`` where a limit on the rise of a
+    large reservoir binds; without the block for a daily or stage limit."""
+    refs = {str(k): u for u, r in large.items() for k in (u, r.get("name"))}
+    limits = {
+        int(row.get("uid", 0)): (refs[str(row.get("reservoir"))], row.get("period"))
+        for row in planning["system"].get("reservoir_discharge_limit_array", []) or []
+        if row.get("applies_to") == "net_rise" and str(row.get("reservoir")) in refs
+    }
+    dataset = open_dataset(results_dir, "ReservoirDischargeLimit/dvol_dual")
+    if not limits or dataset is None:
+        return set()
+    frame = _long_frame(dataset, set(limits))
+    frame = frame[frame["value"].abs() > DUAL_TOL]
+    out: set[tuple[int, ...]] = set()
+    for row in frame.itertuples(index=False):
+        uid, period = limits[int(row.uid)]
+        time = [int(getattr(row, c, 0) or 0) for c in _TIME]
+        out.add((uid, *(time if period == "block" else time[:2])))
+    return out
+
+
 def detect_spill_below_vmax(  # pylint: disable=too-many-arguments,too-many-locals
     results_dir: Path,
     planning: dict,
@@ -248,20 +291,25 @@ def detect_spill_below_vmax(  # pylint: disable=too-many-arguments,too-many-loca
 ) -> tuple[list[SpillBelowVmaxHit], list[str], str | None]:
     """Return ``(hits, skipped reservoirs, skip_reason)``; ``skip_reason``
     is ``None`` when the check ran."""
-    large, skipped = large_reservoirs(planning, large_emax)
+    fields = fields_of(planning, results_dir)
+    large, skipped = large_reservoirs(planning, large_emax, fields)
     if not large:
-        return [], skipped, f"no reservoir with a scalar emax >= {large_emax:g} hm³"
+        return [], skipped, f"no reservoir with emax >= {large_emax:g} hm³"
+    uids = set(large)
+    parts = _other_spill_paths(results_dir, planning, uids)
     drain_ds = open_dataset(results_dir, "Reservoir/drain_sol")
-    if drain_ds is None:
-        return [], skipped, "no reservoir spill in the output (Reservoir/drain_sol)"
+    if drain_ds is not None:
+        parts.append(_long_frame(drain_ds, uids))
+    if not parts:
+        return (
+            [],
+            skipped,
+            "no reservoir spill in the output (Reservoir/drain_sol, junction "
+            "drain or spill waterway)",
+        )
     energy_ds = open_dataset(results_dir, "Reservoir/energy_sol")
     if energy_ds is None:
         return [], skipped, "no reservoir volume in the output (Reservoir/energy_sol)"
-    uids = set(large)
-    parts = [
-        _long_frame(drain_ds, uids),
-        *_other_spill_paths(results_dir, planning, uids),
-    ]
     drain = pd.concat(parts, ignore_index=True)
     key = [c for c in ("scenario", "stage", "block", "uid") if c in drain.columns]
     drain = drain.groupby(key, as_index=False)["value"].sum()
@@ -270,9 +318,10 @@ def detect_spill_below_vmax(  # pylint: disable=too-many-arguments,too-many-loca
     energy = _long_frame(energy_ds, uids)
     cells = energy.merge(drain, on=key, how="left", suffixes=("_v", "_q"))
     cells["value_q"] = cells["value_q"].fillna(0.0)
-    cells["vmax"] = cells["uid"].map(lambda u: large[int(u)][1])
+    cells["vmax"] = _effective_vmax(planning.get("system", {}), large, fields, cells)
     tol = (cells["vmax"] * rel_tol).clip(lower=vol_tol)
-    cells["full"] = cells["value_v"] >= cells["vmax"] - tol
+    # A level that is not known counts as full: it is not judged.
+    cells["full"] = ~(cells["value_v"] < cells["vmax"] - tol)
     order = _block_order(planning)
     if "block" in cells.columns:
         cells["_pos"] = cells["block"].map(lambda b: order.get(int(b), int(b)))
@@ -283,29 +332,38 @@ def detect_spill_below_vmax(  # pylint: disable=too-many-arguments,too-many-loca
     # Full at this block or at any later block of the same stage.
     cells["full_later"] = cells.groupby(group)["full"].cummax()
     hours = get_block_durations(planning)
+    rise = _rise_limited(results_dir, planning, large)
     hits: list[SpillBelowVmaxHit] = []
     for row in cells[(cells["value_q"] > flow_tol) & ~cells["full"]].itertuples(
         index=False
     ):
-        name, vmax = large[int(row.uid)]
         block = int(getattr(row, "block", 0) or 0)
         dur = hours.get(block)
         spill = float(row.value_q)
+        cell = (
+            int(row.uid),
+            int(getattr(row, "scenario", 0) or 0),
+            int(getattr(row, "stage", 0) or 0),
+            block,
+        )
+        kind = KIND_PULSE if bool(row.full_later) else KIND_FICTITIOUS
+        if cell in rise or cell[:3] in rise:
+            kind = KIND_RISE
         hits.append(
             SpillBelowVmaxHit(
-                reservoir=name,
-                scenario=int(getattr(row, "scenario", 0) or 0),
-                stage=int(getattr(row, "stage", 0) or 0),
+                reservoir=str(large[int(row.uid)].get("name", row.uid)),
+                scenario=cell[1],
+                stage=cell[2],
                 block=block,
                 spill=spill,
                 volume=float(row.value_v),
-                emax=vmax,
+                emax=float(row.vmax),
                 spill_hm3=(
                     spill * float(dur) * HM3_PER_FLOW_HOUR
                     if isinstance(dur, (int, float))
                     else None
                 ),
-                kind=KIND_PULSE if bool(row.full_later) else KIND_FICTITIOUS,
+                kind=kind,
             )
         )
     hits.sort(
@@ -357,6 +415,8 @@ def format_hits(
         "stage reaching it afterwards (fictitious spill)",
         KIND_PULSE: "spills below its maximum level while a later block of "
         "the same stage is full (intra-stage spill pulse)",
+        KIND_RISE: "spills below its maximum level because a limit on the "
+        "rise of its volume binds",
     }.get(kind or "", "spills below its maximum level")
     return (
         f"{len(hits)} block(s) where a large reservoir {what}: {totals}; "

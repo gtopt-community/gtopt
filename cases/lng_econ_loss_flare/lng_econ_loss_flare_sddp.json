@@ -12,6 +12,7 @@
       "loss_thermal_cost": 1.0
     },
     "sddp_options": {
+      "cut_sharing_mode": "none",
       "max_iterations": 100,
       "min_iterations": 2,
       "convergence_tol": 1e-06

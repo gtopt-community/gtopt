@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 """Attribution of negative bus duals (LMPs): KVL coupling vs other causes.
 
-Every negative ``(bus, time cell)`` of ``Bus/balance_dual`` (``λ < −tol``)
-is put in exactly one class:
+Every negative ``(bus, time cell)`` of ``Bus/balance_dual`` (below the
+limit of :mod:`._price_tol`) is put in exactly one class:
 
 * **A -- KVL angular coupling** (a known, open source of negatives): the
   network runs a DC-OPF with Kirchhoff (``use_kirchhoff`` on, not
   ``use_single_bus``), and in the same time cell a line that lies on a
   loop (a non-bridge line of the planning graph) in the bus's connected
-  component is at its thermal limit with a nonzero limit dual.  The KVL
+  component is at its thermal limit with a nonzero limit dual, or a user
+  constraint or a flowgate on the flow of such a line binds.  The KVL
   angle rows are equalities, so under Kirchhoff they are always active;
   their duals (``Line/theta`` rows) are not written by gtopt, so the
   coupling is inferred from the congested loop.
@@ -21,12 +22,18 @@ is put in exactly one class:
   - ``user constraint``: a ``UserConstraint/constraint_dual`` nonzero in
     the cell for a constraint whose expression names an element at the
     bus (generator, battery, demand, converter, line end or the bus);
+  - ``flowgate``: the same for a ``Flowgate/flow_dual`` with a line at
+    the bus;
   - ``reserve-driven must-run``: a generator producing at a negative
     price while a reserve requirement it provides to binds
-    (``ReserveZone/{u,d}requirement_dual`` nonzero);
-  - ``must-run / pmin``: any other generator producing.  With
-    ``gcost ≥ 0`` a generator at a negative price produces only when its
-    lower bound (pmin, must-run, commitment) forces it;
+    (``ReserveZone/{u,d}requirement_dual`` nonzero), or held up by the
+    ``output_min`` of its reserve (``ReserveProvision/range_lower_dual``);
+  - ``must-run / pmin``: any other generator producing at or below its
+    minimum (``Generator.pmin``, or the ``pmin`` of its commitment);
+  - ``forced output``: any other generator producing.  With a cost
+    ``≥ 0`` it loses money at a negative price, so another row holds it
+    there (ramp, water, energy limit, user constraint): the output does
+    not say which one;
   - ``loss segments`` (lowest priority, only when no A evidence): a line
     incident to the bus books a loss (``Line/loss_sol``) in the cell.
 
@@ -82,16 +89,17 @@ import pyarrow as pa
 from ._battery_simultaneity import resolve_battery_specs
 from ._loss_exposure import (
     _STB,
-    _bus_uid_map,
     _group_fragments,
     _read_long,
-    _resolve_bus,
 )
 from . import _sealed
+from ._loss_model import bus_uid_map, resolve_bus
 from ._partition_pool import map_chunks
+from ._price_tol import PriceTol
 from ._reader import dataset_layout, get_block_durations, open_dataset
+from ._resolve import CaseFields, fields_of, number
 
-#: ``λ < −tol`` and ``|dual| > tol`` threshold [$/MWh].
+#: ``|dual| > tol`` of a limit, constraint or reserve row that binds.
 DEFAULT_DUAL_TOL = 1e-6
 #: Absolute flow / generation / loss tolerance [MW].
 DEFAULT_ABS_TOL = 1e-3
@@ -101,8 +109,10 @@ DEFAULT_TOP_N = 10
 KIND_STORAGE = "storage"
 KIND_NEG_COST = "negative-cost injection"
 KIND_USER = "user constraint"
+KIND_FLOWGATE = "flowgate"
 KIND_RESERVE = "reserve-driven must-run"
 KIND_MUST_RUN = "must-run / pmin"
+KIND_FORCED = "forced output"
 KIND_LOSS = "loss segments"
 #: A reserve-zone generator while the requirement duals are sealed.
 KIND_SEALED = "sealed inputs"
@@ -110,7 +120,15 @@ KIND_SEALED = "sealed inputs"
 SEALED_CLASS = "sealed"
 SEALED_LABEL = "unattributed (sealed inputs)"
 #: Direct B causes win over the KVL condition; ``loss segments`` does not.
-DIRECT_KINDS = (KIND_STORAGE, KIND_NEG_COST, KIND_USER, KIND_RESERVE, KIND_MUST_RUN)
+DIRECT_KINDS = (
+    KIND_STORAGE,
+    KIND_NEG_COST,
+    KIND_USER,
+    KIND_FLOWGATE,
+    KIND_RESERVE,
+    KIND_MUST_RUN,
+    KIND_FORCED,
+)
 
 LIMIT_DUAL_STEMS = (
     "Line/flow_cost",
@@ -130,6 +148,11 @@ RESERVE_DUAL_STEMS = (
     "ReserveZone/urequirement_dual",
     "ReserveZone/drequirement_dual",
 )
+RANGE_DUAL_STEM = "ReserveProvision/range_lower_dual"
+USER_DUAL_STEM = "UserConstraint/constraint_dual"
+FLOWGATE_DUAL_STEM = "Flowgate/flow_dual"
+#: Rows that may hold several line flows: dual stream and kind.
+FLOW_ROWS = {USER_DUAL_STEM: KIND_USER, FLOWGATE_DUAL_STEM: KIND_FLOWGATE}
 
 #: Duals the A test would use but gtopt does not write.
 NOT_WRITTEN = (
@@ -151,6 +174,8 @@ class _Gen:
     gcost: float | None
     storage: bool
     zones: tuple[str, ...]
+    #: Largest minimum output of the horizon [MW]; NaN when it is unknown.
+    pmin: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -175,12 +200,17 @@ class _Net:
     batteries: dict[int, tuple[str, int]] = field(default_factory=dict)
     ucs: dict[int, tuple[str, frozenset[int]]] = field(default_factory=dict)
     zone_names: dict[int, str] = field(default_factory=dict)
+    #: flowgate -> (name, buses at the ends of its lines).
+    flowgates: dict[int, tuple[str, frozenset[int]]] = field(default_factory=dict)
+    #: dual stream of :data:`FLOW_ROWS` -> row -> its looped lines.
+    loop_rows: dict[str, dict[int, frozenset[int]]] = field(default_factory=dict)
+    #: reserve provision -> its generator.
+    provisions: dict[int, int] = field(default_factory=dict)
 
-
-def _scalar_or_none(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return float(value)
+    def flow_rows(self, stem: str) -> dict[int, tuple[str, frozenset[int]]]:
+        """``{uid: (name, buses)}`` of the rows of a stream of
+        :data:`FLOW_ROWS`."""
+        return self.ucs if stem == USER_DUAL_STEM else self.flowgates
 
 
 def _kirchhoff_on(planning: dict) -> bool:
@@ -260,7 +290,28 @@ def _components(nodes: set[int], edges: dict[int, tuple[int, int]]) -> dict[int,
     return {n: find(n) for n in nodes}
 
 
-def _resolve_gens(system: dict, buses: dict[str, int]) -> dict[int, _Gen]:
+def _min_outputs(
+    system: dict, gen_ref: dict[str, int], fields: CaseFields
+) -> dict[int, float]:
+    """Largest ``pmin`` per generator: its own and that of its commitment."""
+    out: dict[int, float] = {}
+    rows = [("Generator", r.get("uid"), r) for r in system["generator_array"]]
+    rows += [
+        ("Commitment", r.get("generator"), r)
+        for r in system.get("commitment_array", []) or []
+    ]
+    for cls, ref, row in rows:
+        uid = gen_ref.get(str(ref))
+        if uid is None or row.get("pmin") is None:
+            continue
+        pmin = fields.largest(cls, int(row.get("uid", 0)), row["pmin"])
+        out[uid] = max(out.get(uid, 0.0), math.nan if pmin is None else pmin)
+    return out
+
+
+def _resolve_gens(
+    system: dict, buses: dict[str, int], fields: CaseFields
+) -> dict[int, _Gen]:
     gens_rows = system.get("generator_array", []) or []
     gen_ref = _ref_map(gens_rows)
     storage = {
@@ -282,18 +333,20 @@ def _resolve_gens(system: dict, buses: dict[str, int]) -> dict[int, _Gen]:
             zuid = zone_ref.get(str(zref))
             if zuid is not None:
                 zones.setdefault(guid, []).append(zone_name[zuid])
+    pmins = _min_outputs(system, gen_ref, fields) if gens_rows else {}
     out: dict[int, _Gen] = {}
     for row in gens_rows:
         uid = int(row.get("uid", 0))
-        bus = _resolve_bus(row.get("bus"), buses)
+        bus = resolve_bus(row.get("bus"), buses)
         if bus is None:
             continue
         out[uid] = _Gen(
             name=str(row.get("name", f"uid:{uid}")),
             bus=bus,
-            gcost=_scalar_or_none(row.get("gcost", 0.0)),
+            gcost=number(row.get("gcost", 0.0)),
             storage=uid in storage,
             zones=tuple(zones.get(uid, ())),
+            pmin=pmins.get(uid, 0.0),
         )
     return out
 
@@ -302,13 +355,13 @@ def _resolve_lines(system: dict, buses: dict[str, int]) -> dict[int, _Line]:
     out: dict[int, _Line] = {}
     for row in system.get("line_array", []) or []:
         uid = int(row.get("uid", 0))
-        bus_a = _resolve_bus(row.get("bus_a"), buses)
-        bus_b = _resolve_bus(row.get("bus_b"), buses)
+        bus_a = resolve_bus(row.get("bus_a"), buses)
+        bus_b = resolve_bus(row.get("bus_b"), buses)
         if bus_a is None or bus_b is None or bus_a == bus_b:
             continue
-        tmax = _scalar_or_none(row.get("tmax"))
-        tab = _scalar_or_none(row.get("tmax_ab"))
-        tba = _scalar_or_none(row.get("tmax_ba"))
+        tmax = number(row.get("tmax"))
+        tab = number(row.get("tmax_ab"))
+        tba = number(row.get("tmax_ba"))
         out[uid] = _Line(
             name=str(row.get("name", f"uid:{uid}")),
             bus_a=bus_a,
@@ -340,7 +393,7 @@ def _resolve_ucs(
         _add("line", luid, {line.bus_a, line.bus_b})
         _add("line", line.name, {line.bus_a, line.bus_b})
     for row in system.get("demand_array", []) or []:
-        bus = _resolve_bus(row.get("bus"), buses)
+        bus = resolve_bus(row.get("bus"), buses)
         if bus is not None:
             _add("demand", row.get("uid", 0), {bus})
             if row.get("name") is not None:
@@ -364,17 +417,33 @@ def _resolve_ucs(
     return out
 
 
-def resolve_network(planning: dict) -> _Net:
+def _resolve_flowgates(
+    system: dict, line_ref: dict[str, int], net: _Net
+) -> dict[int, frozenset[int]]:
+    """Fill :attr:`_Net.flowgates`; ``{flowgate uid: its lines}``."""
+    out: dict[int, frozenset[int]] = {}
+    for row in system.get("flowgate_array", []) or []:
+        uid = int(row.get("uid", 0))
+        named = {line_ref.get(str(ref)) for ref in row.get("lines", []) or []}
+        lines = frozenset(u for u in named if u in net.lines)
+        if lines:
+            ends = {b for u in lines for b in (net.lines[u].bus_a, net.lines[u].bus_b)}
+            net.flowgates[uid] = (str(row.get("name", f"uid:{uid}")), frozenset(ends))
+            out[uid] = lines
+    return out
+
+
+def resolve_network(planning: dict, fields: CaseFields | None = None) -> _Net:
     """Planning data of the attribution: topology (loops, components),
-    generators, batteries, user constraints and reserve zones."""
+    generators, batteries, user constraints, flowgates and reserve zones."""
     system = planning.get("system", {}) or {}
-    buses = _bus_uid_map(planning)
+    buses = bus_uid_map(planning)
     net = _Net(kirchhoff=_kirchhoff_on(planning))
     net.bus_names = {
         int(b.get("uid", 0)): str(b.get("name", b.get("uid", 0)))
         for b in system.get("bus_array", []) or []
     }
-    net.gens = _resolve_gens(system, buses)
+    net.gens = _resolve_gens(system, buses, fields or CaseFields(planning))
     net.lines = _resolve_lines(system, buses)
     edges = {uid: (ln.bus_a, ln.bus_b) for uid, ln in net.lines.items()}
     net.loop_lines = set(edges) - _bridges(edges)
@@ -386,6 +455,27 @@ def resolve_network(planning: dict) -> _Net:
         if spec.bus is not None
     }
     net.ucs = _resolve_ucs(system, buses, net)
+    line_ref = _ref_map(system.get("line_array", []) or [])
+    named_by: dict[str, dict[int, frozenset]] = {
+        USER_DUAL_STEM: {},
+        FLOWGATE_DUAL_STEM: _resolve_flowgates(system, line_ref, net),
+    }
+    for row in system.get("user_constraint_array", []) or []:
+        named_by[USER_DUAL_STEM][int(row.get("uid", 0))] = frozenset(
+            line_ref.get(ref)
+            for cls, ref in _REF_RE.findall(str(row.get("expression", "")))
+            if cls == "line"
+        )
+    net.loop_rows = {
+        stem: {u: lines & net.loop_lines for u, lines in rows.items()}
+        for stem, rows in named_by.items()
+    }
+    gen_ref = _ref_map(system.get("generator_array", []) or [])
+    net.provisions = {
+        int(p.get("uid", 0)): gen_ref[str(p.get("generator"))]
+        for p in system.get("reserve_provision_array", []) or []
+        if str(p.get("generator")) in gen_ref
+    }
     net.zone_names = {
         int(z.get("uid", 0)): str(z.get("name", z.get("uid", 0)))
         for z in system.get("reserve_zone_array", []) or []
@@ -422,6 +512,8 @@ class _State:
     kvl_also: int = 0
     causes: dict[tuple[str, str], _CauseAcc] = field(default_factory=dict)
     a_lines: dict[int, int] = field(default_factory=dict)
+    #: ``(dual stream, uid)`` of the rows on looped flows, as ``a_lines``.
+    a_rows: dict[tuple[str, int], int] = field(default_factory=dict)
     used: set[str] = field(default_factory=set)
     #: streams sealed without a key / omitted that a cell needed.
     sealed: set[str] = field(default_factory=set)
@@ -477,6 +569,10 @@ class _Partition:  # pylint: disable=too-few-public-methods
         return frame
 
 
+def _bus_of(net: _Net, gen: int) -> int | None:
+    return net.gens[gen].bus if gen in net.gens else None
+
+
 def _cause_rows(
     part: _Partition, neg: pd.DataFrame, net: _Net, tols: tuple[float, float]
 ) -> pd.DataFrame:
@@ -519,6 +615,14 @@ def _cause_rows(
 
     reserve_sealed = any(s in part.missing for s in RESERVE_DUAL_STEMS)
 
+    held: set[tuple] = set()
+    at_neg = {p for p, g in net.provisions.items() if _bus_of(net, g) in neg_buses}
+    frame = part.read(RANGE_DUAL_STEM, at_neg)
+    if frame is not None:
+        hot = frame[frame["value"].abs() > dual_tol]
+        for stb, puid in zip(hot[_STB].itertuples(index=False, name=None), hot["uid"]):
+            held.add((*stb, net.provisions[int(puid)]))
+
     def _gen_label(r: pd.Series) -> tuple[str, str]:
         gen = net.gens[int(r["uid"])]
         name = f"generator {gen.name}"
@@ -527,33 +631,39 @@ def _cause_rows(
         if gen.gcost is not None and gen.gcost < 0.0:
             return KIND_NEG_COST, name
         stb = (int(r["scenario"]), int(r["stage"]), int(r["block"]))
+        if (*stb, int(r["uid"])) in held:
+            return KIND_RESERVE, f"{name} (output_min of its reserve)"
         hot = [z for z in gen.zones if (*stb, z) in active_zones]
         if hot:
             return KIND_RESERVE, f"{name} (zone {hot[0]})"
         if gen.zones and reserve_sealed:
             return KIND_SEALED, name
+        if float(r["value"]) > gen.pmin * (1.0 + 1e-6) + abs_tol:
+            return KIND_FORCED, name
         return KIND_MUST_RUN, name
 
     gen_bus = {u: g.bus for u, g in net.gens.items() if g.bus in neg_buses}
     _join(part.read("Generator/generation_sol", set(gen_bus)), gen_bus, _gen_label)
 
-    uc_ids = {u for u, (_, b) in net.ucs.items() if b & neg_buses}
-    ucs = part.read("UserConstraint/constraint_dual", uc_ids)
-    if ucs is None and "UserConstraint/constraint_dual" in part.missing:
-        for uid in uc_ids:
-            name, bus_set = net.ucs[uid]
-            for bus in bus_set & neg_buses:
-                hit = keys[keys["bus"] == bus]
-                if not hit.empty:
-                    rows.append(hit.assign(kind=KIND_SEALED, element=name))
-    if ucs is not None:
-        ucs = ucs[ucs["value"].abs() > dual_tol]
-        for uid, grp in ucs.groupby("uid"):
-            name, bus_set = net.ucs[int(str(uid))]
-            for bus in bus_set & neg_buses:
-                hit = grp[_STB].assign(bus=bus).merge(keys, on=_STB + ["bus"])
-                if not hit.empty:
-                    rows.append(hit.assign(kind=KIND_USER, element=name))
+    for stem, kind in FLOW_ROWS.items():
+        known = net.flow_rows(stem)
+        ids = {u for u, (_, b) in known.items() if b & neg_buses}
+        duals = part.read(stem, ids)
+        if duals is None and stem in part.missing:
+            for uid in ids:
+                name, bus_set = known[uid]
+                for bus in bus_set & neg_buses:
+                    hit = keys[keys["bus"] == bus]
+                    if not hit.empty:
+                        rows.append(hit.assign(kind=KIND_SEALED, element=name))
+        if duals is not None:
+            duals = duals[duals["value"].abs() > dual_tol]
+            for row_uid, grp in duals.groupby("uid"):
+                name, bus_set = known[int(str(row_uid))]
+                for bus in bus_set & neg_buses:
+                    hit = grp[_STB].assign(bus=bus).merge(keys, on=_STB + ["bus"])
+                    if not hit.empty:
+                        rows.append(hit.assign(kind=kind, element=name))
     if not rows:
         return pd.DataFrame(columns=[*_STB, "bus", "kind", "element"])
     return pd.concat(rows, ignore_index=True)
@@ -604,6 +714,24 @@ def _congested(
     hot = hot.copy()
     hot["comp"] = hot["uid"].map({u: net.comp[ln.bus_a] for u, ln in net.lines.items()})
     return hot
+
+
+def _binding_flow_rows(
+    part: _Partition, net: _Net, stem: str, comps: set[int], dual_tol: float
+) -> pd.DataFrame:
+    """``(STB, uid, comp)`` of the binding rows of *stem*
+    (:data:`FLOW_ROWS`) on the flow of a looped line in *comps*."""
+    comp_of = {
+        uid: net.comp[net.lines[min(lines)].bus_a]
+        for uid, lines in net.loop_rows[stem].items()
+        if lines
+    }
+    uids = {uid for uid, comp in comp_of.items() if comp in comps}
+    frame = part.read(stem, uids)
+    if frame is None:
+        return pd.DataFrame(columns=[*_STB, "uid", "comp"])
+    frame = frame.loc[frame["value"].abs() > dual_tol, [*_STB, "uid"]]
+    return frame.assign(comp=frame["uid"].map(comp_of))
 
 
 def _loss_rows(
@@ -665,7 +793,19 @@ def _process(
     neg["comp"] = neg["bus"].map(lambda b: net.comp.get(int(b), -1))
     neg["kvl"] = False
     if net.kirchhoff:
-        hot = _congested(part, net, set(neg["comp"]), tols)
+        comps = set(neg["comp"])
+        hot = pd.concat(
+            [
+                _congested(part, net, comps, tols).assign(stem=""),
+                *(
+                    _binding_flow_rows(part, net, stem, comps, tols[0]).assign(
+                        stem=stem
+                    )
+                    for stem in FLOW_ROWS
+                ),
+            ],
+            ignore_index=True,
+        )
         if not hot.empty:
             tc = hot[_STB + ["comp"]].drop_duplicates()
             neg = neg.drop(columns="kvl").merge(
@@ -673,10 +813,15 @@ def _process(
             )
             neg["kvl"] = neg["kvl"].eq(True)
             a_cells = neg[neg["kvl"] & ~neg["direct"].astype(bool)]
-            lines = hot.merge(a_cells[_STB + ["comp"]].drop_duplicates())
-            for uid, count in lines["uid"].value_counts().items():
-                key = int(str(uid))
-                state.a_lines[key] = state.a_lines.get(key, 0) + int(count)
+            found = hot.merge(a_cells[_STB + ["comp"]].drop_duplicates())
+            for stem, grp in found.groupby("stem"):
+                for row_uid, count in grp["uid"].value_counts().items():
+                    uid = int(str(row_uid))
+                    if stem:
+                        key = (str(stem), uid)
+                        state.a_rows[key] = state.a_rows.get(key, 0) + int(count)
+                    else:
+                        state.a_lines[uid] = state.a_lines.get(uid, 0) + int(count)
 
     limit_sealed = any(s in part.missing for s in LIMIT_DUAL_STEMS)
     rest = neg[~neg["direct"] & ~neg["kvl"]]
@@ -707,9 +852,9 @@ def _process(
         acc.buses.add(int(row.bus))
 
 
-def read_negative_cells(dataset: Any, frags: list[Any], tol: float) -> pd.DataFrame:
+def read_negative_cells(dataset: Any, frags: list[Any], tol: PriceTol) -> pd.DataFrame:
     """Long ``(scenario, stage, block, uid, value)`` frame of the cells of
-    *frags* with ``value < -tol`` only, built batch by batch (the wide
+    *frags* with a negative price (:mod:`._price_tol`) only, built batch by batch (the wide
     table is never melted).  Missing time columns become 1."""
     names = list(dataset.schema.names)
     tcols = [c for c in _STB if c in names]
@@ -722,6 +867,7 @@ def read_negative_cells(dataset: Any, frags: list[Any], tol: float) -> pd.DataFr
 
     for frag in frags:
         for batch in frag.to_batches(columns=tcols + ucols):
+            limit = tol.limit(batch)
             times = {c: batch[c].to_numpy(zero_copy_only=False) for c in tcols}
             pairs = (
                 [(_np(batch["uid"]), _np(batch["value"]))]
@@ -732,7 +878,7 @@ def read_negative_cells(dataset: Any, frags: list[Any], tol: float) -> pd.DataFr
                 ]
             )
             for uid, vals in pairs:
-                mask = np.nan_to_num(vals, nan=0.0) < -tol
+                mask = np.nan_to_num(vals, nan=0.0) < -limit
                 if mask.any():
                     parts.append(
                         pd.DataFrame(
@@ -760,7 +906,7 @@ def compute_negative_dual_attribution(
     results_dir: Path,
     planning: dict,
     *,
-    dual_tol: float = DEFAULT_DUAL_TOL,
+    dual_tol: float | None = None,
     abs_tol: float = DEFAULT_ABS_TOL,
     top_n: int = DEFAULT_TOP_N,
     workers: int = 1,
@@ -772,22 +918,25 @@ def compute_negative_dual_attribution(
     dual_ds = open_dataset(results_dir, "Bus/balance_dual")
     if dual_ds is None:
         return {"status": "N/A", "message": "Bus/balance_dual not written"}
-    net = resolve_network(planning)
+    prices = PriceTol(planning, dual_tol)
+    net = resolve_network(planning, fields_of(planning, results_dir))
     durations = get_block_durations(planning)
     groups = _group_fragments(dual_ds)
     if workers > 1 and len(groups) > 1:
         state = _parallel_fold(
-            results_dir, list(groups), net, durations, (dual_tol, abs_tol), workers
+            results_dir, list(groups), net, durations, (prices, abs_tol), workers
         )
         return _summarise(state, net, top_n)
     state = _State()
     for key, frags in groups.items():
-        neg = read_negative_cells(dual_ds, frags, dual_tol)
+        neg = read_negative_cells(dual_ds, frags, prices)
         if neg.empty:
             continue
         neg = neg.rename(columns={"uid": "bus", "value": "lam"})
         neg["w"] = neg["block"].map(durations).fillna(1.0).astype("float64")
-        _process(_Partition(results_dir, key, state), neg, net, (dual_tol, abs_tol))
+        _process(
+            _Partition(results_dir, key, state), neg, net, (DEFAULT_DUAL_TOL, abs_tol)
+        )
     return _summarise(state, net, top_n)
 
 
@@ -796,7 +945,7 @@ def _fold_chunk(
     results_dir: Path,
     net: _Net,
     durations: dict[int, float],
-    tols: tuple[float, float],
+    tols: tuple[PriceTol, float],
 ) -> _State:
     """Worker (:func:`._partition_pool.map_chunks`): fold the partitions
     *keys* (in order) into a fresh logged state; returns it without the
@@ -813,7 +962,9 @@ def _fold_chunk(
             continue
         neg = neg.rename(columns={"uid": "bus", "value": "lam"})
         neg["w"] = neg["block"].map(durations).fillna(1.0).astype("float64")
-        _process(_Partition(results_dir, key, state), neg, net, tols)
+        _process(
+            _Partition(results_dir, key, state), neg, net, (DEFAULT_DUAL_TOL, tols[1])
+        )
     state.streams = {}
     return state
 
@@ -838,6 +989,8 @@ def _merge_state(into: _State, part: _State) -> None:
             cmine.hours += hours
     for uid, count in part.a_lines.items():
         into.a_lines[uid] = into.a_lines.get(uid, 0) + count
+    for row, count in part.a_rows.items():
+        into.a_rows[row] = into.a_rows.get(row, 0) + count
     into.used |= part.used
     into.sealed |= part.sealed
     into.dual_basis = into.dual_basis or part.dual_basis
@@ -849,7 +1002,7 @@ def _parallel_fold(
     keys: list[str],
     net: _Net,
     durations: dict[int, float],
-    tols: tuple[float, float],
+    tols: tuple[PriceTol, float],
     workers: int,
 ) -> _State:
     """The partitions *keys* folded by a pool (module doc: processes
@@ -899,6 +1052,16 @@ def _summarise(state: _State, net: _Net, top_n: int) -> dict:
         state.causes.items(), key=lambda kv: (-kv[1].hours, kv[1].min_dual, kv[0])
     )
     lines = sorted(state.a_lines.items(), key=lambda kv: (-kv[1], kv[0]))
+    rows = sorted(state.a_rows.items(), key=lambda kv: (-kv[1], kv[0]))
+
+    def _rows_of(stem: str) -> list[dict]:
+        known = net.flow_rows(stem)
+        return [
+            {"uid": uid, "name": known[uid][0], "cells": n}
+            for (of, uid), n in rows
+            if of == stem
+        ][:top_n]
+
     if state.dual_basis and state.flow_basis:
         basis = "limit duals + flow at tmax"
     elif state.dual_basis:
@@ -918,6 +1081,8 @@ def _summarise(state: _State, net: _Net, top_n: int) -> dict:
             {"uid": uid, "name": net.lines[uid].name, "cells": n}
             for uid, n in lines[:top_n]
         ],
+        "a_user_constraints": _rows_of(USER_DUAL_STEM),
+        "a_flowgates": _rows_of(FLOWGATE_DUAL_STEM),
         "b_causes": [
             {
                 "kind": kind,
@@ -949,12 +1114,19 @@ def format_attribution_lines(attr: dict) -> list[str]:
             "bus-hours"
         )
 
-    a_line = _head("A", "A (KVL angular coupling, known open)")
+    a_line = _head("A", "A (KVL angular coupling: open or reinforce the line)")
     if not attr["kirchhoff"]:
         a_line += " [Kirchhoff off: A impossible]"
     elif attr["a_lines"]:
         named = ", ".join(f"{x['name']} ({x['cells']})" for x in attr["a_lines"])
         a_line += f"; congested looped lines: {named}"
+    for key, label in (
+        ("a_user_constraints", "user constraints"),
+        ("a_flowgates", "flowgates"),
+    ):
+        if attr[key]:
+            named = ", ".join(f"{x['name']} ({x['cells']})" for x in attr[key])
+            a_line += f"; {label} on looped flows: {named}"
     a_line += f" [congestion: {attr['congestion_basis']}]"
     b_line = _head("B", "B (other, actionable)")
     if attr["b_causes"]:

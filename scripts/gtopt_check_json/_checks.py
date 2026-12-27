@@ -66,7 +66,7 @@ from gtopt_check_json._reference_checks import (
     check_element_references,
 )
 
-# -- Re-export engine-side validation (delegates to gtopt --lp-only) --------
+# -- Re-export engine-side validation (delegates to gtopt --check-options) --
 from gtopt_check_json._engine_validate import (
     check_engine_validate,
 )

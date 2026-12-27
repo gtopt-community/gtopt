@@ -22,6 +22,16 @@
  * level; replacing the single averaged row with per-block rows fixes that
  * at the cost of N rows per stage (same nonzero pattern, well-conditioned).
  *
+ * With `period = "day"` there is one row per day w instead
+ * (`day_windows.hpp`), on the mean flow of the day:
+ *
+ *    @code{.text}
+ *    sum_{b in w} (dur_b / sum_w dur) * flow_b - slope * V_w  <=  intercept
+ *    @endcode
+ *
+ * V_w is the volume at the end of the day on a chronological stage and
+ * efin otherwise.
+ *
  * When the ReservoirDischargeLimit has multiple piecewise segments,
  * `update_lp()` selects the active segment based on the reservoir volume from
  * the previous solve and updates the LP constraint coefficients/RHS on every
@@ -78,6 +88,16 @@ public:
                 : DischargeLimitScope::turbine;
   }
 
+  /// @return Over which time the cap holds (`period`; unset or unknown:
+  /// `stage`, the rows of the scope as they are).
+  [[nodiscard]] constexpr DischargeLimitPeriod period() const noexcept
+  {
+    const auto& name = reservoir_discharge_limit().period;
+    return name ? enum_from_name<DischargeLimitPeriod>(*name).value_or(
+                      DischargeLimitPeriod::stage)
+                : DischargeLimitPeriod::stage;
+  }
+
   [[nodiscard]] auto waterway_sid() const -> WaterwayLPSId
   {
     return WaterwayLPSId {require_sid(reservoir_discharge_limit().waterway,
@@ -122,10 +142,23 @@ public:
     ColIndex efin_col {};
     Real current_slope {0.0};
     Real current_rhs {0.0};
+    /// Volume column of a row when it is not `efin_col`: `period = day` and
+    /// `block` on a chronological stage use the volume at the end of the
+    /// day or block.
+    /// Keyed as the rows; empty otherwise.
+    BIndexHolder<ColIndex> volume_cols {};
     /// Cached reservoir refs so `update_lp` doesn't need
     /// `sys.element<ReservoirLP>(reservoir_sid())` on the current sys.
     ReservoirRefCache reservoir_cache {};
   };
+
+  /// Rows of every (scenario, stage), keyed by block: the block itself,
+  /// the first block of the stage (`net_drawdown`), or the last block of
+  /// the day (`period = day`) or of the stage (`net_rise`).
+  [[nodiscard]] constexpr const auto& limit_rows() const noexcept
+  {
+    return vol_rows;
+  }
 
 private:
   /// Per-block peak-flow rows: flow_b - slope·efin ≤ intercept

@@ -419,7 +419,9 @@ def laja_plp_tables(cfg: Mapping[str, Any]) -> list[dict[str, Any]]:
                 der_electrico_dv=slope("der_electrico", cfg["f_elec"], "elec_max"),
                 anticipo_set="month == mes_anticipo and month_start",
                 q_laja_min="min(q_prim - q_hoya - q_filt, q_filt_hist - q_filt)",
-                q_primeros="q_laja_min + q_hoya + q_filt",
+                # q_laja_min + q_hoya + q_filt, with the sum done by hand: the
+                # floating-point sum leaves 1e-15 m3/s where the right is 0.
+                q_primeros="min(q_prim, q_filt_hist + q_hoya)",
                 q_defm="max(q_laja_min + q_resto, 0)",
             ),
         }

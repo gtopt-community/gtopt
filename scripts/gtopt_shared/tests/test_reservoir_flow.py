@@ -990,6 +990,18 @@ def test_widen_extraction_bounds_symmetric() -> None:
     assert out["A"] == (pytest.approx(-220.0), pytest.approx(220.0))
 
 
+def test_widen_keeps_an_unknown_release_open() -> None:
+    """The peak inflow is not a limit of what a full lake can release."""
+    from gtopt_shared.reservoir_flow import (  # noqa: PLC0415
+        widen_extraction_bounds_symmetric,
+    )
+
+    lake = {"name": "LAKE", "fmin": -15.0}
+    out = widen_extraction_bounds_symmetric({"system": {"reservoir_array": [lake]}})
+    assert lake == {"name": "LAKE", "fmin": pytest.approx(-30.0)}
+    assert out == {"LAKE": (pytest.approx(-30.0), None)}
+
+
 def _spillway_system() -> dict[str, Any]:
     """A LARGE reservoir + a SMALL one, each with a ``Vert_*`` spill arc.
 

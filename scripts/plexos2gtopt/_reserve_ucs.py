@@ -16,6 +16,10 @@ requirement definitions) then only duplicate, or fight, the native model.
   PLEXOS system whose reserves the native converter does not cover) the
   rows are kept and a warning names their count, so the reserves are never
   lost;
+  The rows that tie a battery's reserve to its stored energy
+  (``UP/DOWNStorageBound_<bat>``) are kept too when the battery has no
+  ``reserve_sustain_hours`` (``--bess-reserve uc``): no native row does
+  their work;
 * ``drop`` / ``keep``: explicit;
 * ``--reserve-model uc`` always keeps them (they ARE the reserve model);
 * ``--pampl-uc-off`` composes with it (the family filters run after this
@@ -258,15 +262,20 @@ def apply_reserve_uc_policy(
     only: frozenset[str] | None = None,
     scope: str = RESERVE_UC_SCOPES[0],
     other_refs: str = "",
+    not_replaced: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """``uc_arr`` without the PLEXOS reserve rows (or, with the ``terms``
-    scope, without their reserve terms) when they are dropped."""
+    scope, without their reserve terms) when they are dropped.
+
+    ``not_replaced``: rows no native element replaces, kept under ``auto``.
+    """
     if scope not in RESERVE_UC_SCOPES:
         raise ValueError(
             f"invalid --plexos-reserve-uc-scope {scope!r}; "
             f"expected one of {', '.join(RESERVE_UC_SCOPES)}"
         )
-    kept, reserve = split_reserve_ucs(uc_arr, families, footprint.owned)
+    not_replaced = not_replaced if mode == "auto" else frozenset()
+    kept, reserve = split_reserve_ucs(uc_arr, families, footprint.owned | not_replaced)
     if not resolve_reserve_uc_drop(
         mode,
         reserve_model=reserve_model,
@@ -275,6 +284,12 @@ def apply_reserve_uc_policy(
         only=only,
     ):
         return uc_arr
+    if not_replaced:
+        logger.info(
+            "reserve UCs: %d battery energy row(s) kept, no native row replaces them: %s",
+            len(not_replaced),
+            ", ".join(sorted(not_replaced)),
+        )
     if scope == "row":
         logger.info(
             "reserve UCs: %d PLEXOS reserve user constraint(s) dropped; "

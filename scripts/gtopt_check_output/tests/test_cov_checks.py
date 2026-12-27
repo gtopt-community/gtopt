@@ -3,15 +3,20 @@
 
 from __future__ import annotations
 
+import json
+import shutil
 import sys
 from pathlib import Path
 
+import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
 from gtopt_check_output import _checks as ck
+from gtopt_check_output._levels import Level, compact_entry
 from gtopt_check_output._loss_arbitrage import LineDiagnosis, LossArbitrageReport
+from gtopt_check_output.main import summary_dict
 
 _PLANNING: dict = {
     "simulation": {"block_array": [{"uid": 1, "duration": 1.0}]},
@@ -146,26 +151,45 @@ def test_energy_by_type_zero_total(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_abs_max_per_col_none() -> None:
-    assert not ck._streaming_uid_abs_max_per_col(None)  # noqa: SLF001
-
-
-def test_abs_max_per_col_long_and_wide(tmp_path: Path) -> None:
-    _long(tmp_path, "L/f", [(1, 1, -8.0), (1, None, 3.0)], phase=0)
-    _long(tmp_path, "L/f", [(1, 1, 2.0), (1, 2, None)], phase=1)
-    out = ck._streaming_uid_abs_max_per_col(ck.open_dataset(tmp_path, "L/f"))  # noqa: SLF001
-    assert out == {1: 8.0}
-    _wide(tmp_path, "W/f", {"block": [1], "uid:1": [-8.0], "uid:2": [None]}, 0)
-    _wide(tmp_path, "W/f", {"block": [1], "uid:1": [2.0], "uid:2": [None]}, 1)
-    out = ck._streaming_uid_abs_max_per_col(ck.open_dataset(tmp_path, "W/f"))  # noqa: SLF001
-    assert out == {1: 8.0, 2: 0.0}
+@pytest.mark.parametrize(
+    ("line", "loadings"),
+    [
+        # one limit per direction: -50 MW of 100, then +90 MW of 300
+        ({"tmax_ab": 300, "tmax_ba": 100}, "50.0%"),
+        ({"tmax_ab": 100, "tmax_ba": 100}, "90.0%"),
+        # schedule: the block with the 90 MW flow allows 95 MW
+        ({"tmax_ab": [[10, 95]], "tmax_ba": 100}, "94.7%"),
+        ({"tmax_ab": "tmax_ab", "tmax_ba": 100}, "75.0%"),
+        # no limit, or a limit that is not known
+        ({"tmax_ab": None}, "0.0%"),
+        ({"tmax_ab": "nowhere"}, "0.0%"),
+    ],
+)
+def test_congestion_uses_the_limit_of_the_block(
+    tmp_path: Path, line: dict, loadings: str
+) -> None:
+    planning = {
+        "simulation": {
+            "block_array": [{"uid": 1}, {"uid": 2}],
+            "stage_array": [{"uid": 1, "first_block": 0, "count_block": 2}],
+        },
+        "system": {"line_array": [{"uid": 1, "name": "L1", **line}]},
+    }
+    _wide(tmp_path, "Line/flow_sol", {"block": [1, 2], "uid:1": [-50.0, 90.0]})
+    pd.DataFrame({"block": [2], "uid:1": [120.0]}).to_parquet(
+        tmp_path / "Line" / "tmax_ab.parquet", index=False
+    )
+    findings = ck.compute_congestion_ranking(tmp_path, planning)
+    assert loadings in findings[1].message
+    assert "max flow=90.0 MW" in findings[1].message
+    assert findings[0].severity == ("WARNING" if loadings == "94.7%" else "INFO")
 
 
 def test_congestion_legacy_directional_flows(tmp_path: Path) -> None:
     planning = {
         "system": {
             "line_array": [
-                {"uid": 1, "name": "L1", "tmax_ab": 100},
+                {"uid": 1, "name": "L1", "tmax_ab": 100, "tmax_ba": 100},
                 {"uid": 2, "name": "L2", "tmax": 0},
             ]
         }
@@ -219,7 +243,45 @@ def test_battery_and_reservoir(tmp_path: Path) -> None:
     res = ck.check_reservoir_levels(tmp_path, {})
     assert res[0].severity == "WARNING"
     _wide(tmp_path, "Reservoir/energy_sol", {"block": [1], "uid:1": [1.0]})
-    assert "within bounds" in ck.check_reservoir_levels(tmp_path, {})[0].message
+    assert "no negative" in ck.check_reservoir_levels(tmp_path, {})[0].message
+
+
+def test_stored_energy_outside_its_bounds(tmp_path: Path) -> None:
+    planning = {
+        "simulation": {
+            "block_array": [{"uid": 1}, {"uid": 2}],
+            "stage_array": [{"uid": 1, "first_block": 0, "count_block": 2}],
+        },
+        "system": {
+            "battery_array": [
+                {"uid": 1, "name": "B1", "emin": 2.0, "emax": [[10.0, 20.0]]},
+                {"uid": 2, "name": "B2", "emax": 10.0, "expcap": 5.0},
+                {"uid": 3, "name": "B3", "emax": "nowhere"},
+            ]
+        },
+    }
+
+    def check(b1: list[float]) -> ck.Finding:
+        _wide(
+            tmp_path,
+            "Battery/energy_sol",
+            {"block": [1, 2], "uid:1": b1, "uid:2": [90, 90], "uid:3": [90, 90]},
+        )
+        (found,) = ck.check_battery_soc(tmp_path, planning)
+        return found
+
+    assert check([10.0 + 1e-5, 20.0]).severity == "INFO"
+    assert check([2.0 - 1e-5, 20.0]).severity == "INFO"
+    high = check([15.0, 20.0])
+    assert high.severity == "WARNING"
+    assert "1 value(s) outside [emin, emax] in 1 battery(ies)" in high.message
+    assert "B1 scenario 1 stage 1 block 1: 15 MWh, bound 10 MWh" in high.message
+    assert "bound 2 MWh" in check([5.0, 1.0]).message
+
+
+def test_rounding_below_zero_is_not_a_negative_level(tmp_path: Path) -> None:
+    _wide(tmp_path, "Reservoir/energy_sol", {"block": [1], "uid:1": [-1e-9]})
+    assert ck.check_reservoir_levels(tmp_path, {})[0].severity == "INFO"
 
 
 def test_battery_and_reservoir_no_uid_columns(tmp_path: Path) -> None:
@@ -256,7 +318,7 @@ def test_cost_breakdown_components(tmp_path: Path) -> None:
     _wide(tmp_path, "Line/flowp_sol", {"block": [1], "uid:1": [3.0], "uid:2": [9.0]})
     _wide(tmp_path, "Line/flown_sol", {"block": [1], "uid:1": [0.0]})
     text = _messages(ck.compute_cost_breakdown(tmp_path, planning))
-    assert "total system cost: 306.00" in text
+    assert "cost of the components below: 306.00 USD" in text
     assert "generation" in text
     assert "load shedding penalty" in text
     assert "transmission (A→B)" in text
@@ -293,13 +355,9 @@ _LOSS_PLANNING: dict = {
     "simulation": {"block_array": [{"uid": 1, "duration": 2.0}]},
     "system": {
         "line_array": [
-            # arbitrage candidate: |flow| = 50 > 3 * tmax
             {"uid": 1, "name": "hot", "tmax": 10, "resistance": 1.0, "voltage": 10.0},
-            # throughput < 1 MWh -> skipped
             {"uid": 2, "name": "tiny", "tmax": 10, "resistance": 1.0, "voltage": 10.0},
-            # no tmax -> zero baseline -> never a candidate
             {"uid": 3, "name": "nobase", "tmax": 0, "resistance": 1.0, "voltage": 10.0},
-            # no flow -> zero throughput
             {"uid": 4, "name": "idle", "tmax": 10, "resistance": 1.0, "voltage": 10.0},
             # no loss model (R = 0)
             {"uid": 5, "name": "lossless", "tmax": 10, "voltage": 10.0},
@@ -337,7 +395,6 @@ def test_transmission_losses_full(tmp_path: Path) -> None:
     # coef = 1/100: 25*2 + 0.0001*2 + 4*2 + 0
     assert losses["analytical_method_MWh"] == pytest.approx(58.0002)
     assert "large residue after battery roundtrip" in text
-    assert "potential loss-arbitrage candidates: 1" in text
     assert "hot" in text
     assert "top 10 lines by analytical loss energy" in text
 
@@ -427,7 +484,7 @@ def test_cost_breakdown_unified_flow_tcost(tmp_path: Path) -> None:
     planning = {"system": {"line_array": [{"uid": 1, "tcost": 2.0}]}}
     _wide(tmp_path, "Line/flow_sol", {"block": [1], "uid:1": [-4.0]})
     text = _messages(ck.compute_cost_breakdown(tmp_path, planning))
-    assert "total system cost: 8.00" in text
+    assert "cost of the components below: 8.00 USD" in text
     assert "transmission" in text
 
 
@@ -494,7 +551,7 @@ def test_cost_breakdown_fail_segments(tmp_path: Path) -> None:
     )
     text = _messages(ck.compute_cost_breakdown(tmp_path, planning))
     expected = 300.0 + 2 * 500.0 + 1000.0 + 4 * 10.0 + 100.0
-    assert f"total system cost: {expected:.2f}" in text
+    assert f"cost of the components below: {expected:.2f} USD" in text
 
 
 def test_demand_fail_cost_coefs_non_scalar_segment() -> None:
@@ -537,6 +594,11 @@ def test_demand_fail_cost_coefs_segments_not_a_list() -> None:
 def test_load_shedding_absent_stream_is_no_shedding(tmp_path: Path) -> None:
     """gtopt writes no file for a stream without rows: a missing
     Demand/fail_sol means no unserved load, and is not a missing file."""
+    findings = ck.check_load_shedding(tmp_path, _PLANNING)
+    assert [f.message for f in findings] == [
+        "load shedding: not available (no Demand output written)"
+    ]
+    _wide(tmp_path, "Demand/load_sol", {"block": [1], "uid:1": [1.0]})
     findings = ck.check_load_shedding(tmp_path, _PLANNING)
     assert [f.message for f in findings] == [
         "no load shedding (no Demand/fail_sol rows written)"
@@ -599,7 +661,7 @@ def test_cost_breakdown_includes_capacity_cost(tmp_path: Path) -> None:
     _capacost_long(tmp_path, "Converter", [(2, 3, 1.0)])
     _capacost_long(tmp_path, "Line", [(1, 1, 0.0)])
     text = _messages(ck.compute_cost_breakdown(tmp_path, _CAP_PLANNING))
-    assert "total system cost: 570.00" in text
+    assert "cost of the components below: 570.00 USD" in text
     assert "capacity (Generator)" in text and "60.00" in text
     assert "capacity (Converter)" in text and "10.00" in text
     assert "capacity (Line)" not in text
@@ -620,5 +682,141 @@ def test_cost_breakdown_capacity_only_and_wide(tmp_path: Path) -> None:
     )
     (tmp_path / "Bus").mkdir()  # a class dir without capacost
     text = _messages(ck.compute_cost_breakdown(tmp_path, planning))
-    assert "total system cost: 12.00" in text
+    assert "cost of the components below: 12.00 USD" in text
     assert "capacity (Battery)" in text
+
+
+# ---------------------------------------------------------------------------
+# several scenarios, objective, booked losses, JSON summary
+# ---------------------------------------------------------------------------
+
+
+def _two_scenarios(tmp_path: Path) -> dict:
+    """10 MW for 2 h in each of two scenarios (0.25 / 0.75)."""
+    rows = {"scenario": [1, 2], "stage": [1, 1], "block": [1, 1]}
+    _wide(tmp_path, "Generator/generation_sol", {**rows, "uid:1": [10.0, 30.0]})
+    _wide(tmp_path, "Generator/srmc_sol", {**rows, "uid:1": [2.0, 2.0]})
+    _wide(tmp_path, "Generator/capacost_sol", {**rows, "uid:1": [1.0, 1.0]})
+    _wide(tmp_path, "Demand/load_sol", {**rows, "uid:1": [10.0, 30.0]})
+    _wide(tmp_path, "Demand/fail_sol", {**rows, "uid:1": [4.0, 0.0]})
+    return {
+        "simulation": {
+            "block_array": [{"uid": 1, "duration": 2.0}],
+            "stage_array": [{"uid": 1, "first_block": 0, "count_block": 1}],
+            "scenario_array": [
+                {"uid": 1, "probability_factor": 0.5},
+                {"uid": 2, "probability_factor": 1.5},
+            ],
+        },
+        "system": {"generator_array": [{"uid": 1, "name": "g", "type": "termica"}]},
+    }
+
+
+def test_energy_of_several_scenarios_is_the_expected_value(tmp_path: Path) -> None:
+    plan = _two_scenarios(tmp_path)
+    note = "expected value over 2 scenarios"
+    findings, by_type = ck.compute_energy_by_type(tmp_path, plan)
+    assert by_type == {"termica": pytest.approx(2.0 * 25.0)}
+    assert note in findings[0].message
+    shed = ck.check_load_shedding(tmp_path, plan)[0]
+    assert "energy=2.0 MWh" in shed.message and note in shed.message
+    ratio = ck.check_generation_vs_demand(tmp_path, plan)[0]
+    assert "gen=50.0 MWh" in ratio.message and note in ratio.message
+    cost = _messages(ck.compute_cost_breakdown(tmp_path, plan))
+    # 100 generation + 2000 unserved + 2 capacity
+    assert "cost of the components below: 2102.00 USD" in cost and note in cost
+
+
+def test_cost_next_to_the_objective(tmp_path: Path) -> None:
+    plan = _two_scenarios(tmp_path)
+    (tmp_path / "solution.csv").write_text(
+        "scene,phase,status,obj_value,scale_objective\n0,0,0,1234.5,1000\n",
+        encoding="utf-8",
+    )
+    text = ck.compute_cost_breakdown(tmp_path, plan)[0].message
+    assert "objective of the run: 1234.50 USD" in text
+    (tmp_path / "solution.csv").write_bytes(b"\xff\xfe")
+    text = ck.compute_cost_breakdown(tmp_path, plan)[0].message
+    assert "objective of the run: not available" in text
+
+
+def test_residue_against_the_booked_loss(tmp_path: Path) -> None:
+    """The balance is compared with the loss the run books, not with the
+    physical loss of its flows."""
+    _wide(tmp_path, "Generator/generation_sol", {"block": [1], "uid:1": [120.0]})
+    _wide(tmp_path, "Demand/load_sol", {"block": [1], "uid:1": [100.0]})
+    _wide(tmp_path, "Line/flow_sol", {"block": [1], "uid:1": [10.0]})
+    _wide(tmp_path, "Line/loss_sol", {"block": [1], "uid:1": [20.0]})
+    findings, ind = ck.check_transmission_losses(tmp_path, _LOSS_PLANNING)
+    assert ind["losses"]["booked_MWh"] == pytest.approx(40.0)
+    assert ind["losses"]["analytical_method_MWh"] == pytest.approx(2.0)
+    assert "WARNING" not in _messages(findings)
+    lossless = {**_LOSS_PLANNING, "options": {"model_options": {"lossless": True}}}
+    shutil.rmtree(tmp_path / "Line" / "loss_sol.parquet")
+    findings, ind = ck.check_transmission_losses(tmp_path, lossless)
+    text = _messages(findings)
+    assert "(lossless run)" in text and "WARNING:large residue" in text
+
+
+def test_summary_holds_every_indicator(tmp_path: Path) -> None:
+    plan = _two_scenarios(tmp_path)
+    plan["system"]["line_array"] = [
+        {"uid": 1, "name": "L", "bus_a": 1, "bus_b": 2, "resistance": 0.01}
+    ]
+    rows = {"scenario": [1], "stage": [1], "block": [1]}
+    _wide(tmp_path, "Line/flow_sol", {**rows, "uid:1": [10.0]})
+    _wide(tmp_path, "Line/loss_sol", {**rows, "uid:1": [5.0]})
+    _wide(tmp_path, "Bus/balance_dual", {**rows, "uid:1": [-9.0], "uid:2": [-9.0]})
+    summary = summary_dict(ck.run_all_checks(tmp_path, plan))
+    assert summary["loss_arbitrage"]["lines"] == 1
+    assert summary["loss_arbitrage"]["top_lines"][0]["name"] == "L"
+    assert summary["spill_below_vmax"]["hits"] == 0
+    assert summary["losses"]["demand_MWh"] == pytest.approx(50.0)
+    assert "loss_per_line_MWh" not in summary["losses"]
+    entry = compact_entry(Level(0, "x", tmp_path, True), summary)
+    assert entry["negative_duals"]["pct_hours"] > 0
+    assert entry["loss_arbitrage"]["lines"] == 1
+    assert entry["spill_below_vmax"] == {"hits": 0, "fictitious": 0}
+    json.dumps(summary)
+
+
+@pytest.mark.parametrize(
+    ("limits", "flow", "text"),
+    [
+        ({"max_flow": 100, "min_flow": -50}, 95.0, "95.0% of max_flow (flow=95.0 MW)"),
+        ({"max_flow": 100, "min_flow": -50}, -48.0, "96.0% of min_flow (flow=-48.0"),
+        ({"max_flow": 100}, -400.0, "0.0% of max_flow"),
+        ({"max_flow": [[10, 95]]}, 95.0, "100.0% of max_flow"),
+        ({"min_flow": 30}, 30.0, "100.0% of min_flow"),
+        ({"min_flow": 30, "max_flow": 300}, 60.0, "20.0% of max_flow"),
+    ],
+)
+def test_congestion_of_a_flowgate(
+    tmp_path: Path, limits: dict, flow: float, text: str
+) -> None:
+    part = tmp_path / "Flowgate" / "flow_sol.parquet" / "scene=0" / "phase=0"
+    part.mkdir(parents=True)
+    pd.DataFrame(
+        {"scenario": [1], "stage": [1], "block": [2], "uid": [3], "value": [flow]}
+    ).to_parquet(part / "part.parquet", index=False)
+    plan = {
+        "simulation": {
+            "block_array": [{"uid": 1, "duration": 1}, {"uid": 2, "duration": 1}],
+            "stage_array": [{"uid": 1, "first_block": 0, "count_block": 2}],
+        },
+        "system": {
+            "flowgate_array": [
+                {"uid": 3, "name": "gate", "lines": ["x"], **limits},
+                {"uid": 4, "name": "free", "lines": ["x"]},
+            ]
+        },
+    }
+    findings = ck.compute_congestion_ranking(tmp_path, plan)
+    assert text in findings[1].message
+    loaded = float(text.split("%", maxsplit=1)[0]) > 90
+    assert findings[0].severity == ("WARNING" if loaded else "INFO")
+
+
+def test_congestion_of_a_flowgate_without_limit(tmp_path: Path) -> None:
+    plan = {"system": {"flowgate_array": [{"uid": 3, "lines": ["x"]}]}}
+    assert ck.compute_congestion_ranking(tmp_path, plan) == []

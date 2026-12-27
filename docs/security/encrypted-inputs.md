@@ -298,7 +298,7 @@ be turned off from the command line or the JSON.
 | options JSON in the manifest, the certificate and the run policy | δ rows removed |
 | run manifest | records the CIPHERTEXT path and hash, variant `parquet+gtseal:<key id>` / `json+gtseal:<key id>` |
 | price-revealing solution outputs (every reduced cost, every dual but the bus / line duals, the clearing price, the payments; §6) | sealed (`<file>.gtseal`) or omitted, whatever `encrypt_outputs` says |
-| `solution.csv` `obj_value` (the objective holds the offer-cost term) | left empty; the full file is `solution_full.csv.gtseal` |
+| `solution.csv` `obj_value`, `best_bound`, `bound_gap_abs` (the objective holds the offer-cost term) | left empty; the full file is `solution_full.csv.gtseal` |
 | objective values in log lines (post-solve statistics, MIP start, MIP polish, unserved check, AC check / LinDistFlow iterations) | printed as `<redacted>` |
 | `obj_value` of the AC check / LinDistFlow iteration tables (`ac_check_s<scene>_p<phase>.csv`, …) | left empty |
 | small CSV tables (`risk_measure.csv`, `block_time.csv`, AC check reports) | same output policy as every output: sealed under `encrypt_outputs`; `pricing.csv` is run metadata (plaintext, reason cut to its category) |
@@ -360,8 +360,8 @@ mode.  "LP dual" / "reduced cost" outputs are the `<field>_dual` /
 | `Bus/balance_dual` (LMP), `Bus/qbalance_dual` | indirect only: under co-optimization the LMP of a bus whose marginal unit also gives reserve moves with the reserve price (opportunity cost) | public (design decision): a reserve price cannot be isolated from an LMP alone |
 | `Line/*_dual` | differences of LMPs | public |
 | every `*_sol` of the physical system (dispatch, flows, storage, commitments) | no price | public |
-| `solution.csv` `obj_value` | by inference: objective − public costs = offer-cost term | empty; full value in `solution_full.csv.gtseal` |
-| `solution.csv` other columns (status, kappa, gap, timings, counts, build) | no | public |
+| `solution.csv` `obj_value`, `best_bound`, `bound_gap_abs` | by inference: objective − public costs = offer-cost term | empty; full value in `solution_full.csv.gtseal` |
+| `solution.csv` other columns (status, kappa, relative gaps, timings, counts, build) | no | public |
 | `solver_status.json` (monolithic: status, solver, times, scene counts) | no objective | public |
 | SDDP / cascade bounds, convergence files, cut files | the objective | not produced: SDDP / cascade refused |
 | `pricing.csv` reason | a solver message could quote a value | category only, `<redacted>` if a digit remains |

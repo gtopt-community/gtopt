@@ -16,11 +16,11 @@ is stale.
 | `gtopt-conf` | 56 | 47 |
 | `gtopt-env` | 78 | 13 |
 | `gtopt-json` | 1712 | 0 |
-| `py-cli` | 3124 | 1243 |
+| `py-cli` | 3129 | 1244 |
 | `py-conf` | 70 | 21 |
 | `py-env` | 62 | 16 |
 
-Documented but not in the code: 4.  Doc/code default conflicts: 2.  Enums: 196.
+Documented but not in the code: 4.  Doc/code default conflicts: 2.  Enums: 197.
 
 ## `gtopt-cli`
 
@@ -1447,7 +1447,7 @@ Documented but not in the code: 4.  Doc/code default conflicts: 2.  Enums: 196.
 | gtopt | `model_options.loss_use_sos2` | model/losses | build | global, cascade level, element | bool |  | false | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `model_options.lossless` | model/losses | build | global, cascade level | bool |  | false | include/gtopt/json/json_model_options.hpp | yes (doc default `derived`) |
 | gtopt | `model_options.lp_label_style` | lp/assembly | build, output | global, cascade level | string |  | compact | include/gtopt/json/json_model_options.hpp | yes |
-| gtopt | `model_options.lp_reduction` | lp/assembly | build | global, cascade level | bool |  | false | include/gtopt/json/json_model_options.hpp | yes |
+| gtopt | `model_options.lp_reduction` | lp/assembly | build | global, cascade level | bool |  | true | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `model_options.max_overload_ratio` | model/network | build | global, cascade level, element | real |  | 1.5 | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `model_options.mva_polygon_inscribed` | model/distribution | build | global, cascade level | bool |  | false | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `model_options.mva_polygon_sides` | model/distribution | build | global, cascade level | int |  | 8 | include/gtopt/json/json_model_options.hpp | yes |
@@ -2670,7 +2670,7 @@ Documented but not in the code: 4.  Doc/code default conflicts: 2.  Enums: 196.
 | gtopt_check_output | `--kappa-mode` |  |  |  | string |  | exact | scripts/gtopt_check_output/_numerics.py | **no** |
 | gtopt_check_output | `--log-level` |  |  |  | enum | DEBUG, INFO, WARNING, ERROR | WARNING | scripts/gtopt_check_output/main.py | **no** |
 | gtopt_check_output | `--loss-tol` |  |  |  | real |  | 0.001 | scripts/gtopt_check_output/main.py | **no** |
-| gtopt_check_output | `--neg-dual-tol` |  |  |  | real |  | DEFAULT_NEG_DUAL_TOL | scripts/gtopt_check_output/main.py | **no** |
+| gtopt_check_output | `--neg-dual-tol` |  |  |  | real |  |  | scripts/gtopt_check_output/main.py | **no** |
 | gtopt_check_output | `--neg-dual-top` |  |  |  | int |  | DEFAULT_NEG_DUAL_TOP_N | scripts/gtopt_check_output/main.py | **no** |
 | gtopt_check_output | `--neg-dual-warn-pct` |  |  |  | real |  |  | scripts/gtopt_check_output/main.py | **no** |
 | gtopt_check_output | `--neg-dual-warn-share` |  |  |  | real |  |  | scripts/gtopt_check_output/main.py | **no** |
@@ -3306,6 +3306,7 @@ Documented but not in the code: 4.  Doc/code default conflicts: 2.  Enums: 196.
 | gtopt_reduce_network | `--hv-kv` |  |  |  | real |  | 60.0 | scripts/gtopt_reduce_network/main.py | **no** |
 | gtopt_reduce_network | `--json` |  |  |  | path |  |  | scripts/gtopt_reduce_network/main.py | **no** |
 | gtopt_reduce_network | `--leaf-loss-policy` |  |  |  | enum |  |  | scripts/gtopt_reduce_network/main.py | **no** |
+| gtopt_reduce_network | `--line-conversion` |  |  |  | path |  |  | scripts/gtopt_reduce_network/main.py | **no** |
 | gtopt_reduce_network | `--line-share-mode` |  |  |  | enum | capacity | capacity | scripts/gtopt_reduce_network/main.py | **no** |
 | gtopt_reduce_network | `--linemap` |  |  |  | path |  |  | scripts/gtopt_reduce_network/main.py | **no** |
 | gtopt_reduce_network | `--log-level` |  |  |  | enum |  | INFO | scripts/gtopt_reduce_network/main.py | **no** |
@@ -4233,6 +4234,7 @@ Documented but not in the code: 4.  Doc/code default conflicts: 2.  Enums: 196.
 | plexos2gtopt | `--first-fy` |  |  |  | int |  | 2028 | scripts/plexos2gtopt/aemo_isp_expansion.py | yes |
 | plexos2gtopt | `--flow-ramp` |  |  |  | list |  |  | scripts/plexos2gtopt/main.py | yes |
 | plexos2gtopt | `--from-state` |  |  |  | path |  |  | scripts/plexos2gtopt/main.py | yes |
+| plexos2gtopt | `--fuel-day-limits` |  |  |  | enum |  | FUEL_DAY_LIMIT_MODES[0] | scripts/plexos2gtopt/main.py | yes |
 | plexos2gtopt | `--gas-bands-as-tanks` |  |  |  | enum |  | off | scripts/plexos2gtopt/main.py | yes |
 | plexos2gtopt | `--gas-maxopday-last-day` |  |  |  | enum | prorate, full | prorate | scripts/plexos2gtopt/main.py | **no** |
 | plexos2gtopt | `--gas-maxopday-window` |  |  |  | enum | gas-day, calendar | gas-day | scripts/plexos2gtopt/main.py | **no** |
@@ -4284,6 +4286,7 @@ Documented but not in the code: 4.  Doc/code default conflicts: 2.  Enums: 196.
 | plexos2gtopt | `--lift-line-caps` |  |  |  | string |  |  | scripts/plexos2gtopt/main.py | yes |
 | plexos2gtopt | `--lifted` |  |  |  | string |  |  | scripts/plexos2gtopt/line_lift_report.py | yes |
 | plexos2gtopt | `--lifted-key` |  |  |  | string |  |  | scripts/plexos2gtopt/line_lift_report.py | yes |
+| plexos2gtopt | `--line-group-limits` |  |  |  | enum |  | LINE_GROUP_LIMIT_MODES[0] | scripts/plexos2gtopt/main.py | yes |
 | plexos2gtopt | `--line-losses-mode` |  |  |  | enum |  | DEFAULT_LINE_LOSSES_MODE | scripts/plexos2gtopt/main.py | yes |
 | plexos2gtopt | `--line-losses-pwl` |  |  |  | enum |  | mean_value | scripts/plexos2gtopt/main.py | yes |
 | plexos2gtopt | `--line-losses-secant-nodes` |  |  |  | enum | uniform, quadratic |  | scripts/plexos2gtopt/main.py | yes |
@@ -4348,11 +4351,13 @@ Documented but not in the code: 4.  Doc/code default conflicts: 2.  Enums: 196.
 | plexos2gtopt | `--plexos-data-dir` |  |  |  | list |  |  | scripts/plexos2gtopt/main.py | yes |
 | plexos2gtopt | `--plexos-drop-empty-uc` |  |  |  | bool |  | True | scripts/plexos2gtopt/main.py | yes |
 | plexos2gtopt | `--plexos-fuel-caps-from-res` |  |  |  | bool |  | True | scripts/plexos2gtopt/main.py | yes |
+| plexos2gtopt | `--plexos-hydro-ucs` |  |  |  | enum |  | HYDRO_UC_MODES[0] | scripts/plexos2gtopt/main.py | yes |
 | plexos2gtopt | `--plexos-input-dir` |  |  |  | path |  |  | scripts/plexos2gtopt/uc_audit.py | yes |
 | plexos2gtopt | `--plexos-line-lifts` |  |  |  | string |  |  | scripts/plexos2gtopt/_source_profile.py | yes |
 | plexos2gtopt | `--plexos-line-lifts-key` |  |  |  | enum |  | case | scripts/plexos2gtopt/_source_profile.py | yes |
 | plexos2gtopt | `--plexos-log` |  |  |  | path |  |  | scripts/plexos2gtopt/compare_with_plexos.py | yes |
 | plexos2gtopt | `--plexos-model` |  |  |  | string |  |  | scripts/plexos2gtopt/main.py | yes |
+| plexos2gtopt | `--plexos-native-ucs` |  |  |  | enum |  | NATIVE_UC_MODES[0] | scripts/plexos2gtopt/main.py | yes |
 | plexos2gtopt | `--plexos-never-drain` |  |  |  | string |  |  | scripts/plexos2gtopt/main.py | yes |
 | plexos2gtopt | `--plexos-period-rhs` |  |  |  | enum |  | prorate | scripts/plexos2gtopt/main.py | yes |
 | plexos2gtopt | `--plexos-provision-off` |  |  |  | enum |  | PROVISION_OFF_MODES[0] | scripts/plexos2gtopt/main.py | yes |

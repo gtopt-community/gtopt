@@ -128,6 +128,8 @@ TEST_CASE("System::expand_batteries with unified definition")  // NOLINT
   const auto& dem = system.demand_array.back();
   CHECK(dem.name == "bat1_dem");
   CHECK(dem.uid == Uid {2});
+  CHECK(dem.role == DemandRole::battery_charge);
+  CHECK(system.demand_array.front().role == DemandRole::load);
   CHECK(std::get<Uid>(dem.bus) == Uid {1});
   // ``Battery.pmax_charge`` now maps to ``Demand.lmax`` (TB) instead
   // of ``Demand.capacity`` (T).

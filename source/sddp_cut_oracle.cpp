@@ -849,6 +849,12 @@ void SddpCutOracle::Impl::capture_cell(int scene, int phase)
             "cut_sharing = markov: a future-cost column stands for a set "
             "of scenes (not modelled by the oracle)";
       }
+      if (phase == last_phase && sim.terminal_alpha_scenarios(scene_index) > 1)
+      {
+        nd.skip_reason =
+            "the last phase has one future-cost column per scenario (not "
+            "modelled by the oracle)";
+      }
       if (source < 0 || source >= num_scenes()) {
         nd.skip_reason = std::format(
             "future-cost column uid {} does not map to a scene", key.uid);

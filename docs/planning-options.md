@@ -243,7 +243,7 @@ All fields are `std::optional` -- absent fields inherit built-in defaults
 | `time_limits_count_suspended` | bool | `false` | Whether the time-limit budgets gtopt measures itself (MIP-start stages, algorithm fallbacks) count time spent suspended (Ctrl-Z / SIGSTOP).  CLI: `--set time_limits_count_suspended=true` |
 | `output_usage_metrics` | bool | `false` | Write the per-block usage-accounting streams (`Generator/usage_on`, `Generator/usage_ramp`, `Commitment/usage_pmin`, `Commitment/usage_at_pmin`) read by `gtopt_usage`; output only, the LP is unchanged. See [usage.md](usage.md#usage-accounting-output-output_usage_metrics). CLI: `--set output_usage_metrics=true` |
 | `output_dense_integer` | bool | `true` | Write the `_sol` streams of integer / binary LP columns (`Commitment/status`, `startup`, `shutdown`, `LineCommitment/status`, battery mode binaries, any column declared integer) dense, with explicit `0` rows; the other streams follow `output_dense_continuous`. `false` writes them sparse (zero rows omitted). See [usage.md](usage.md#output-in-parquet-format). CLI: `--set output_dense_integer=false` |
-| `output_dense_continuous` | bool | `true` | Write every other `_sol` stream (continuous columns, derived quantities) and every `_cost` stream dense: one row per (scenario, stage, block) cell where the variable exists, `0` values included, also when the value only rounds to 0.  A cell without the variable (inactive element, column elided by `lp_reduction`) has no row.  `false` restores the former sparse streams byte for byte (zero rows omitted; a missing row reads as 0). See [usage.md](usage.md#output-in-parquet-format). CLI: `--set output_dense_continuous=false` |
+| `output_dense_continuous` | bool | `true` | Write every other `_sol` stream (continuous columns, derived quantities) and every `_cost` stream dense: one row per (scenario, stage, block) cell where the variable exists, `0` values included, also when the value only rounds to 0.  An active element whose value `lp_reduction` fixed at 0 without a column (a unit with `pmax = 0` in the block, solar at night) has its `0` rows too; its reduced cost is not computed, so the `_cost` stream has no row there.  An element out of service has no row in any stream.  `false` restores the former sparse streams byte for byte (zero rows omitted; a missing row reads as 0). See [usage.md](usage.md#output-in-parquet-format). CLI: `--set output_dense_continuous=false` |
 | `write_out` | string | `sol,dual,rc:Generator,Line` | Which result kinds to write: comma list of `solution` (`sol`), `dual`, `reduced_cost` (`rc`, `rcost`, `cost`), `extras` (`extra`: Generator `capacity_dual`, heat-rate slacks, VOM / fuel cost split; Line segment flows, `loss_sol`, overload slacks), `all` (the four) or `none`, each optionally restricted to element classes, e.g. `"sol,dual,rc:Generator,Line"`.  Unset: every primal solution and dual, reduced costs of Generator and Line only, no extras. CLI: `--write-out` |
 
 ### Model parameters (moved to `model_options`)
@@ -536,7 +536,7 @@ solver configurations.
 | `emin_ramp` | string | `"none"` | Default `Reservoir.emin_ramp`: `none` or `from_eini`. With `strict_storage_emin`, a reservoir starting below `emin` gets the deliverable hard floor `min(emin, ramp level from eini)` (no penalty); see [emin ramp](formulation/mathematical-formulation.md#emin-ramp-from-eini) |
 | `periodic_storage` | bool | `false` | Storages on periodic stages (`Stage.periodic`, default `period_hours` set or point sampling): `daily_cycle` storages start each typical period free and close on themselves; state storages run one real cycle and move by `n · Δ_cycle` (`n = duration / period_hours`); a `VolumeRight` keeps its balance over the whole stage. `false` keeps the legacy chain / stretched balance |
 | `auto_relax_unchargeable_close` | bool | `false` | A battery stage that cannot meet `efin == eini` for lack of charging (charge capability `min(pmax_charge, co-located source pmax)` 0 on every block, or a full start: none in the trailing blocks with `eini` near `emax`) and `eini > 0` closes with `efin <= eini` (the equal close is infeasible there under a standing loss). Only where the battery gives no explicit `Battery.cycle_close` for the stage and its start level is pinned by `eini`; each relaxed (battery, stage) is logged. `false` keeps the equal close |
-| `lp_reduction` | bool | `false` | Skip provably-zero columns / rows at assembly (e.g. a generator with `pmax = pmin = 0`; one with a commitment only when it is out for the whole phase, or for a whole non-chronological stage; it is then off, and no shutdown cost is charged for a unit that was on before). Helps solvers with a weak presolve. CLI: `--lp-reduction` |
+| `lp_reduction` | bool | `true` | Build a smaller LP, with every method and solver: skip provably-zero columns / rows at assembly (e.g. a generator with `pmax = pmin = 0`; one with a commitment only when it is out for the whole phase, or for a whole non-chronological stage; it is then off, and no shutdown cost is charged for a unit that was on before). With the monolithic method it also writes the rows of generator profiles and of turbines fed by a fixed `Flow` as column bounds, and builds no column where a profile is 0; the outputs keep the duals of those rows. CPLEX needs less memory and HiGHS is faster. `false` builds the full LP. CLI: `--lp-reduction`, `--no-lp-reduction` |
 | `auto_scale` | bool | `true` | Automatic per-element scaling (reservoir energy, LNG energy, battery / storage energy, bus angle). `false` (CLI `--no-scale`) keeps raw physical units (debugging; much higher kappa) and disables the two switches below |
 | `auto_scale_batteries` | bool | `true` | Battery energy auto-scale: `s = 10^ceil(log10(E/1000))` above 1000 MWh, `s = 10^floor(log10(E))` below 1 MWh, `s = 1` in between, clamped to [1e-3, 1e6]; `E` = `emax`, else `capacity`, else `capmax` (file-backed values are not read). An explicit `variable_scales` energy entry (per element or class-wide) wins. Only LP conditioning changes; solutions, duals, outputs and cuts stay physical. `false` = no battery scale (pre-2026-11 behaviour) |
 | `auto_scale_storage` | bool | `true` | The same rule for ThermalStorage, HydrogenStorage, AmmoniaStorage and AllowancePool. Reservoirs and LNG terminals keep their own rule (above 1000 only) under `auto_scale` |
@@ -558,7 +558,7 @@ solver configurations.
 | `price_convention` | string | — | Market price convention preset: `"default"`, `"cl"` (Chile, CEN), `"pe"` (Peru, COES), `"bo"` (Bolivia, CNDC), `"pjm"`, `"nyiso"`, `"ercot"` (aliases `chile`, `peru`, `bolivia`). Supplies `pricing_mode` when that is unset (`pjm` / `nyiso`: `"fast_start"`, the others: `"fixed"`); an explicit `pricing_mode` wins. CLI: `--price-convention`. Sources and unsupported dimensions: [Market price conventions](market-price-conventions.md) |
 | `transition_integrality` | string | `"auto"` | Integrality of the commitment startup / shutdown columns (v / w) on a MIP build: `"auto"` = binary (exact); `"continuous"` = always continuous in [0, 1] (not exact with start / stop ramps); `"binary"` = always binary; `"selective"` = continuous, and binary only for the units whose v / w enter a ramp, start-up tier, power-based, min-starts or user / PAMPL row or carry a negative cost (decided after the LP is assembled; same optimum as `"auto"`, v = w ties written as 0 / 0; CEN PCP 12 h: 3,984 instead of 10,344 binaries, HiGHS 2.5x faster). CLI: `--set model_options.transition_integrality=selective`. The status u is always integer; `relax`, `continuous_phases` and `--no-mip` relax u, v, w together. `Commitment.transition_integrality` overrides it per unit |
 | `startup_tier_integrality` | string | `"continuous"` | Integrality of the commitment hot / warm / cold start selectors: `"continuous"` (the tier rows are totally unimodular once v / w are integral) or `"integer"`. Integer selectors are relaxed with u in `pricing_mode = "fast_start"`. `Commitment.startup_tier_integrality` overrides it per unit |
-| `fast_start_max_hours` | float | `1` | Auto rule for `pricing_mode = "fast_start"`: a commitment without an explicit `fast_start` is fast-start when `min_up_time` and `min_down_time` are both ≤ this value [h] (unset = 0). Must be ≥ 0 |
+| `fast_start_max_hours` | float | `1` | Auto rule for `pricing_mode = "fast_start"`: a commitment without an explicit `fast_start` is fast-start when `min_up_time` (the longest one, with times by start type) and `min_down_time` are both ≤ this value [h] (unset = 0). Must be ≥ 0 |
 | `risk_measure` | string | `"expected"` | **Social CVaR** — the planner's / regulator's risk measure of the scenario costs: `"expected"` (risk-neutral, LP byte-identical), `"cvar"` = (1 − λ)·E[C] + λ·(mean of the tail) or `"trim"` = (1 − λ)·E[C] + λ·(mean outside the tail), λ = `cvar_weight`, tail mass 1 − `cvar_alpha`, tail chosen by `risk_rank_by` / `risk_tail`. Investment is first-stage; only operating cost is risk-adjusted. Monolithic: single-phase only (end-of-horizon CVaR over the scenarios). **SDDP / cascade (experimental, `cvar` with `risk_rank_by = "cost"` only)**: the *nested* mean-CVaR — every backward cell weights its aperture cuts by ρ = (1 − λ)·E + λ·CVaR_α over its apertures; the LB is the risk-adjusted value, the forward UB the simulated expected cost (not a bound), so the run stops when the bounds named by `stationary_bound` stall (default: best simulated cost and LB) or at `max_iterations`, never on the gap; set once in the top-level `model_options` (see [SDDP §4.17](methods/sddp.md#417-risk-averse-sddp-nested-mean-cvar)). Monolithic: duals become risk-adjusted; `risk_measure.csv` holds the risk-adjusted scenario probabilities. Use it instead of a risk premium in `wacc`, never on top. The investor's (private) risk belongs in the ex-post evaluation, not here. See formulation §4.5 |
 | `cvar_alpha` | float | `0.95` | Tail level α ∈ [0, 1): the tail is the (1 − α) share of probability mass. `cvar`: 0 = expectation, → 1 = worst scenario. `trim`: must be > 0 |
 | `cvar_weight` | float | `0.5` | Weight λ ∈ [0, 1] of the tail term. 0 = expected cost; 1 = pure tail measure (`cvar` then gives the scenarios outside the tail zero weight and unpriced dispatch) |
@@ -1022,7 +1022,7 @@ Every field is optional; the defaults below apply at the point of use.
 | `inject.root_basis` | bool | unset: `true` on HiGHS, `false` elsewhere | Hand the relaxation's optimal basis to the MIP with the start: its relaxation bound is known before MIP presolve (HiGHS-dse `mip_root_user_basis` = 1), so a start within the MIP gap of it ends the MIP at once instead of after solving the relaxation again. `true` forces it on any backend that takes a basis; plain HiGHS ignores it |
 | `from_file` | string | -- | Replay a complete solution dumped by `dump_file` instead of building a candidate (cross-solver hand-off; never guarded) |
 | `dump_file` | string | -- | Write this solve's complete solution (every column) for a later `from_file` replay |
-| `skip_proven.enabled` | bool | `true` | Skip the MIP when the LP-relaxation bound proves the verified start within `gap_factor` × the MIP gap (`solver_options.mip_gap` / `mip_gap_abs`, explicit only); the start's fixed-integer LP gives the solution and duals. See [Monolithic §4.5](methods/monolithic.md#skipping-a-proven-mip-and-reusing-the-verify-lp-skip_proven-reuse_verify_basis) |
+| `skip_proven.enabled` | bool | `true` | Skip the MIP when the verified start is within `gap_factor` × the MIP gap of the LP-relaxation bound; the estimated error of an approximate bound is added to that distance (`solver_options.mip_gap` / `mip_gap_abs`, explicit only); the start's fixed-integer LP gives the solution and duals. See [Monolithic §4.5](methods/monolithic.md#skipping-a-proven-mip-and-reusing-the-verify-lp-skip_proven-reuse_verify_basis) |
 | `skip_proven.gap_factor` | float | `0.5` | Safety factor on the MIP gap tolerance, in (0, 1] |
 | `reuse_verify_basis` | bool | `true` | Warm-start the final fixed-integer LP (skipped MIP, or a MIP whose incumbent has the start's integers) from the verify LP's basis by dual simplex; cold fallback.  The default barrier verify (no crossover) has no basis: the basis then comes from `dive.polish_vertex` or `dive.verify_crossover = true`, else the LP is solved cold |
 | `reuse_verify_solution` | bool | `true` | Publish the verify LP's primal and duals as the final ones, without solving the final fixed-integer LP, when no floor of the unserved guard carries a multiplier and its objective is the MIP incumbent's within 1e-4 (else it is solved as usual).  A verify without crossover is reused only with `solver_options.mip_polish_crossover = "none"` |
@@ -1105,8 +1105,8 @@ a `GasPipe` may override the first three (`gravity`, `temperature`,
 The `lp_matrix_options` sub-object configures how the flat (column-major)
 LP representation is built and conditioned before being handed to the
 backend.  Only the fields listed below are exposed in JSON; the
-coefficient epsilons `eps` (|v| <= eps is dropped, 0) and `stats_eps`
-are internal, and the four name
+coefficient epsilon `eps` (|v| <= eps is dropped, 0) is internal, and the
+four name
 flags (`col_with_names`, `row_with_names`, `col_with_name_map`,
 `row_with_name_map`) are set internally and are enabled together when
 `--lp-file` is given or `lp_debug` / `lp_error` is on (CLI flag, `--set`
@@ -1165,10 +1165,11 @@ to every level.
 They **never** reject a case (the bound-consistency check below, which can,
 is a separate scan): each category emits ONE `Validation:
 Sanity: ...` warning with the count and the top offenders; the full list
-is logged at debug level (`--log-level debug`).  Only inline values are
-inspected — file-backed schedules resolve at LP-build time (the converters'
-post-conversion report, `gtopt_shared.sanity_report`, also reads the
-files).
+is logged at debug level (`--log-level debug`).  These rules inspect
+inline values; the [value checks](#value-checks) below read the input
+tables too, and one info line counts the table fields that no rule reads
+(the converters' post-conversion report, `gtopt_shared.sanity_report`,
+also reads the files).
 
 | Category | Flags |
 |----------|-------|
@@ -1239,18 +1240,18 @@ per-(stage, block) bounds of every element once, after the planning is
 loaded and `input_directory` is resolved and before any LP is built.
 Scalar, inline and **file-backed** schedules are resolved alike (one read
 per input table; an absent cell of a listed uid is 0, as in the LP
-reader).  `--lp-only` runs it too, so a case can be checked without
-solving.
+reader).  `gtopt --check-options` runs every input check, this one
+included, and stops before the LP; `--lp-only` also builds the LP.
 
 Inversions — the LP would be infeasible by construction:
 
 | Element | Check |
 |---------|-------|
-| Generator | `Generator.pmin > min(Generator.capacity, Generator.pmax)` — the unconditional column lower bound (hard pmin; a soft pmin with `pmin_fcost > 0` is skipped; `capacity` only when not expandable) |
+| Generator | `Generator.pmin > min(Generator.capacity, Generator.pmax)` — the unconditional column lower bound (hard pmin; a soft pmin with `pmin_fcost > 0` is skipped; `capacity` only when not expandable); `Generator.pmax < 0` |
 | Commitment | the conditional floor `Commitment.pmin` (`gen ≥ pmin·u`) above the effective Generator pmax `min(Generator.capacity, Generator.pmax)` on a block where the unit is forced on (`must_run`, or `fixed_status` = 1); `Generator.pmin > 0` on a committed generator in a block where `fixed_status` pins the unit off (`gen ≥ Generator.pmin` and `gen ≤ Pmax·u` force `u = 1`); `Commitment.initial_power < 0`; `Commitment.initial_power` above the first-block effective pmax by more than `Commitment.ramp_down × duration` on a forced-on unit |
 | Demand | `Demand.lmin > min(Demand.capacity, Demand.lmax)` on blocks with `lmax > 0` |
 | Line | `-tmax_ba > tmax_ab` (flow in `[-tmax_ba, tmax_ab]`); `min_flow > max_flow`; `min_rating > max_rating` (normal, overload and outage ratings); blocks with `in_service = 0` skipped |
-| Reservoir / Battery | `emin > min(capacity, emax)`; hard `efin` above the last-block `emax`; Reservoir `fmin > fmax`; Battery `pmin_charge > pmax_charge`, `pmin_discharge > pmax_discharge` |
+| Reservoir / Battery | `emin > min(capacity, emax)`; hard `efin` above the last-block `emax`; Reservoir `fmin > fmax`; Battery `pmin_charge > pmax_charge`, `pmin_discharge > pmax_discharge`; `efin == eini` at the end of every stage (`cycle_close = equal`, no state variable) with `Battery.eini` above the last-block `emax` of an active stage |
 | Waterway | `Waterway.fmin > min(Waterway.capacity, Waterway.fmax)` (hard fmin) |
 | ReserveProvision | `urmin > urmax`, `drmin > drmax` |
 
@@ -1279,9 +1280,11 @@ above the first-block pmax, a block-1 floor out of `ramp_up` reach of
 volume can spill or discharge in block 1), `efin` above `emax`
 with a soft `efin_cost`.
 
-Bounds are per (stage, block); tables with a `scenario` column, missing
-tables and uids absent from their table are skipped (the LP build
-reports them as before).  Output on the synthetic case
+Bounds are per (stage, block).  A `scenario` column is ignored, as the LP
+reader does; uids absent from their table are skipped.  Tables that
+cannot be used (missing, not in long layout, or with two rows for the
+same uid, stage and block) are named in one warning, `Input check: N
+input table(s) not checked: ...`; the LP build refuses them.  Output on the synthetic case
 `integration_test/cases/bound_check_4b`:
 
 ```text
@@ -1290,6 +1293,43 @@ gtopt: [error] Validation: Bound check: Commitment 'uc_g_thermal_2' (uid 2): Com
 gtopt: [error] Validation: Bound check: 2 element bound inversion(s) make the LP infeasible by construction; fix the data, or set sanity_options.bound_check = warn (or off) to build the LP anyway
 gtopt: [critical] Invalid planning: bound check failed with 2 bound inversion(s) (sanity_options.bound_check = strict)
 ```
+
+### Value checks
+
+The same pass looks at the sign and size of the values, inline or in
+tables: one line per rule, with the count and the first three names.
+
+| Rule | Severity |
+|------|----------|
+| `Battery.input_efficiency` / `output_efficiency` outside [0, 1] p.u. | error |
+| `lossfactor` of a Line, Generator or Demand outside [0, 1) p.u. | error |
+| Negative cost: `Generator.gcost`, `Demand.fcost` / `ecost`, `Line.tcost`, `Battery.charge_cost` / `discharge_cost`, `Commitment.startup_cost` / `shutdown_cost` / `noload_cost`, `Fuel.price`, `GasSupply.cost` | warning |
+| `Line.resistance < 0` (normal only in the star equivalent of a transformer) | warning |
+| `Line` with both ends at the same bus | warning |
+| `Demand.lmax < 0` | warning |
+| Table profiles outside [0, 1] p.u., negative `Generator.pmin` in a table (the inline ones are `Sanity:` lines) | warning |
+| Input price below zero against the cost of losses (below) | warning |
+
+`sanity_options.enable = false` silences the warnings, not the errors.
+
+**Input price below zero.**  A negative price pays for any use of energy,
+also for losses that do not exist: a line can book more loss than its
+flow gives, and a battery can charge and discharge at the same time.  The
+check takes the lowest price that the input can set (generator cost with
+its fuel, `Demand.fcost`, the flare of an LNG terminal) and counts the
+lines and batteries whose own cost is lower than that gain:
+
+```text
+Validation: Input check: 1 input price(s) below 0, the lowest Generator 'g1' at -20 $/MWh: the LP can collect it with fictitious losses in 1 line(s) ('l1'; needs loss_thermal_cost >= 20 $/MWh) and in 1 battery(ies) ('bess'; needs battery_cost_eps >= 2.099 $/MWh). Not covered: negative prices from the angular coupling of the network or from must-run surplus
+```
+
+With a price `-g`, a line needs `loss_thermal_cost >= g`; a battery with
+round-trip efficiency `η` needs a cost of
+`(g (1 − η) − charge_cost − η discharge_cost) / (1 + η)` on both flows, and
+`g` when `flow_mode = single`.  No default changes.  Batteries with mode
+binaries and lines with SOS2 losses are not exposed.  Negative prices also
+come from the network itself (angular coupling) or from must-run surplus:
+the input does not show them, so this check does not cover them.
 
 ## ResourceLimits Fields
 

@@ -109,6 +109,8 @@ class VolumeRightLP;
 class JunctionLP;
 class LineLP;
 class LngTerminalLP;
+class FlowgateLP;
+class FuelGroupLP;
 class PlantLP;
 class ReserveMarketLP;
 class PumpLP;
@@ -240,6 +242,8 @@ using lp_element_types_t = std::tuple<BusLP,
                                       DecisionVariableLP,
                                       OperatingMapLP,
                                       PlantLP,
+                                      FlowgateLP,
+                                      FuelGroupLP,
                                       ReserveMarketLP,
                                       UserConstraintLP,
                                       UserModelLP,

@@ -132,12 +132,22 @@ struct ReservoirDischargeLimit
   SingleId reservoir {unknown_uid};
 
   /// Which flow the cap applies to: `"turbine"` (default; the per-block
-  /// flow of `waterway` / `turbine`) or `"net_drawdown"` (the
-  /// stage-average net storage drawdown `qe` = extraction + drain, i.e.
-  /// turbine + spill net of the arrivals, as PLP's `genpdralco.f`; spill
-  /// cannot bypass it).  With `"net_drawdown"` the `waterway` / `turbine`
-  /// reference is optional and unused.  See `DischargeLimitScope`.
+  /// flow of `waterway` / `turbine`), `"net_drawdown"` (the net storage
+  /// drawdown `qe` = extraction + drain, i.e. turbine + spill net of the
+  /// arrivals, as PLP's `genpdralco.f`; spill cannot bypass it) or
+  /// `"net_rise"` (`−qe`: how fast the reservoir fills).  With the last two
+  /// the `waterway` / `turbine` reference is optional and unused.  See
+  /// `DischargeLimitScope`.
   OptName applies_to {};
+
+  /// Over which time the cap holds: `"stage"` (default; the rows of
+  /// `applies_to` as they are), `"day"` (the mean flow of each day is
+  /// capped, e.g. a drawdown limit in cm per day) or `"block"` (the flow of
+  /// each block, e.g. a limit in cm or hm³ per hour).  With `"day"` a
+  /// chronological stage has one row per day, a typical period one per day
+  /// of the period, a stage of load blocks one row with the stage mean.
+  /// See `DischargeLimitPeriod`.
+  OptName period {};
 
   /// Piecewise-linear segments (sorted ascending by volume breakpoint).
   /// At least one segment is required.

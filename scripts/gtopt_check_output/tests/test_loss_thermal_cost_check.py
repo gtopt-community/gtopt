@@ -7,14 +7,13 @@ import copy
 from pathlib import Path
 
 import pandas as pd
-import pytest
 
 from gtopt_check_output._checks import check_loss_thermal_cost, run_all_checks
 from gtopt_check_output._loss_arbitrage import (
-    DEFAULT_LOSS_THERMAL_COST,
     THERMAL_COST_INVALIDATED,
     detect_loss_thermal_cost_invalidated,
 )
+from gtopt_check_output._loss_model import DEFAULT_LOSS_THERMAL_COST
 
 # L1: b1-b2, R/V² = 0.01; L2: b2-b3 without resistance (no loss guard).
 _PLANNING = {
@@ -106,14 +105,16 @@ def test_price_below_minus_eps_is_flagged_with_excess(tmp_path: Path) -> None:
         f"{THERMAL_COST_INVALIDATED}: 2 bus-hour(s) priced below -thermal_cost (1 with excess loss)"
     )
     assert findings[1].message == (
-        f"{THERMAL_COST_INVALIDATED}: bus b1 block 1 lambda=-5.000 < -thermal_cost=-0.1, "
-        "excess loss 0.500 MW on L1"
+        f"{THERMAL_COST_INVALIDATED}: bus b1 scenario 1 stage 1 block 1 "
+        "lambda=-5.000 < -thermal_cost=-0.1, excess loss 0.500 MW on L1"
     )
-    assert "bus b2 block 2 lambda=-0.200" in findings[2].message
+    assert "bus b2 scenario 1 stage 1 block 2 lambda=-0.200" in findings[2].message
     # The full report runs the thermal_cost check after the loss-arbitrage one.
     report = run_all_checks(res, _PLANNING)
     thermal_cost = [f for f in report.findings if f.check == "loss_thermal_cost"]
-    assert thermal_cost[0].severity == "WARNING"
+    assert {f.severity for f in thermal_cost} == {"INFO"}
+    (joined,) = [f for f in report.findings if f.check == "fictitious_losses"]
+    assert joined.severity == "WARNING"
     assert len(thermal_cost) == 3
 
 
@@ -153,16 +154,20 @@ def test_top_limit_and_missing_streams(tmp_path: Path) -> None:
     assert v.excess_mw == 0.0
 
 
-def test_file_referenced_resistance_is_skipped_with_warning(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A schedule-valued Line.resistance crashed the screen; it must not."""
+def test_file_referenced_resistance(tmp_path: Path) -> None:
+    """A Line.resistance in an input table is read; without the table the
+    price is still screened, the excess loss is unknown."""
     planning = copy.deepcopy(_PLANNING)
     planning["system"]["line_array"][0]["resistance"] = "resistance"
     res = _results(tmp_path, [(1, 1, 1, 1, -5.0)])
-    with caplog.at_level("WARNING"):
-        viol = detect_loss_thermal_cost_invalidated(res, planning)
-    # L1 has no static resistance: no guard to screen, no crash.
-    assert not viol
-    assert "file-referenced schedule" in caplog.text
-    assert "L1" in caplog.text
+    (viol,) = detect_loss_thermal_cost_invalidated(res, planning)
+    assert viol.excess_mw == 0.0
+    report = run_all_checks(res, planning)
+    (note,) = [f for f in report.findings if f.check == "inputs"]
+    assert "Line/resistance" in note.message
+    (res / "Line").mkdir(exist_ok=True)
+    pd.DataFrame({"stage": [1], "uid:1": [0.01]}).to_parquet(
+        res / "Line" / "resistance.parquet", index=False
+    )
+    (viol,) = detect_loss_thermal_cost_invalidated(res, planning)
+    assert viol.excess_mw == 0.5

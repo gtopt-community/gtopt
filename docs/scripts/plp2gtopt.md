@@ -180,15 +180,28 @@ The converter rebuilds the stochasticity instead (owner decision
 (`gtopt_shared.scene_exchange`): scenes of different
 hydrologies share the same future when every phase $t \ge 1$ draws the
 common apertures, so the default conversion gives one group and
-`cut_sharing_mode = one_phi` is valid.  Under `--legacy-profile cen`
+`cut_sharing_mode = one_phi` is valid if you ask for it; the default is
+`none` (every scene keeps its own cuts).  Under `--legacy-profile cen`
 the deshielo phases keep each scene's own hydrology: every scene is its
 own group, the log says why (`phases 20-25: snowmelt (legacy deshielo,
 --legacy-profile cen): ... WARNING: an incorrect stochastic model, not
-the converter default`), and a requested `one_phi` falls back to
-`multicut` (or `exchangeable` when some group holds several scenes) with
-a warning.  Phases without apertures and per-scene boundary cuts split
+the converter default`), the default there is
+`multicut`, and a requested `one_phi` is kept with a warning: its cuts are
+then an approximation.  Phases without apertures and per-scene boundary cuts split
 the scenes too.  gtopt re-checks the groups against the data at load
 time (`sddp_options.exchangeability_check = input`).
+
+**Known limit: `none` with terminal cuts can lose the cuts of the first
+iterations.**  When an infeasible aperture is wetter than every feasible
+one of its phase, or an aperture solve fails, that phase gives no
+optimality cut, because with terminal cuts gtopt knows no lower bound of
+the future cost.  If the phase has no older cut, the phases before it of
+the same scene get none either, and the log says
+`N optimality cut(s) not built: ... still pinned at 0`.  The results stay
+valid, but the run needs more iterations, and the loss grows with the
+number of hydrologies: in a 2-year case with the network, 24 % of the
+cuts of the first iteration with 4 hydrologies and 72 % with 18.  With
+`multicut` or `one_phi` the cuts of the other scenes avoid the chain.
 
 In every stage and in both modes, a hydrology listed several times in a
 phase (a repeat by hand in `plpidap2.dat`, or a phase that spans several
@@ -232,7 +245,7 @@ snowmelt stages from `Stage.dependent_hydrology` (legacy base) or from
 | Flag | Default | Description |
 |------|---------|-------------|
 | `-M, --method METHOD` | `cascade` | `cascade` (5 LP levels: warmup, uninodal, transport, full_network_lossless, full_network — the lossless full network converges the Kirchhoff policy before line losses are priced; every level states `model_options.lossless`: `true` on the four relaxation levels, the case's value, default `false`, on `full_network`, since levels inherit `model_options` cumulatively), `cascade-reduced` (L1/L2 on reduced grids from `gtopt-net`), `sddp` (one phase per stage), `monolithic` (`mono` is a deprecated alias) |
-| `--cut-sharing-mode MODE` | `multicut` (SDDP / cascade) | `multicut` (PLP-faithful, one future-cost column per scene), `none`, or `markov` (experimental; needs Markov data this tool does not write) |
+| `--cut-sharing-mode MODE` | `none` (SDDP / cascade); `multicut` under `--legacy-profile cen` | `none`: every scene keeps its own cuts, each one the average over the backward apertures (without apertures a warning says the cost is a lower bound). `one_phi`: one future-cost variable per phase, every cut serves every scene (textbook SDDP; only valid when the scenes face the same future). `multicut`: one future-cost variable per scene, priced at its probability, as PLP. Also `exchangeable`, `markov` (experimental; needs Markov data this tool does not write) |
 | `--forward-sampling-mode MODE` | gtopt (`persistent`) | `persistent` or `resampled` |
 | `--integer-cuts-mode MODE` | gtopt (`none`) | `none` or `strengthened` (one extra MIP solve per cut; MIP solver needed) |
 | `--boundary-cuts-mode MODE` | `phi_expectation` when cut files exist | How the `plpplaem` / `plpplem` boundary cuts load: `noload`, `separated`, `combined`, `phi_expectation`, `average` (per PLP iteration, the equal-weight average of the plane cuts on one α) |
@@ -389,7 +402,7 @@ snowmelt stages from `Stage.dependent_hydrology` (legacy base) or from
 | `--expand-lng` / `--no-...` | on | `LngTerminal`s from `plpcnfgnl.dat` |
 | `--typical-day-volume {off,auto,last,first_last,none}` | `auto` | Volume of the storages with a state variable inside a monthly stage, whose blocks are one typical day repeated over the month. `off`: the blocks as one long sequence, as PLP (`--legacy-profile cen`); `auto`: the path of the typical day with the volume limits on the first and the last day of a stage of up to 10 days (a PLP week), on the last day of a longer stage, and on the stage ends only (`Reservoir.periodic_bounds = none`) in a reservoir whose plant moves less than 1 % of the useful volume in a day (El Toro, Laguna del Maule); `last`: limits on the last day; `first_last`: limits on the first and the last day (a reservoir that starts the month full can get negative water values); `none`: limits on the stage start and end volumes only, as for blocks that are not chronological. Writes `Stage.period_hours = 24` (stages longer than 24 h; the volume change of the day is scaled by the stage hours / 24), `periodic_storage` and `reservoir_periodic_bounds`; with `auto`, `Reservoir.periodic_bounds` with one name per stage instead of the model option (gtopt has no such rule) |
 | `--typical-day-reservoir NAME=MODE` | — | `Reservoir.periodic_bounds` of one reservoir: `auto`, `last`, `first_last` or `none` (repeatable; wins over `--typical-day-volume`). No effect with `--typical-day-volume off` or on `--daily-cycle-reservoirs` |
-| `--daily-cycle-reservoirs NAMES\|none` | `PANGUE,PEHUENCHE` | Reservoirs that turbine their usable volume in less than one day: `daily_cycle: true`, no volume state between stages, spill to their own river by overflow.  `none` (set by `--legacy-profile cen`) keeps the state of every embalse, as PLP |
+| `--daily-cycle-reservoirs NAMES\|none` | `PANGUE,PEHUENCHE` | Reservoirs that turbine their usable volume in less than one day: `daily_cycle: true`, no volume state between stages (not a state; the cuts do not carry a coefficient on it), spill to their own river by overflow.  Every stage starts and ends with the PLP initial volume (`eini`, from `plpcnfce.dat`), clipped to the volume limits of the reservoir with a warning; `efin` is not written.  This needs stages whose blocks follow a day: chronological, or typical days (`Stage.period_hours`, which the default `--typical-day-volume auto` writes on every stage longer than one day with more than one block).  With any other stage longer than a day (`--typical-day-volume off`, one block per stage) the option is not applied, an explicit list included: the ponds are reservoirs with a volume state as in PLP (`eini`, `efin`, spill, cut coefficients) and the log has a large warning.  `none` (set by `--legacy-profile cen`) keeps the state of every embalse, as PLP |
 | `--ror-as-reservoirs SELECTION` | disabled | Promote run-of-river centrals to daily-cycle reservoirs: `all`, `none` or names |
 | `--ror-as-reservoirs-file FILE` | bundled template | CSV `name, vmax_hm3, production_factor[, vmin_hm3, pmax_mw, enabled, description]` of eligible centrals (`vmin_hm3` = the pond's `emin`) |
 | `--ror-as-reservoirs-min-mwh X` | `0.5` | Promote only ponds whose OWN energy `E = vmax·1e6·pf/3600 ≥ X` MWh (`pf` = the whitelist factor, gtopt's definition); the cascade energy (`pf_chain` = pf + the PLP efficiency of the generating serie centrals below it, up to the first embalse) is logged next to it, never used for the threshold |
@@ -847,6 +860,7 @@ size:
 | `--cipreses-outlet` | `river` | `plp` (La Invernada release through the drain, no bottom outlet) |
 | `--irrigation-model` | `agreement` | `plp` (PLP form of every Laja / Maule agreement item) |
 | `--expand-water-rights` | off | on (Laja / Maule irrigation agreements from `plplajam.dat` / `plpmaulen.dat`, as PLP runs them; `--no-expand-water-rights` keeps them off) |
+| `--cut-sharing-mode` | `none` (every hydrology keeps its own cuts) | `multicut` (one future cost per hydrology, as PLP) |
 | snowmelt apertures (internal, no flag) | rebuild (stagewise-independent apertures in the `FDesh` stages) | keep: `Stage.dependent_hydrology`, `Flow.independent_hydrology`, `dependent_hydrology_mode = persistent` (PLP's snowmelt-stage apertures, reproduced for parity; a modelling flaw of the source, see [Snowmelt](#snowmelt-deshielo-dependence) and [SDDP](../methods/sddp.md#dependent-hydrology-stages)) |
 | `--controllable-pst` | `on` (cited `cl_pst.csv`) | `off` (the source `plpcnfli.dat`: `LinDC = F` fixed X, `LinDC = T` DC branch) |
 | `--rules-mode` | `hard_first` | `legacy` (soft hydro `pmin` / minimum flows priced at the water-value anchor; no screen; no cost ε). `plpminembh` floors are soft in both modes |

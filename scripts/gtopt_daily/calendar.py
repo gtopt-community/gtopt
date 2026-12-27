@@ -883,6 +883,31 @@ def month_tail_start(origin: datetime, opt: LayoutOptions) -> datetime | None:
     return add_months(month_start(origin), opt.month_tail_after)
 
 
+def day_order_stages(
+    layout: Layout, hour_stage: Sequence[int], base_plain: Collection[int]
+) -> set[int]:
+    """Stages (1-based) whose blocks follow the hours of a day.
+
+    The hourly PCP week, the week on hour-of-day blocks or on consecutive
+    chunks and every typical day on a clock grid do, marked with
+    ``period_hours`` or not.  The PLP load blocks of a bridge or a month do
+    when those of the base do: *base_plain* are the positions of the base
+    stages with other blocks, *hour_stage* the base stage of every hour.
+    """
+    out: set[int] = set()
+    for uid, st in enumerate(layout.stages, start=1):
+        load_blocks = st.breaks is None and (
+            st.kind in (KIND_BRIDGE, KIND_MONTH)
+            or (layout.mode == MODE_MONTHS and st.kind == KIND_WEEK)
+        )
+        if not (
+            load_blocks
+            and any(int(hour_stage[h]) in base_plain for b in st.blocks for h in b)
+        ):
+            out.add(uid)
+    return out
+
+
 def set_periodic_storage(
     case_options: dict[str, Any], stages: list[dict[str, Any]]
 ) -> str | None:

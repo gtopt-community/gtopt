@@ -215,6 +215,7 @@ bool WaterwayLP::add_to_lp(SystemContext& sc,
     if (sc.options().lp_reduction() && !rule_fmin.has_value()
         && block_fmax == 0.0 && block_fmin == 0.0) [[unlikely]]
     {
+      add_zero_cell(zero_cells_, scenario, stage, buid);
       continue;
     }
 
@@ -431,6 +432,7 @@ bool WaterwayLP::add_to_output(OutputContext& out) const
   // guiservice/ / integration_test/, 2026-05-14).  Mirrors the
   // bus.theta:cost / junction.drain:cost drops.
   out.add_col_sol(cname, FlowName, pid, flow_cols);
+  out.add_col_sol_zeros(cname, FlowName, pid, zero_cells_);
   // Soft-`fmin` floor: shortfall, its reduced cost and the floor dual
   // (only blocks with a priced floor; empty otherwise).
   out.add_col_sol(cname, FminUnservedName, pid, fmin_unserved_cols);

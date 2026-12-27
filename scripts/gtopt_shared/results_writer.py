@@ -93,6 +93,11 @@ SOLUTION_HEADER = (
     "solve_calls",
     "infeasible_count",
     "scale_objective",
+    "best_bound",
+    "bound_gap_abs",
+    "bound_gap",
+    "bound_kind",
+    "relaxed_tolerance",
     "gtopt_version",
     "gtopt_revision",
 )
@@ -679,6 +684,7 @@ class ImportedResults:
                         0,
                         0,
                         1,
+                        *([""] * 5),  # no proven bound in imported results
                         f"imported-{self.source}",
                         self.source,
                     ]

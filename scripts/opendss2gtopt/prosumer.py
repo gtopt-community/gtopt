@@ -16,7 +16,8 @@ Recipes (see ``docs/methods/distribution-expansion.md``, "Prosumers"):
   ``s_rating_pu``, ``volt_var``).
 * **EV cohorts**: ``uncontrolled`` = Demand with the plug-in charging
   profile; ``managed`` = flexible Demand (``lmax`` = plugged × charger,
-  ``fcost: 0``, ``emin`` = daily energy, ``emin_period: day``); ``v2g`` =
+  ``sink_price: 0``, so idle chargers are not unserved load; ``emin`` =
+  daily energy, ``emin_period: day``); ``v2g`` =
   Battery with availability-limited charge / discharge, the driving
   energy as ``offtake`` and the departure state of charge as a per-block
   ``soft_emin``.
@@ -508,7 +509,7 @@ def _attach_ev(
                 "name": f"ev_{bus}",
                 "bus": bus,
                 "type": "ev",
-                "fcost": 0.0,
+                "sink_price": 0.0,
                 "lmax": _row(planning, fac * nev * ev.charger_kw * avail / 1000.0),
                 "emin": _stage_values(planning, fac, nev * ev.kwh_per_day / 1000.0),
                 "emin_period": "day",

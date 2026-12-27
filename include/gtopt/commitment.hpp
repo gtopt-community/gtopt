@@ -48,6 +48,22 @@
  * }
  * ```
  *
+ * Machine commitment (a gas or steam turbine that several operating
+ * configurations of a combined cycle use): its status is the sum of the
+ * statuses of these configurations, which carry the energy:
+ * ```json
+ * {
+ *   "uid": 3,
+ *   "name": "TG1",
+ *   "status_sum": [
+ *     {"commitment": "TG1_open"},
+ *     {"commitment": "TG1_TV_closed"}
+ *   ],
+ *   "startup_cost": 12000,
+ *   "min_up_time": 6
+ * }
+ * ```
+ *
  * @see CommitmentLP for the LP formulation (three-bin u/v/w)
  * @see Generator for the linked generation unit
  */
@@ -232,6 +248,19 @@ struct CommitmentMember
 };
 
 /**
+ * @struct CommitmentStatusTerm
+ * @brief One term of `Commitment.status_sum`
+ *
+ * The status of another commitment: a plain one, a configuration
+ * (`members`) or one member of a configuration (by its name).
+ */
+struct CommitmentStatusTerm
+{
+  SingleId commitment {unknown_uid};  ///< FK to the other Commitment
+  OptReal coefficient {};  ///< Weight of its status, > 0 (default 1)
+};
+
+/**
  * @struct Commitment
  * @brief Unit commitment parameters for a generator
  *
@@ -283,6 +312,36 @@ struct Commitment
   std::vector<CommitmentMember> members {};
   /// @}
 
+  /// Status given by other commitments: `u = sum_c coefficient_c * u_c` in
+  /// every block.  The start and shutdown columns, costs, minimum times,
+  /// start counts and initial state of this commitment then follow that
+  /// sum.  Use: a machine (gas or steam turbine) that several operating
+  /// configurations of a combined cycle share.  A change between two
+  /// configurations that both use the machine is no start of it, a real
+  /// start is counted once, and `u <= 1` lets at most one of them run.
+  ///
+  /// With `generator` or `members` the sum is one more condition on their
+  /// status.  Without a target the commitment is a *machine commitment*:
+  /// it has no output of its own, so the fields that need one (`pmin`,
+  /// ramps, `initial_power`, ...) are not allowed.  A term that is out of
+  /// service counts as 0; a commitment with `status_sum` cannot be a term.
+  /// Empty (default): no effect.
+  std::vector<CommitmentStatusTerm> status_sum {};
+
+  /// True when `generator` is given.
+  [[nodiscard]] bool has_generator() const noexcept
+  {
+    const auto* u = std::get_if<Uid>(&generator);
+    return u == nullptr || *u != unknown_uid;
+  }
+
+  /// True for a machine commitment: `status_sum` and no target.
+  [[nodiscard]] bool is_machine() const noexcept
+  {
+    return !status_sum.empty() && !has_generator() && !demand.has_value()
+        && !battery.has_value() && members.empty();
+  }
+
   /// True for a configuration commitment (`members` given).
   [[nodiscard]] bool is_configuration() const noexcept
   {
@@ -290,10 +349,12 @@ struct Commitment
   }
 
   /// True when the commitment gates a single Generator (the classic
-  /// target; false for demand, battery and configuration targets).
+  /// target; false for demand, battery and configuration targets and for
+  /// machine commitments).
   [[nodiscard]] bool targets_generator() const noexcept
   {
-    return !demand.has_value() && !battery.has_value() && members.empty();
+    return !demand.has_value() && !battery.has_value() && members.empty()
+        && !is_machine();
   }
 
   /// True for a battery charge-mode commitment.
@@ -402,14 +463,15 @@ struct Commitment
   /// ``initial_hours``): ``min_up_time − initial_hours`` when
   /// ``initial_status = 1``, ``min_down_time − initial_hours`` when 0;
   /// 0 when ``initial_hours`` or that minimum time is unset, when the
-  /// minimum time is already served, or on a cyclic unit.
+  /// minimum time is already served, or on a cyclic unit.  With minimum
+  /// up times by start type the ON window uses ``initial_min_up_time``.
   [[nodiscard]] double initial_carry_hours() const noexcept
   {
     if (!initial_hours || is_cyclic()) {
       return 0.0;
     }
     const bool on = initial_status.value_or(0.0) >= 0.5;
-    const auto min_time = on ? min_up_time : min_down_time;
+    const auto min_time = on ? initial_min_up_time() : min_down_time;
     if (!min_time) {
       return 0.0;
     }
@@ -700,7 +762,7 @@ struct Commitment
         out.emplace_back(what, hours);
       }
     };
-    add("min_up_time", min_up_time.value_or(0.0));
+    add("min_up_time", cyclic_min_up_time(cycle_hours).value_or(0.0));
     add("min_down_time", min_down_time.value_or(0.0));
     if (max_starts || min_starts) {
       add("starts_scope", starts_window_hours());
@@ -722,10 +784,13 @@ struct Commitment
       return 0.0;
     }
     double mut_mdt = 0.0;
-    if (min_up_time && min_down_time) {
-      mut_mdt = std::min(*min_up_time, *min_down_time);
-    } else if (min_up_time) {
-      mut_mdt = *min_up_time;
+    // The shortest of the minimum up times when they depend on the start
+    // type: the grid must resolve every one of them.
+    const auto min_up = shortest_min_up_time();
+    if (min_up && min_down_time) {
+      mut_mdt = std::min(*min_up, *min_down_time);
+    } else if (min_up) {
+      mut_mdt = *min_up;
     } else if (min_down_time) {
       mut_mdt = *min_down_time;
     }
@@ -753,6 +818,125 @@ struct Commitment
   OptReal hot_start_time {};  ///< Max offline hours for hot start [h]
   OptReal cold_start_time {};  ///< Min offline hours for cold start [h]
   /// @}
+
+  /// @name Minimum up time by start type
+  /// Minimum hours in service after a hot / warm / cold start (e.g. an
+  /// environmental rule that asks for a longer service after a cold
+  /// start).  Unset = ``min_up_time``.  When at least one is set,
+  /// ``hot_start_time`` and ``cold_start_time`` are required (they define
+  /// the type of a start: offline ``< hot_start_time`` hot, ``<
+  /// cold_start_time`` warm, else cold); the tier costs are not.  The LP
+  /// then determines the type of every start exactly, whatever the order
+  /// of the times and of the costs.  All unset: no effect.
+  /// @{
+  OptReal hot_min_up_time {};  ///< Minimum up time after a hot start [h]
+  OptReal warm_min_up_time {};  ///< Minimum up time after a warm start [h]
+  OptReal cold_min_up_time {};  ///< Minimum up time after a cold start [h]
+  /// Type of the start that brought an initially online unit into
+  /// service: ``"hot"``, ``"warm"`` or ``"cold"``.  Selects the minimum
+  /// up time of the ``initial_hours`` carry-over.  Unset = unknown: the
+  /// LONGEST of the three times (never too short).
+  OptName initial_start_type {};
+  /// @}
+
+  /// True when any minimum up time by start type is set.
+  [[nodiscard]] constexpr bool has_min_up_by_type() const noexcept
+  {
+    return hot_min_up_time.has_value() || warm_min_up_time.has_value()
+        || cold_min_up_time.has_value();
+  }
+
+  /// True when the minimum up times by start type can be built: at least
+  /// one is set and the type thresholds are given and ordered.
+  [[nodiscard]] constexpr bool uses_min_up_by_type() const noexcept
+  {
+    return has_min_up_by_type() && hot_start_time.has_value()
+        && cold_start_time.has_value() && *cold_start_time >= *hot_start_time;
+  }
+
+  /// Minimum up times after a hot / warm / cold start (in this order),
+  /// each its own field or ``min_up_time``; empty = none.
+  [[nodiscard]] constexpr std::array<OptReal, 3> min_up_times() const noexcept
+  {
+    return {
+        hot_min_up_time.has_value() ? hot_min_up_time : min_up_time,
+        warm_min_up_time.has_value() ? warm_min_up_time : min_up_time,
+        cold_min_up_time.has_value() ? cold_min_up_time : min_up_time,
+    };
+  }
+
+  /// Longest minimum up time over the start types [h] (= ``min_up_time``
+  /// without times by type).
+  [[nodiscard]] constexpr OptReal longest_min_up_time() const noexcept
+  {
+    OptReal out;
+    for (const auto& t : min_up_times()) {
+      if (t.has_value() && (!out.has_value() || *t > *out)) {
+        out = t;
+      }
+    }
+    return out;
+  }
+
+  /// Shortest given minimum up time over the start types [h] (=
+  /// ``min_up_time`` without times by type).
+  [[nodiscard]] constexpr OptReal shortest_min_up_time() const noexcept
+  {
+    OptReal out;
+    for (const auto& t : min_up_times()) {
+      if (t.has_value() && (!out.has_value() || *t < *out)) {
+        out = t;
+      }
+    }
+    return out;
+  }
+
+  /// Minimum up time [h] of the start before the horizon of an initially
+  /// online unit: the one of ``initial_start_type``, else the longest.
+  [[nodiscard]] constexpr OptReal initial_min_up_time() const noexcept
+  {
+    const auto times = min_up_times();
+    const std::string_view type =
+        initial_start_type ? std::string_view {*initial_start_type} : "";
+    if (type == "hot") {
+      return times[0];
+    }
+    if (type == "warm") {
+      return times[1];
+    }
+    if (type == "cold") {
+      return times[2];
+    }
+    return longest_min_up_time();
+  }
+
+  /// Longest minimum up time [h] of the start types a unit cycling within
+  /// @p cycle_hours can have: it is offline for less than the cycle, so a
+  /// type whose offline time starts at or beyond the cycle never occurs.
+  [[nodiscard]] constexpr OptReal cyclic_min_up_time(
+      double cycle_hours) const noexcept
+  {
+    if (!uses_min_up_by_type()) {
+      return longest_min_up_time();
+    }
+    const auto times = min_up_times();
+    const double hot = hot_start_time.value_or(0.0);
+    const double cold = cold_start_time.value_or(0.0);
+    const std::array<bool, 3> possible {
+        hot > 0.0,
+        hot < cycle_hours && hot < cold,
+        cold < cycle_hours,
+    };
+    OptReal out;
+    for (std::size_t k = 0; k < times.size(); ++k) {
+      if (possible.at(k) && times.at(k).has_value()
+          && (!out.has_value() || *times.at(k) > *out))
+      {
+        out = times.at(k);
+      }
+    }
+    return out;
+  }
 
   /// @name Startup-count bounds (PLEXOS ``Max Starts {Hour|Day|Week|...}``
   /// + symmetric ``Min Starts`` floor for forced-commitment).
@@ -940,6 +1124,11 @@ struct Commitment
   }
 };
 
+/// Name of the status element of member @p m of configuration @p c:
+/// `CommitmentMember.name`, or `"<C.name>:<generator>"`.
+[[nodiscard]] std::string commitment_member_name(const Commitment& c,
+                                                 const CommitmentMember& m);
+
 /// Commitment list with the member status elements of every
 /// configuration commitment (`Commitment.members`) inserted right before
 /// their configuration (so their status columns exist when the
@@ -947,9 +1136,12 @@ struct Commitment
 /// `Commitment` with `generator` = the member, `pmin` / `noload_cost` /
 /// `startup_cost` from the member, `active` from C, `relax = true` and
 /// `configuration = C.uid`; its uid is allocated after the largest input
-/// uid (input order), its name is `CommitmentMember.name` or
-/// `"<C.name>:<generator>"`.  Returns an empty vector when there is no
-/// configuration commitment (callers keep the input as is).
+/// uid (input order), its name is
+/// `commitment_member_name`.  The commitments with `status_sum` go to the
+/// end (in input order): the status columns of their terms must exist
+/// when their sum is built.  Returns an empty vector when there is no
+/// configuration commitment and no `status_sum` (callers keep the input
+/// as is).
 [[nodiscard]] std::vector<Commitment> expand_commitment_members(
     std::span<const Commitment> commitments);
 

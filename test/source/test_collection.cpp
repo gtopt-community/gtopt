@@ -224,6 +224,9 @@ TEST_CASE("Collection duplicate UID detection")
   };
 
   CHECK_THROWS_AS((gtopt::Collection<test_object> {vec}), std::runtime_error);
+  // The message names the repeated id and the element that repeats it.
+  CHECK_THROWS_WITH((gtopt::Collection<test_object> {vec}),
+                    doctest::Contains("non-unique uid 1 (element 'n2')"));
 }
 
 TEST_CASE("Collection duplicate name detection")
@@ -234,6 +237,8 @@ TEST_CASE("Collection duplicate name detection")
   };
 
   CHECK_THROWS_AS((gtopt::Collection<test_object> {vec}), std::runtime_error);
+  CHECK_THROWS_WITH((gtopt::Collection<test_object> {vec}),
+                    doctest::Contains("non-unique name 'same' (uid 2)"));
 }
 
 TEST_CASE("Collection empty construction")

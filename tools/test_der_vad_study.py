@@ -115,6 +115,13 @@ def test_ac_vmax_excess():
     assert dvs.ac_vmax_excess([], vmax) == 0.0
 
 
+def test_is_sink_leaves_managed_ev_to_the_customers():
+    assert dvs.is_sink({"type": "export", "fcost": 40.0})
+    assert dvs.is_sink({"sink_price": 0.0})
+    assert not dvs.is_sink({"type": "ev", "sink_price": 0.0})
+    assert not dvs.is_sink({"lmax": 1.0})
+
+
 def test_set_vmax_margin():
     p: dict = {}
     dvs.set_vmax_margin(p, 0.0123456789)

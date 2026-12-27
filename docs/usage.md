@@ -109,7 +109,7 @@ Multiple system files can be provided and will be merged.
 | `-j` | `--json-file` | `arg` | Save the merged system configuration to a JSON file |
 | `-e` | `--matrix-eps` | `arg` | Epsilon for matrix sparsity (coefficients below this are zero) |
 | `-c` | `--lp-only` | `[=arg]` | Build the LP model and exit without solving |
-| | `--check-options` | `[=arg]` | Resolve the options from every source (`.gtopt.conf`, planning JSON, `--set`, CLI flags), validate them and the planning, print the effective `options` block as JSON on stdout and exit (0 = valid, non-zero = invalid) without building or solving any LP.  run_gtopt and every converter have the same flag (`gtopt_shared.check_options`): parse, validate, print the options as JSON, exit 0 or 2 |
+| | `--check-options` | `[=arg]` | Resolve the options from every source (`.gtopt.conf`, planning JSON, `--set`, CLI flags), run every input check on the planning and its tables (bounds, values, references), print the effective `options` block as JSON on stdout and exit (0 = valid, 2 = invalid) without loading a solver, building or solving any LP.  run_gtopt and every converter have the same flag (`gtopt_shared.check_options`): parse, validate, print the options as JSON, exit 0 or 2 |
 | `-T` | `--trace-log` | `[=FILE]` | Write trace-level log messages to `FILE`; `-T` alone names it `<log_directory>/trace_<N>.log`, paired with the run's `gtopt_<N>.log` |
 | | `--solver` | `arg` | LP solver backend: `clp`, `cbc`, `cplex`, `highs`, `gurobi`, `mindopt`, `scip`, `cuopt`. Auto-detected by default (priority `cplex > highs > mindopt > cbc > clp`; override with `GTOPT_SOLVER` or this flag). See [Supported Solvers](solvers.md) for limitations |
 | | `--list-linear-solvers` | | List the sparse LU backends of the AC power flow (`model_options.ac_check_linear_solver`) and exit |
@@ -172,7 +172,7 @@ Multiple system files can be provided and will be merged.
 | | `--write-out` | `arg` | Which results to write, comma-separated: `solution` (`sol`), `dual`, `reduced_cost` (`rc`, `rcost`, `cost`), `extras` (`extra`), `all`, `none`, each optionally limited to element classes (`rc:Generator,Line`). Default: every primal solution and dual, reduced costs of Generator and Line only, no extras. E.g. `--write-out sol,dual`. Same as `--set write_out=<spec>` |
 | | `--build-mode` | `arg` | LP build parallelism: `serial`, `scene-parallel` (default), `full-parallel`, `direct-parallel` |
 | | `--no-scale` | `[=bool]` | Disable every automatic LP scaling (objective, angles, equilibration), to inspect coefficients in physical units |
-| | `--lp-reduction` / `--no-lp-reduction` | `[=bool]` | Drop LP columns and rows that are provably zero (e.g. units with `pmax = pmin = 0`). Off by default; helps solvers with weak presolve. Same as `--set model_options.lp_reduction=<bool>` |
+| | `--lp-reduction` / `--no-lp-reduction` | `[=bool]` | Drop LP columns and rows that are provably zero (e.g. units with `pmax = pmin = 0`). On by default: less memory with CPLEX, faster with HiGHS. Same as `--set model_options.lp_reduction=<bool>` |
 | | `--no-line-losses` | `[=bool]` | Run without line losses on every line, also those whose own `use_line_losses` / `line_losses_mode` enable them. Same as `--set model_options.use_line_losses=false --set model_options.line_losses_override=true`. Batteries, other storages, pumps, fuel routes and gas compressors then run without losses too (`model_options.lossless`; `--set model_options.lossless=false` limits the switch to the lines) |
 | | `--allow-oversupply` | `[=bool]` | Turn the bus balance into generation ≥ demand, so surplus energy is discarded for free (buses in surplus price at 0). Same as `--set model_options.allow_oversupply=true` |
 | | `--naming-dialect` | `arg` | Warn on input keys that are aliases of another naming dialect, and write `planning.json` with this dialect's names (`gtopt`, `plp`, `sddp`, `plexos`, `pypsa`, `pandapower`) |
@@ -661,8 +661,8 @@ On success, GTOpt logs its progress and exits with code 0:
 The solver produces a `solution.csv` summary:
 
 ```text
-scene,phase,status,status_name,obj_value,kappa,max_kappa,gap,gap_change,solve_ticks,solve_time_s,solve_calls,infeasible_count,scale_objective,gtopt_version,gtopt_revision
-0,0,0,optimal,23163.424133184093,284,-1,0,1,0.0016,0.0021,1,0,1000,1.1.0,v1.1.0-20-g5a4fd2ef8abc
+scene,phase,status,status_name,obj_value,kappa,max_kappa,gap,gap_change,solve_ticks,solve_time_s,solve_calls,infeasible_count,scale_objective,best_bound,bound_gap_abs,bound_gap,bound_kind,relaxed_tolerance,gtopt_version,gtopt_revision
+0,0,0,optimal,23163.424133184093,284,-1,0,1,0.0016,0.0021,1,0,1000,23163.424133184093,0,0,exact,0,1.5.2,v1.5.2
 ```
 
 One row per solved `(scene, phase)` cell:
@@ -696,6 +696,23 @@ One row per solved `(scene, phase)` cell:
 - **`scale_objective`**: objective scale factor the cell LP was built with
   (`obj_value / scale_objective` is the LP-raw objective).  The default
   is 1000 for every method (monolithic, SDDP, cascade).
+- **`best_bound`**, **`bound_gap_abs`**, **`bound_gap`**: the lower bound of
+  the cell's optimum given by the solver (best bound of a MIP, dual
+  objective of an LP), `obj_value − best_bound`, and that gap relative to
+  `|obj_value|` (a fraction, not a percentage).  The first two are in the
+  physical cost units of `obj_value`.  Empty, never 0, when there is
+  none: the solver reports no bound, stopped before it had one, or
+  accepted a relaxed tolerance.  Empty for `sddp` and `cascade`, whose gap
+  is `gap`.
+- **`bound_kind`**: `exact`, or `approximate` for a bound that holds only
+  within the solver's tolerances and is **not** a proof (an interior point
+  without crossover, a first-order method, every cuOpt MIP).  Empty without
+  a bound.
+- **`relaxed_tolerance`**: `1` when the solution was accepted although it
+  misses the requested tolerances (CPLEX "optimal with unscaled
+  infeasibilities", a cuOpt barrier that only met its relaxed tolerances),
+  `0` when not, empty when the solver does not say (CBC, cuOpt MIPs, a cuOpt
+  other than the gtopt fork from 26.10.1-plx.2 on) and for `sddp` / `cascade`.
 - **`gtopt_version`**, **`gtopt_revision`**: the gtopt build that wrote the
   file, the same on every row: its version (`1.2.0`, or `1.3.0-dev`
   between releases) and the `git describe --always --dirty` of its source
@@ -703,10 +720,12 @@ One row per solved `(scene, phase)` cell:
   prints the same pair as `1.2.0 (v1.2.0-20-g5a4fd2ef8abc)`, or just
   `1.2.0` for a clean build of the release tag.
 
-New columns are only ever appended.  The e2e golden comparison
+New columns go before the two build columns; read them by name.  The e2e
+golden comparison
 (`tools/gtopt_compare_csv.py`) compares only the columns present in the
 golden, never the run-dependent telemetry (`kappa`, `max_kappa`,
-`solve_*`, `infeasible_count`) or the build metadata (`gtopt_version`,
+`solve_*`, `infeasible_count`), the lower bound (`best_bound`, `bound_*`,
+`relaxed_tolerance`) or the build metadata (`gtopt_version`,
 `gtopt_revision`), and compares `obj_value` in physical units
 (it is a hard error even for the solver-agnostic `output/` goldens).
 Refresh the goldens with `tools/update_solution_goldens.py`.
@@ -841,10 +860,11 @@ Every solution table is in long form: `scenario`, `stage`, `block`,
 `uid` (all `int32`) and `value`.  Every table is dense by default: one
 row per cell where the variable (or the LP row, for `*_dual`) exists,
 zeros included, so averages, minima and counts need no gap filling.  A
-missing row means that there is no such variable in that cell: the
-element is inactive there, or `lp_reduction` elided its column (a unit
-with `pmax = 0` in the block).  To average over every block, fill those
-cells with 0 first.  A stream whose values are all 0 has its rows as
+missing row means that the element is out of service in that cell.  An
+active element whose value is known to be 0 (a unit with `pmax = 0` in the
+block, solar at night) has a row with 0 also when `lp_reduction` left its
+column out of the LP; only its reduced cost (`*_cost`) has no row there,
+because it is not computed.  A stream whose values are all 0 has its rows as
 well.
 
 Two options turn the zero rows off, per kind of column.  With

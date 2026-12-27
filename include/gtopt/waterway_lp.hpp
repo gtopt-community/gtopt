@@ -182,6 +182,8 @@ private:
   OptTRealSched fcost;
 
   STBIndexHolder<ColIndex> flow_cols;
+  /// Blocks with fmax = fmin = 0 and no flow column (`lp_reduction`).
+  ZeroCells zero_cells_;
   /// Soft-`fmin` shortfall columns and floor rows (only blocks with
   /// `fmin > 0` and `fmin_fcost > 0`).
   STBIndexHolder<ColIndex> fmin_unserved_cols;

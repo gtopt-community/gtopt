@@ -77,6 +77,7 @@ void check_same_flat(const FlatLinearProblem& a, const FlatLinearProblem& b)
         == std::bit_cast<std::uint64_t>(b.stats_min_abs));
   CHECK(a.stats_max_col == b.stats_max_col);
   CHECK(a.stats_min_col == b.stats_min_col);
+  CHECK(a.stats_tiny == b.stats_tiny);
   CHECK(a.non_finite.count == b.non_finite.count);
   REQUIRE(a.non_finite.entries.size() == b.non_finite.entries.size());
   for (std::size_t i = 0; i < a.non_finite.entries.size(); ++i) {

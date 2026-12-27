@@ -635,12 +635,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     b.add_argument(
         "--instructions",
-        metavar="{cen,historial,none,FILE}",
+        metavar="{cen,historial,OPERATOR,none,FILE}",
         default=BuildOptions.instructions,
         help="PCP week: AMPL file with the daily operating instructions of the "
         "Coordinador that PLP and PLEXOS do not have; cen = the shipped "
         "instrucciones_cen.tampl (Pangue, Antuco, Angostura), historial = the "
-        "expired ones of 2020 to 2025, FILE = your edited copy (default: %(default)s)",
+        "expired ones of 2020 to 2025; OPERATOR = the orders of another operator: "
+        "amm (Guatemala), coes (Peru), cammesa (Argentina), ons (Brazil), each "
+        "with <operator>_historial; FILE = your edited copy (default: %(default)s)",
     )
     b.add_argument(
         "--instructions-stages",
@@ -654,7 +656,10 @@ def build_parser() -> argparse.ArgumentParser:
         b,
         "reservoirs that turbine their usable volume in less than one day: "
         "no volume state between stages, whatever the base case has; "
-        "circular over the PCP week, daily cycle after it; 'none' keeps "
+        "circular over the PCP week, daily cycle after it, each cycle from "
+        "the initial volume back to it; with PLP load blocks that are not a "
+        "typical day they keep the volume state, with a large warning; "
+        "'none' keeps "
         "the base case. (default: %(default)s)",
     )
     b.add_argument(

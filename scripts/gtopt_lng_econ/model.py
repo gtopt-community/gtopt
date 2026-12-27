@@ -528,6 +528,7 @@ def to_planning(
         options["model_options"]["spill_om_cost"] = 0
     if method == "sddp":
         options["sddp_options"] = {
+            "cut_sharing_mode": "none",
             "max_iterations": 100,
             "min_iterations": 2,
             "convergence_tol": 1.0e-6,

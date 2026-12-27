@@ -448,7 +448,7 @@
       "uvalue": {{ -costo_riego_ns_maule }}
       {% endif %}
     }
-    {% if sign_form.balance_cost and sign_form.riego_no_cargado_cost is not none %}
+    {% if sign_form.balance_cost and sign_form.riego_no_cargado %}
     {# balance_cost R1: u = qdrah - (qmnr + qmor) >= 0 (row
        maule_riego_cargado is an equality), priced CostoRiegoNSMaule:
        c*qdrah - v*qter = c*u + (c - v)*qter, every term a cost. #}
@@ -457,8 +457,29 @@
       "purpose": "irrigation",
       "direction": -1,
       "target": 0,
+      "fmax": {{ sign_form.qdrah_fmax }}
+      {% if sign_form.riego_no_cargado_cost is not none %}
+      ,"uvalue": {{ sign_form.riego_no_cargado_cost }}
+      {% endif %}
+    }
+    {% endif %}
+    {% if sign_form.balance_cost and sign_form.convenio_stages | default([]) %}
+    {# maule_shortage_price = once: the 1947 deficit above the Res. 105
+       shortfall, only where the 1947 curve tops the Res. 105 one. #}
+    ,{
+      "name": "maule_deficit_convenio",
+      "purpose": "irrigation",
+      "direction": -1,
+      "target": 0,
       "fmax": {{ sign_form.qdrah_fmax }},
-      "uvalue": {{ sign_form.riego_no_cargado_cost }}
+      "uvalue": {{ sign_form.convenio_cost }}
+    }
+    ,{
+      "name": "maule_res105_curva",
+      "purpose": "carrier",
+      "direction": -1,
+      "fmin": {{ res105_discharge }},
+      "fmax": {{ res105_discharge }}
     }
     {% endif %}
     {% if sign_form.balance_cost and sign_form.riego_shortfall_cost is not none %}

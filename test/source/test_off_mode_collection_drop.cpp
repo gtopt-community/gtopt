@@ -193,6 +193,9 @@ TEST_CASE(  // NOLINT
   {
     auto planning = make_3phase_hydro_planning();
     planning.options.method = method;
+    // The `monolithic` build only keeps the collections; with constant
+    // inflows the cascade would refuse it.
+    planning.options.model_options.lp_reduction = false;
     PlanningLP planning_lp(std::move(planning));
     SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 4;

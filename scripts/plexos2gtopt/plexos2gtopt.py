@@ -14,17 +14,20 @@ import dataclasses
 import json
 import logging
 import os
+from functools import partial
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
 
 from gtopt_shared.battery_loss import SELF_DISCHARGE_RECORD
+from gtopt_shared.download import user_cache_dir
 from gtopt_shared.future_cost import set_future_cost_fields
 from gtopt_shared.gtopt_binary import find_gtopt_binary
 from gtopt_shared.pricing_nodes import annotate_pricing_nodes, load_pricing_node_map
 from gtopt_shared.pst_table import apply_pst_to_lines, build_pst_table
 from gtopt_shared.sanity_report import run_sanity_report
 
+from ._bess_reserve import battery_energy_rows
 from ._battery_self_discharge import (
     BATTERY_SELF_DISCHARGE_MODES,
     apply_battery_self_discharge,
@@ -62,7 +65,14 @@ from ._contingency import (
 )
 from ._drop_reserves import ReserveDropReport, drop_reserves
 from ._empty_uc import EmptyUcDrop, drop_empty_user_constraints
-from ._uc_native import apply_native_user_constraints
+from ._flowgates import (
+    LINE_GROUP_LIMIT_MODES,
+    promote_flowgates,
+    simplify_flowgates,
+)
+from ._uc_hydro_native import HYDRO_UC_MODES, apply_hydro_rules
+from ._uc_exact_native import NATIVE_UC_MODES, promote_exact_rows
+from ._uc_native import NativeReport, apply_native_user_constraints
 from ._uc_simplify import AUXILIARY_UC_MODES, simplify_user_constraints
 from ._trivial_commitments import (
     apply_trivial_commitment_policy,
@@ -80,12 +90,17 @@ from ._commitment_pmin import (
 )
 from ._loss_method import log_loss_model, loss_model_record, plexos_loss_model
 from ._cyclic_reservoirs import apply_cyclic_reservoirs
+from ._day_limits import FUEL_DAY_LIMIT_MODES, lift_fuel_day_limits
 from ._horizon import HorizonOptions, apply_horizon
 from ._plexos_versions import detect_version, is_solution_db, resolve_version
 from ._native_reserve import NativeReserveOptions, apply_native_reserve
 from ._provision_off import apply_provision_off_caps
 from ._reserve_ucs import apply_reserve_uc_policy, native_footprint
-from ._provision_split import CapLookup, split_provisions_by_family
+from ._provision_split import (
+    CapLookup,
+    share_battery_headroom,
+    split_provisions_by_family,
+)
 from ._infeasible_schedule import check_infeasible_schedules
 from ._ctf_offline import (
     ReplacementLookup,
@@ -130,11 +145,10 @@ logger = logging.getLogger(__name__)
 # Cache registry of recent plexos2gtopt runs.  Each successful conversion
 # appends one JSONL line; ``plp2gtopt --plexos-overlay latest`` reads the
 # last line to resolve to the most recent run without the user having to
-# remember the path.  Kept under ``~/.cache/gtopt/`` per the project
+# remember the path.  Kept under ``$XDG_CACHE_HOME/gtopt/``
+# (default ``~/.cache/gtopt/``) per the project
 # convention for tool-local caches (see ``cen2gtopt`` for the pattern).
-PLEXOS_RUN_REGISTRY: Path = (
-    Path.home() / ".cache" / "gtopt" / "plexos2gtopt" / "runs.jsonl"
-)
+PLEXOS_RUN_REGISTRY: Path = user_cache_dir("plexos2gtopt") / "runs.jsonl"
 
 
 def _record_plexos_run(
@@ -544,6 +558,12 @@ def _drop_empty_ucs(
     if not drops:
         return case, []
     return dataclasses.replace(case, user_constraints=kept), drops
+
+
+def _family_option(options: Mapping[str, Any], key: str) -> frozenset[str]:
+    """The user-constraint families of a comma-separated option."""
+    raw = str(options.get(key) or "")
+    return frozenset(s.strip() for s in raw.split(",") if s.strip())
 
 
 def structural_uc_families(case: PlexosCase, mode: str) -> dict[str, str]:
@@ -973,6 +993,8 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
         # One provision per reserve family with shared headroom (PLEXOS:
         # one provision per Reserve); per-family CFdata caps.
         case = split_provisions_by_family(case, caps=_family_cap_lookup(bundle))
+        # A battery has one provision per zone: one headroom for all.
+        case = share_battery_headroom(case)
         # Offline (cold) CTF up reserve from PLEXOS Max Replacement.
         case = add_offline_ctf_provisions(
             case,
@@ -1028,7 +1050,24 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
         # Pure ramp rows -> Commitment / Plant ramps, CRCA charge rows ->
         # Battery.charge_source, caps the pmax already satisfies -> dropped
         # (``case`` keeps the PLEXOS rows for the comparison).
-        planning_case, native_uc_report = apply_native_user_constraints(planning_case)
+        native_ucs = str(options.get("plexos_native_ucs") or NATIVE_UC_MODES[0])
+        native_uc_report = NativeReport(mode=native_ucs)
+        if native_ucs != "none":
+            planning_case, native_uc_report = apply_native_user_constraints(
+                planning_case
+            )
+        # Hard rows on the flows of several lines -> native flowgates
+        # (--line-group-limits uc keeps them as user constraints).
+        planning_case, flowgate_report = promote_flowgates(
+            planning_case,
+            mode=str(options.get("line_group_limits") or LINE_GROUP_LIMIT_MODES[0]),
+            uc_mode=str(options.get("pampl_uc_mode") or "hard"),
+            default_penalty=options.get("default_uc_penalty"),
+            only=_family_option(options, "pampl_uc_only") or None,
+            off=_family_option(options, "pampl_uc_off"),
+            contingency_mode=options.get("contingency_mode"),
+            sd_limits=options.get("plexos_sd_limits"),
+        )
         planning_case, _ = check_infeasible_schedules(
             planning_case,
             str(options.get("infeasible_schedule") or "drop"),
@@ -1260,26 +1299,29 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             startup=str(options.get("uc_config_startup") or "member"),
         )
 
+        # --plexos-hydro-ucs flow (default): the river rules PLEXOS writes in
+        # MW become limits on the water, turbined plus spilled.  Those of every
+        # hour now, for the .pampl files; the daily ones stay in the JSON and
+        # wait for the final river network.
+        hydro_uc_mode = str(options.get("plexos_hydro_ucs") or HYDRO_UC_MODES[0])
+        hydro_rules = apply_hydro_rules(
+            planning.get("system", {}), hydro_uc_mode, daily=False
+        )
+
         # Move user constraints into modular per-family ``.pampl`` files
         # (loaded via ``system.user_constraint_files``).  Constraints with
         # a per-block ``rhs`` profile stay inline in the JSON.
         sys_d = planning.get("system", {})
+        flowgate_limits: dict[str, list[Any]] = {}
+        if str(options.get("auxiliary_ucs") or AUXILIARY_UC_MODES[0]) != "keep":
+            flowgate_limits = simplify_flowgates(sys_d)
         uc_arr = sys_d.get("user_constraint_array", [])
         kept_ucs: list[dict[str, Any]] = []
         if uc_arr:
             uc_mode = str(options.get("pampl_uc_mode") or "hard")
             soft_pen = float(options.get("default_uc_penalty") or 10000.0)
-
-            def _fam_set(key: str) -> frozenset[str]:
-                raw = options.get(key)
-                return (
-                    frozenset(s.strip() for s in str(raw).split(",") if s.strip())
-                    if raw
-                    else frozenset()
-                )
-
-            only = _fam_set("pampl_uc_only") or None
-            off_fams = _fam_set("pampl_uc_off")
+            only = _family_option(options, "pampl_uc_only") or None
+            off_fams = _family_option(options, "pampl_uc_off")
             # Structural families (reserve rows found from their PLEXOS
             # coefficient memberships); 'legacy' = name rules only.
             uc_fams = structural_uc_families(
@@ -1297,6 +1339,7 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
                 footprint=native_fp,
                 only=only,
                 scope=str(options.get("plexos_reserve_uc_scope") or "terms"),
+                not_replaced=battery_energy_rows(case),
                 other_refs=json.dumps(
                     {
                         k: v
@@ -1344,6 +1387,33 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             # rows the final ratings and bounds already satisfy.
             if str(options.get("auxiliary_ucs") or AUXILIARY_UC_MODES[0]) != "keep":
                 uc_arr = simplify_user_constraints(sys_d, uc_arr, native_uc_report)
+            # --plexos-native-ucs all (default): rows that one field of a
+            # Commitment, Plant or Line states exactly.
+            if native_ucs == "all" and uc_mode == "hard":
+                uc_arr = promote_exact_rows(
+                    sys_d,
+                    uc_arr,
+                    native_uc_report,
+                    model_options=planning["options"].get("model_options") or {},
+                    selected=partial(
+                        uc_selected, only=only, off=off_fams, families=uc_fams
+                    ),
+                    flowgates=options.get("line_group_limits") in (None, "flowgate"),
+                )
+            # --fuel-day-limits native (default): the daily fuel rows become
+            # fields of the fuels or fuel groups (last: only the final rows move).
+            if uc_mode == "hard":
+                uc_arr, _ = lift_fuel_day_limits(
+                    planning,
+                    uc_arr,
+                    mode=str(options.get("fuel_day_limits") or FUEL_DAY_LIMIT_MODES[0]),
+                    selected=lambda uc: uc_selected(
+                        uc, only=only, off=off_fams, families=uc_fams
+                    ),
+                    day_budgets={
+                        u.name for u in case.user_constraints if u.fuel_day_budget
+                    },
+                )
             uc_kept = (
                 []
                 if uc_mode == "off"
@@ -1548,6 +1618,11 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
 
             apply_ralco_budget_spill(planning["system"])
 
+        # --plexos-hydro-ucs: the daily river rules, with the final network.
+        daily_rules = apply_hydro_rules(planning["system"], hydro_uc_mode, daily=True)
+        for part in ("replaced", "kept"):
+            hydro_rules[part].update(daily_rules[part])
+
         # --irrigation-source: Laja / Maule agreements from the PLP case of
         # the same date (off by default).  After the hydro-network pass so
         # the offtakes hang on the final junctions; before the extraction
@@ -1638,7 +1713,13 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
         )
         provenance["horizon"] = horizon_report.as_dict()
         provenance["cyclic_reservoirs"] = cyclic_reservoirs
-        provenance["native_user_constraints"] = native_uc_report.as_dict()
+        provenance["native_user_constraints"] = {
+            **native_uc_report.as_dict(),
+            "line_groups_to_flowgates": flowgate_report,
+            "flowgate_limits_simplified": flowgate_limits,
+        }
+        if hydro_rules["replaced"] or hydro_rules["kept"]:
+            provenance["hydro_rules"] = hydro_rules
         provenance["dropped_empty_user_constraints"] = [
             {"name": d.name, "reason": d.reason, "infeasible": d.infeasible}
             for d in empty_uc_drops

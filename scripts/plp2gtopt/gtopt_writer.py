@@ -38,7 +38,11 @@ from gtopt_shared.json_utils import strip_internal_keys as _strip_internal_keys
 from gtopt_shared.pricing_nodes import annotate_pricing_nodes, load_pricing_node_map
 from gtopt_shared.scene_exchange import apply_exchange_groups
 
-from ._fast_path import FAST_PATH_METHODS, apply_iterative_fast_path
+from ._fast_path import (
+    FAST_PATH_METHODS,
+    apply_iterative_fast_path,
+    settle_cut_sharing,
+)
 from ._writer_boundary import BoundaryMixin
 from ._writer_generation import GenerationMixin
 from ._writer_hydro import HydroMixin
@@ -1570,15 +1574,6 @@ class GTOptWriter(
                 src_sddp=src_sddp,
                 invariant=bool(options.get("solver_invariant")),
             )
-            # PLP-faithful cut sharing: each scene-LP carries N dedicated
-            # future-cost columns (varphi_0..N-1) and scenario-s's backward
-            # cut lands on varphi_s in every scene-LP, priced 1/N (matches
-            # plp-agrespd.f:94 source indexing + defprbpd.f:810 averaging).
-            # Defaulted here too — not just in main.build_options — so
-            # writer-direct callers (convert_plp_case with a raw opts dict)
-            # also emit it.  An explicit options["cut_sharing_mode"] set at
-            # line ~978 above wins (setdefault is a no-op then).
-            sddp_opts.setdefault("cut_sharing_mode", "multicut")
             # ``--legacy-profile cen`` (snowmelt_apertures = keep): the
             # stage / flow flags are written by StageWriter / the Flow
             # writers; PLP prices them ``persistent`` (FijaVar, see
@@ -2011,7 +2006,11 @@ class GTOptWriter(
         # Scene exchangeability (cut sharing one_phi / exchangeable):
         # Scene.exchange_group + one reason per split (internal #1006).
         # Legacy deshielo phases (--legacy-profile cen) split the scenes.
-        apply_exchange_groups(self.planning, logger=_logger)
+        groups = apply_exchange_groups(self.planning, logger=_logger)
+        if self.planning["options"].get("method") in FAST_PATH_METHODS:
+            settle_cut_sharing(
+                self.planning, groups, plp_legacy=bool(options.get("plp_legacy"))
+            )
 
         # Cascade uninodal levels without the irrigation agreements.
         self._stamp_cascade_agreement_excludes(options)

@@ -883,12 +883,11 @@ TEST_CASE("DemandLP - add_to_output with fail and emin variables")
   std::filesystem::remove_all(tmpdir);
 }
 
-TEST_CASE("DemandLP - fail_sol emitted only when failure is penalized")
+TEST_CASE("DemandLP - fail_sol emitted by role, not by price")
 {
-  // A demand with a positive (effective) fail cost emits Demand/fail_sol;
-  // a demand pinned to fcost=0 (e.g. a battery-charge `<name>_dem`) does
-  // NOT — its `fail = lmax - load` is unused dispatchable load capacity,
-  // not curtailment.
+  // A load to serve emits Demand/fail_sol whatever its curtailment price;
+  // a battery's charge demand does NOT — its `fail = lmax - load` is idle
+  // charging capacity, not curtailment.
   using namespace gtopt;
 
   const Array<Bus> bus_array = {
@@ -932,7 +931,8 @@ TEST_CASE("DemandLP - fail_sol emitted only when failure is penalized")
           },
   };
 
-  auto fail_sol_emitted = [&](double fcost) -> bool
+  auto fail_sol_emitted = [&](double fcost,
+                              DemandRole role = DemandRole::load) -> bool
   {
     const Array<Demand> demand_array = {
         {
@@ -941,10 +941,13 @@ TEST_CASE("DemandLP - fail_sol emitted only when failure is penalized")
             .bus = Uid {1},
             .lmax = 100.0,
             .fcost = fcost,
+            .role = role,
         },
     };
-    const auto tmpdir = std::filesystem::temp_directory_path()
-        / std::format("gtopt_failsol_gate_{}", fcost);
+    const auto tmpdir =
+        std::filesystem::temp_directory_path()
+        / std::format(
+            "gtopt_failsol_gate_{}_{}", fcost, static_cast<int>(role));
     std::filesystem::remove_all(tmpdir);
     std::filesystem::create_directories(tmpdir);
 
@@ -975,9 +978,13 @@ TEST_CASE("DemandLP - fail_sol emitted only when failure is penalized")
   {
     CHECK(fail_sol_emitted(1000.0));
   }
-  SUBCASE("fcost=0 -> fail_sol suppressed")
+  SUBCASE("fcost=0 -> fail_sol emitted")
   {
-    CHECK_FALSE(fail_sol_emitted(0.0));
+    CHECK(fail_sol_emitted(0.0));
+  }
+  SUBCASE("battery charge -> fail_sol suppressed")
+  {
+    CHECK_FALSE(fail_sol_emitted(0.0, DemandRole::battery_charge));
   }
 }
 

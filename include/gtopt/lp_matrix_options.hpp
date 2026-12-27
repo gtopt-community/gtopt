@@ -48,11 +48,6 @@ struct LpMatrixOptions
 {
   double eps {0};  ///< Coefficient epsilon: |v| <= eps is treated as zero.
                    ///< If negative, no filtering is applied.
-  double stats_eps {1e-10};  ///< Minimum |coefficient| tracked in stats
-                             ///< min/max. Applied in addition to eps: only
-                             ///< values with |v| > max(eps, stats_eps) update
-                             ///< stats_min_abs. Defaults to 1e-10 for
-                             ///< consistency with external LP analysis tools.
   bool col_with_names {
       false,
   };  ///< Include column names (state vars at level 0)

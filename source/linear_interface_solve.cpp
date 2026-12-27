@@ -29,6 +29,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -388,6 +389,8 @@ std::expected<int, Error> LinearInterface::initial_solve(
   m_last_mip_polish_ = {};
   m_last_pricing_ = {};
   m_solve_kappa_read_ = false;
+  m_best_bound_.reset();
+  m_relaxed_tolerance_.reset();
 
   ++m_solver_stats_.initial_solve_calls;
   m_solver_stats_.total_ncols += get_numcols();
@@ -436,13 +439,7 @@ std::expected<int, Error> LinearInterface::initial_solve(
         const HandlerGuard guard(*this, log_level);
         m_backend_->initial_solve();
       }
-      // See `resolve()` for the rationale.
-      m_cache_.mark_solution_fresh(/*v=*/true);
-      // Eagerly snapshot the just-solved primal/dual/reduced-cost
-      // vectors into the LI cache so all downstream readers go through
-      // the LI cache (single source of truth).  Plugin backends no
-      // longer maintain a parallel solution cache.
-      populate_solution_cache_post_solve();
+      accept_backend_solution();
       const double wall =
           std::chrono::duration<double>(Clock::now() - t0).count();
       m_solver_stats_.total_solve_time_s += wall;
@@ -581,6 +578,8 @@ std::expected<int, Error> LinearInterface::initial_solve(
                   is_optimal() ? "optimal" : "non-optimal");
     }
 
+    capture_best_bound();
+
     if (!is_optimal()) {
       // Classify infeasibility for the end-of-run stats report.  Query
       // the backend directly (not get_status()) so primal/dual are
@@ -642,6 +641,8 @@ std::expected<int, Error> LinearInterface::resolve(
   m_last_mip_polish_ = {};
   m_last_pricing_ = {};
   m_solve_kappa_read_ = false;
+  m_best_bound_.reset();
+  m_relaxed_tolerance_.reset();
 
   ++m_solver_stats_.resolve_calls;
   m_solver_stats_.total_ncols += get_numcols();
@@ -690,15 +691,7 @@ std::expected<int, Error> LinearInterface::resolve(
         const HandlerGuard guard(*this, log_level);
         m_backend_->resolve();
       }
-      // Live backend's `is_proven_optimal()` / `col_solution()` now
-      // reflect the just-completed solve.  Set BEFORE the
-      // `is_optimal()` check below drives the fallback cycle.
-      m_cache_.mark_solution_fresh(/*v=*/true);
-      // Eagerly snapshot the just-solved primal/dual/reduced-cost
-      // vectors into the LI cache so all downstream readers go through
-      // the LI cache (single source of truth).  Plugin backends no
-      // longer maintain a parallel solution cache.
-      populate_solution_cache_post_solve();
+      accept_backend_solution();
       const double wall =
           std::chrono::duration<double>(Clock::now() - t0).count();
       m_solver_stats_.total_solve_time_s += wall;
@@ -843,6 +836,8 @@ std::expected<int, Error> LinearInterface::resolve(
                   is_optimal() ? "optimal" : "non-optimal");
     }
 
+    capture_best_bound();
+
     if (!is_optimal()) {
       // Classify infeasibility for the end-of-run stats report.
       ++m_solver_stats_.infeasible_count;
@@ -967,6 +962,10 @@ LinearInterface::fix_integers_impl(const SolverOptions& opts,
   // solution to republish instead.
   const auto pre_fix_sol = values.empty() ? get_col_sol_raw() : values;
   const std::vector<double> incumbent(pre_fix_sol.begin(), pre_fix_sol.end());
+  const double incumbent_obj_raw = get_obj_value_raw();
+  const bool incumbent_cached_optimal = m_cache_.is_optimal();
+  // The bound of the MIP, which a refused fixed LP must not drop.
+  const auto mip_bound = m_best_bound_;
 
   // Delegate the fix + re-solve to the one common backend virtual.  Each
   // plugin implements it with its native mechanism (CPLEX: single-call
@@ -996,12 +995,17 @@ LinearInterface::fix_integers_impl(const SolverOptions& opts,
   const auto t0 = Clock::now();
   const auto run_fix = [&]
   {
-    if (values.empty()) {
+    // After a refused pass the backend's own point is the refused one:
+    // give it the incumbent.
+    if (values.empty() && !m_solution_refused_) {
       return m_backend_->fix_mip_and_resolve_duals(effective,
                                                    sos2_member_cols());
     }
     return m_backend_->fix_mip_at_and_resolve_duals(
-        values, effective, sos2_member_cols(), warm_basis);
+        values.empty() ? std::span<const double> {incumbent} : values,
+        effective,
+        sos2_member_cols(),
+        warm_basis);
   };
   const auto run_fix_logged = [&]
   {
@@ -1011,7 +1015,27 @@ LinearInterface::fix_integers_impl(const SolverOptions& opts,
     }
     return run_fix();
   };
-  int fixed = run_fix_logged();
+  // Release the fixed LP and put the incumbent back, as a backend that
+  // bails does itself.
+  const auto undo_fix = [&]
+  {
+    m_backend_->unfix_mip();
+    m_backend_->set_col_solution(incumbent.data());
+    return -1;
+  };
+  // The pass exists for its duals, so they are checked at once.  A refused
+  // fixed LP is a failed one.
+  const auto run_fix_checked = [&]
+  {
+    const int n_fixed = run_fix_logged();
+    if (n_fixed <= 0) {
+      return n_fixed;
+    }
+    accept_backend_solution(/*duals_wanted=*/true);
+    m_best_bound_ = mip_bound;
+    return m_solution_refused_ ? undo_fix() : n_fixed;
+  };
+  int fixed = run_fix_checked();
 
   // A barrier without crossover can stop short of optimality on a badly
   // conditioned LP that a crossover finishes (CEN weekly UC: the caller
@@ -1021,9 +1045,7 @@ LinearInterface::fix_integers_impl(const SolverOptions& opts,
   const bool skipped_crossover = warm_basis == nullptr
       && effective.mip_polish_crossover == CrossoverMode::none;
   if (skipped_crossover && test_force_polish_retry() && fixed > 0) {
-    m_backend_->unfix_mip();
-    m_backend_->set_col_solution(incumbent.data());
-    fixed = -1;
+    fixed = undo_fix();
   }
   if (skipped_crossover && fixed < 0) {
     SPDLOG_WARN(
@@ -1032,7 +1054,7 @@ LinearInterface::fix_integers_impl(const SolverOptions& opts,
         std::chrono::duration<double>(Clock::now() - t0).count());
     effective.mip_polish_crossover = CrossoverMode::automatic;
     m_last_solver_options_.mip_polish_crossover = CrossoverMode::automatic;
-    fixed = run_fix_logged();
+    fixed = run_fix_checked();
   }
   const double fix_wall =
       std::chrono::duration<double>(Clock::now() - t0).count();
@@ -1056,6 +1078,16 @@ LinearInterface::fix_integers_impl(const SolverOptions& opts,
       const auto buf = m_cache_.col_sol_buffer(incumbent.size());
       std::ranges::copy(incumbent, buf.begin());
     }
+    if (m_solution_refused_) {
+      // The backend still holds the refused solution: keep the scalars of
+      // the incumbent here too, and never refresh the cache from it
+      // (`release_backend`).
+      m_cache_.set_obj_value(incumbent_obj_raw);
+      if (m_low_memory_mode_ != LowMemoryMode::off) {
+        m_cache_.set_is_optimal(incumbent_cached_optimal);
+      }
+      m_cache_.mark_solution_fresh(/*v=*/false);
+    }
     m_duals_unavailable_ = true;
     return FixIntegersOutcome {
         .fixed_columns = 0,
@@ -1069,13 +1101,17 @@ LinearInterface::fix_integers_impl(const SolverOptions& opts,
     return FixIntegersOutcome {.fixed_columns = 0, .status = std::nullopt};
   }
 
-  // The fixed LP was solved on the live backend; refresh the LI cache the
-  // same way `resolve()` does post-solve so downstream dual / reduced-cost
-  // readers see the committed-solution values, not stale MIP data.
+  // The fixed LP was solved on the live backend; `run_fix_checked` refreshed
+  // the LI cache the same way `resolve()` does post-solve, so downstream
+  // dual / reduced-cost readers see the committed-solution values, not stale
+  // MIP data.
   ++m_solver_stats_.resolve_calls;
   ++m_own_optimal_solves_;
-  m_cache_.mark_solution_fresh(/*v=*/true);
-  populate_solution_cache_post_solve();
+  // The bound stays the MIP's (this LP is a restriction), but the published
+  // solution is this LP's: remember a relaxed tolerance.
+  if (m_backend_->accepted_relaxed_tolerance().value_or(false)) {
+    m_relaxed_tolerance_ = true;
+  }
 
   return FixIntegersOutcome {
       .fixed_columns = Index {fixed},
@@ -1083,9 +1119,261 @@ LinearInterface::fix_integers_impl(const SolverOptions& opts,
   };
 }
 
+bool LinearInterface::backend_solved_lp() const
+{
+  if (m_declared_integer_cols_.empty() && sos2_set_count() == 0) {
+    return true;
+  }
+  if (m_backend_->mip_fixed()) {
+    return true;
+  }
+  return sos2_set_count() == 0
+      && std::ranges::none_of(m_declared_integer_cols_,
+                              [this](Index c)
+                              { return m_backend_->is_integer(c); });
+}
+
+void LinearInterface::refuse_solution(SolutionPart part,
+                                      std::size_t index,
+                                      double value) const noexcept
+{
+  m_solution_refused_ = true;
+  m_col_cost_unchecked_ = false;
+  m_row_dual_unchecked_ = false;
+  m_best_bound_.reset();
+  try {
+    std::string where;
+    if (part != SolutionPart::objective) {
+      where = std::format(" {}", index);
+      // Neither the element nor the value in confidential market mode.
+      if (!confidential_mode_active()) {
+        const auto named = [&](const auto* label, std::string_view name)
+        {
+          if (label != nullptr && !label->class_name.empty()) {
+            where += std::format(" ({}.{} uid {})",
+                                 label->class_name,
+                                 name,
+                                 label->variable_uid);
+          }
+        };
+        const auto i = static_cast<Index>(index);
+        if (part == SolutionPart::row_dual) {
+          const auto* label = row_label_at(RowIndex {i});
+          named(label,
+                label != nullptr ? std::string_view {label->constraint_name}
+                                 : std::string_view {});
+        } else {
+          const auto* label = col_label_at(ColIndex {i});
+          named(label,
+                label != nullptr ? std::string_view {label->variable_name}
+                                 : std::string_view {});
+        }
+      }
+    }
+    const auto [code, name] = m_backend_->raw_status();
+    SPDLOG_ERROR(
+        "{}: {} returned an unusable solution (status {} '{}'): {}{} is {}; "
+        "refused",
+        m_log_tag_.empty() ? get_prob_name() : m_log_tag_,
+        m_backend_->solver_name(),
+        code,
+        name,
+        solution_part_name(part),
+        where,
+        confidential_mode_active() ? std::string {kRedacted}
+                                   : std::format("{:g}", value));
+  } catch (...) {  // the refusal itself stands without its log line
+  }
+}
+
+bool LinearInterface::accept_live_duals(
+    SolutionPart part, std::span<const double> values) const noexcept
+{
+  bool& unchecked = part == SolutionPart::row_dual ? m_row_dual_unchecked_
+                                                   : m_col_cost_unchecked_;
+  if (!unchecked) {
+    return !m_solution_refused_;
+  }
+  unchecked = false;
+  if (values.data() == nullptr) {
+    return true;  // the backend has none: as before, for the caller to see
+  }
+  const auto bad = first_bad_solution_value(
+      values, solution_value_limit(m_backend_->infinity()));
+  if (bad.has_value()) {
+    refuse_solution(part, *bad, values[*bad]);
+    return false;
+  }
+  return true;
+}
+
+void LinearInterface::accept_backend_solution(bool duals_wanted)
+{
+  m_solution_refused_ = false;
+  m_col_cost_unchecked_ = false;
+  m_row_dual_unchecked_ = false;
+
+  // The live backend's `is_proven_optimal()` / `col_solution()` reflect the
+  // just-completed solve; set before `is_optimal()` drives the fallback
+  // cycle.
+  m_cache_.mark_solution_fresh(/*v=*/true);
+  // Snapshot the primal / dual / reduced-cost vectors into the LI cache, so
+  // all downstream readers go through it (single source of truth; the
+  // plugins keep no parallel copy).
+  populate_solution_cache_post_solve();
+
+  const bool optimal = m_backend_->is_proven_optimal();
+  if (!optimal && !m_backend_->has_mip_incumbent()) {
+    return;  // nothing claimed, nothing to refuse
+  }
+  const double limit = solution_value_limit(m_backend_->infinity());
+  const auto refuse = [this](SolutionPart part, std::size_t index, double value)
+  {
+    refuse_solution(part, index, value);
+    m_cache_.clear_all_solution_vectors();
+    m_cache_.set_is_optimal(/*v=*/false);
+  };
+  const auto vector_ok = [&](SolutionPart part, std::span<const double> values)
+  {
+    if (values.data() == nullptr) {
+      return true;
+    }
+    const auto bad = first_bad_solution_value(values, limit);
+    if (bad.has_value()) {
+      refuse(part, *bad, values[*bad]);
+    }
+    return !bad.has_value();
+  };
+
+  if (const double obj = m_backend_->obj_value();
+      !solution_value_ok(obj, limit))
+  {
+    refuse(SolutionPart::objective, 0, obj);
+    return;
+  }
+  // The snapshot when there is one, else the live vector (which the caller
+  // reads next anyway).
+  const bool cached = m_low_memory_mode_ != LowMemoryMode::off && optimal
+      && m_cache_.is_optimal();
+  const auto ncols = static_cast<std::size_t>(get_numcols());
+  if (!vector_ok(
+          SolutionPart::primal,
+          cached ? m_cache_.col_sol()
+                 : std::span<const double> {m_backend_->col_solution(), ncols}))
+  {
+    return;
+  }
+  if (!optimal || !backend_solved_lp()) {
+    return;  // a MIP has no duals
+  }
+  if (cached) {
+    if (vector_ok(SolutionPart::reduced_cost, m_cache_.col_cost())) {
+      std::ignore = vector_ok(SolutionPart::row_dual, m_cache_.row_dual());
+    }
+    return;
+  }
+  m_col_cost_unchecked_ = true;
+  m_row_dual_unchecked_ = true;
+  if (duals_wanted && !has_finite_duals()) {
+    m_cache_.clear_all_solution_vectors();
+    m_cache_.set_is_optimal(/*v=*/false);
+  }
+}
+
+bool LinearInterface::has_finite_reduced_costs() const
+{
+  if (m_col_cost_unchecked_ && !m_backend_released_) {
+    std::ignore = accept_live_duals(
+        SolutionPart::reduced_cost,
+        {m_backend_->reduced_cost(), static_cast<std::size_t>(get_numcols())});
+  }
+  return !m_solution_refused_ || m_duals_unavailable_;
+}
+
+bool LinearInterface::has_finite_row_duals() const
+{
+  if (m_row_dual_unchecked_ && !m_backend_released_) {
+    std::ignore = accept_live_duals(
+        SolutionPart::row_dual,
+        {m_backend_->row_price(), static_cast<std::size_t>(get_numrows())});
+  }
+  return !m_solution_refused_ || m_duals_unavailable_;
+}
+
+Error LinearInterface::refused_solution_error() const
+{
+  return Error {
+      .code = ErrorCode::SolverError,
+      .message = std::format(
+          "Solver returned an unusable solution for problem: {} status: {}",
+          get_prob_name(),
+          get_status()),
+      .status = get_status(),
+  };
+}
+
+void LinearInterface::capture_best_bound()
+{
+  m_best_bound_.reset();
+  if (m_solution_refused_) {
+    m_relaxed_tolerance_.reset();
+    return;
+  }
+  m_relaxed_tolerance_ = m_backend_->accepted_relaxed_tolerance();
+  // Fixed integers: the bound of a restriction, not of the MIP.  Proven
+  // infeasible / unbounded: there is no optimum to bound.
+  if (m_backend_->mip_fixed() || m_backend_->is_proven_primal_infeasible()
+      || m_backend_->is_proven_dual_infeasible())
+  {
+    return;
+  }
+  const auto raw = m_backend_->best_bound();
+  if (!raw.has_value()) {
+    return;
+  }
+  const bool has_point =
+      m_backend_->is_proven_optimal() || m_backend_->has_mip_incumbent();
+  const auto check = check_solver_bound(
+      raw, has_point ? std::optional {m_backend_->obj_value()} : std::nullopt);
+  if (check.above_objective) {
+    SPDLOG_WARN(
+        "{}: the bound reported by {} is above its own objective "
+        "({:.3g} relative); ignored, the result is published without a bound",
+        m_log_tag_.empty() ? get_prob_name() : m_log_tag_,
+        m_backend_->solver_name(),
+        (raw->value - m_backend_->obj_value())
+            / std::max(1.0, std::abs(m_backend_->obj_value())));
+    return;
+  }
+  m_best_bound_ = check.bound;
+  if (m_best_bound_.has_value()) {
+    m_best_bound_->value *= m_scale_objective_;
+    m_best_bound_->error *= m_scale_objective_;
+  }
+}
+
+LinearInterface::SolutionBound LinearInterface::solution_bound() const
+{
+  SolutionBound out {
+      .best_bound = m_best_bound_,
+      .relaxed_tolerance = m_relaxed_tolerance_,
+  };
+  if (m_last_mip_polish_.bailed) {
+    // The incumbent itself is published; the polish recorded its objective
+    // (the backend may report that of the failed fixed LP).
+    out.objective = m_last_mip_polish_.incumbent_obj;
+  } else if (is_optimal()) {
+    out.objective = get_obj_value();
+  }
+  if (out.best_bound.has_value()) {
+    out.gap = bound_gap(out.objective, out.best_bound->value);
+  }
+  return out;
+}
+
 bool LinearInterface::has_mip_incumbent() const
 {
-  if (m_backend_released_ || m_backend_ == nullptr) {
+  if (m_backend_released_ || m_backend_ == nullptr || m_solution_refused_) {
     return false;
   }
   try {
@@ -1205,6 +1493,10 @@ LinearInterface::polish_mip_at(std::span<const double> values,
   out.fixed_columns = fix->fixed_columns;
   if (fix->bailed) {
     out.bailed = true;
+    if (m_solution_refused_) {
+      // `values` is what the bail put back, not the last solve's point.
+      m_cache_.set_obj_value(incumbent_obj / m_scale_objective_);
+    }
   } else if (fix->fixed_columns > 0) {
     out.polished = true;
     out.polished_obj = get_obj_value();
@@ -1442,6 +1734,9 @@ bool LinearInterface::install_solution(std::span<const double> col_sol_raw,
   // cache from them (`release_backend`).
   m_cache_.mark_solution_fresh(/*v=*/false);
   m_duals_unavailable_ = false;
+  m_solution_refused_ = false;
+  m_col_cost_unchecked_ = false;
+  m_row_dual_unchecked_ = false;
   m_solution_installed_ = true;
   return true;
 }

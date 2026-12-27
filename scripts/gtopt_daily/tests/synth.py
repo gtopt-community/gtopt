@@ -350,6 +350,11 @@ def write_pcp(directory: Path, day: date, n_hours: int = 168) -> Path:
                     "generator": "PCP_ONLY_GEN",
                     "initial_status": 0.0,
                 },
+                {
+                    "uid": 3,
+                    "name": "uc_MACHINE",
+                    "status_sum": [{"commitment": "uc_G_TH"}],
+                },
             ],
             "reservoir_array": [
                 {

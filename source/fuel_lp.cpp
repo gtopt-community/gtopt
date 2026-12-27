@@ -23,6 +23,10 @@
  *   * `Fuel.max_offtake_per_block = true` (per-block, mirrors PLEXOS):
  *       Σ_g (heat_rate · gen · dur_b)  ≤  max_offtake(s) · dur_b / Σ dur
  *
+ *   * `Fuel.max_offtake_day` (independent, one row per day window w):
+ *       Σ_{b∈w} Σ_g (heat_rate · gen · dur_b)
+ *           ≤  Σ_{b∈w} max_offtake_day(b) · dur_b / 24
+ *
  * The symmetric `Fuel.min_offtake` path emits a `≥` floor row with
  * the same LHS shape and an optional `+1` slack column.
  *
@@ -46,6 +50,7 @@
  */
 
 #include <tuple>
+#include <utility>
 
 #include <gtopt/commitment_lp.hpp>
 #include <gtopt/cost_helper.hpp>
@@ -81,6 +86,12 @@ FuelLP::FuelLP(const Fuel& fuel, const InputContext& ic)
           ic, Element::class_name, id(), std::move(object().min_offtake))
     , min_offtake_cost_(
           ic, Element::class_name, id(), std::move(object().min_offtake_cost))
+    , max_offtake_day_(
+          ic, Element::class_name, id(), std::move(object().max_offtake_day))
+    , max_offtake_day_cost_(ic,
+                            Element::class_name,
+                            id(),
+                            std::move(object().max_offtake_day_cost))
 {
 }
 
@@ -90,13 +101,12 @@ namespace
 /// Per-generator (gen_col → coefficient) map indexed by block, built
 /// in one walk over `sc.elements<GeneratorLP>()`.  Used by both the
 /// per-stage SUM path and the per-block path.
-[[nodiscard]] BIndexHolder<std::vector<std::pair<ColIndex, double>>>
-collect_gen_coefficients(const SystemContext& sc,
-                         const FuelLP& this_fuel,
-                         const ScenarioLP& scenario,
-                         const StageLP& stage)
+[[nodiscard]] BurnLegs collect_gen_coefficients(const SystemContext& sc,
+                                                const FuelLP& this_fuel,
+                                                const ScenarioLP& scenario,
+                                                const StageLP& stage)
 {
-  BIndexHolder<std::vector<std::pair<ColIndex, double>>> per_block;
+  BurnLegs per_block;
   const auto stage_uid = stage.uid();
 
   const auto this_fuel_uid = this_fuel.uid();
@@ -171,6 +181,45 @@ collect_gen_coefficients(const SystemContext& sc,
 
 }  // namespace
 
+BurnLegs FuelLP::burn_legs(const SystemContext& sc,
+                           const ScenarioLP& scenario,
+                           const StageLP& stage) const
+{
+  return collect_gen_coefficients(sc, *this, scenario, stage);
+}
+
+void FuelLP::add_day_cap(const ScenarioLP& scenario,
+                         const StageLP& stage,
+                         const BurnLegs& burn,
+                         LinearProblem& lp)
+{
+  if (!max_offtake_day_.has_value()) {
+    return;
+  }
+  auto [rows, slacks] = add_day_cap_rows(
+      {
+          .class_name = Element::class_name.full_name(),
+          .row_name = MaxOfftakeDayName,
+          .slack_name = MaxOfftakeDaySlackName,
+          .uid = uid(),
+          .day_start = fuel().offtake_day_start_hour.value_or(0.0),
+          .cost = param_max_offtake_day_cost(stage.uid()).value_or(0.0),
+      },
+      max_offtake_day_,
+      scenario,
+      stage,
+      burn,
+      lp);
+
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  if (!rows.empty()) {
+    max_offtake_day_rows_[st_key] = std::move(rows);
+  }
+  if (!slacks.empty()) {
+    max_offtake_day_slack_cols_[st_key] = std::move(slacks);
+  }
+}
+
 bool FuelLP::add_to_lp(const SystemContext& sc,
                        const ScenarioLP& scenario,
                        const StageLP& stage,
@@ -197,7 +246,7 @@ bool FuelLP::add_to_lp(const SystemContext& sc,
   // registration.  GeneratorLP runs BEFORE FuelLP in
   // `lp_element_types_t`, so generation_cols_at() is already
   // populated.
-  const auto gen_coefs = collect_gen_coefficients(sc, *this, scenario, stage);
+  const auto gen_coefs = burn_legs(sc, scenario, stage);
   if (gen_coefs.empty()) {
     // No active generators reference this fuel at this stage — neither
     // the cap row nor the floor row would contribute, and the PAMPL
@@ -216,6 +265,8 @@ bool FuelLP::add_to_lp(const SystemContext& sc,
   static constexpr auto ampl_name = Element::class_name.snake_case();
   sc.add_ampl_variable(
       ampl_name, uid(), OfftakeName, scenario, stage, gen_coefs);
+
+  add_day_cap(scenario, stage, gen_coefs, lp);
 
   // ``lp_reduction``: a zero floor (``min_offtake = 0``) is the row
   // ``Σ hr·dur·gen (+ slack) ≥ 0`` over non-negative dispatch — always
@@ -487,7 +538,7 @@ bool FuelLP::add_to_output(OutputContext& out) const
       !max_offtake_rows_.empty() || !max_offtake_block_rows_.empty();
   const bool any_min =
       !min_offtake_rows_.empty() || !min_offtake_block_rows_.empty();
-  if (!any_max && !any_min) {
+  if (!any_max && !any_min && max_offtake_day_rows_.empty()) {
     return true;
   }
 
@@ -500,6 +551,15 @@ bool FuelLP::add_to_output(OutputContext& out) const
   if (!max_offtake_slack_cols_.empty()) {
     out.add_col_sol(cname, MaxOfftakeSlackName, pid, max_offtake_slack_cols_);
     out.add_col_cost(cname, MaxOfftakeSlackName, pid, max_offtake_slack_cols_);
+  }
+  if (!max_offtake_day_rows_.empty()) {
+    out.add_row_dual(cname, MaxOfftakeDayName, pid, max_offtake_day_rows_);
+  }
+  if (!max_offtake_day_slack_cols_.empty()) {
+    out.add_col_sol(
+        cname, MaxOfftakeDaySlackName, pid, max_offtake_day_slack_cols_);
+    out.add_col_cost(
+        cname, MaxOfftakeDaySlackName, pid, max_offtake_day_slack_cols_);
   }
   if (!max_offtake_block_rows_.empty()) {
     // Per-block fuel-offtake cap `Σ hr·dur·gen ≤ cap` — its dual is a

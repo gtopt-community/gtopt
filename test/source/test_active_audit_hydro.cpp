@@ -192,25 +192,30 @@ TEST_CASE("Active audit: turbine inactive in a stage")  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
-    "Active audit: lp_reduction keeps a flow converted by a turbine")
+    "Active audit: lp_reduction keeps the water of a flow-mode turbine")
 {
   // Flow-mode turbine on a fixed-discharge river that also has a
   // junction: hydro ≤ 1 × 30 MW.  Before the fix `lp_reduction` folded
   // the river into the junction RHS, the turbine found no flow column
-  // and closed the hydro generator (all-thermal: 2 × 4000).
+  // and closed the hydro generator (all-thermal: 2 × 4000).  Now the
+  // turbine reads the constant and writes its row as a generation bound.
   const auto json = hydro_audit_json(R"(,
   "turbine_array": [
     { "uid": 1, "name": "tur1", "flow": 1, "generator": 1,
       "production_factor": 1.0 } ])");
   auto full = audit_run(json, 2, audit_options(/*lp_reduction=*/false));
-  auto reduced = audit_run(json, 2, audit_options(/*lp_reduction=*/true));
+  auto reduced_options = audit_options(/*lp_reduction=*/true);
+  reduced_options.method = MethodType::monolithic;  // folds the inflows
+  auto reduced = audit_run(json, 2, reduced_options);
   const double obj_full = full->solve();
   const double obj_reduced = reduced->solve();
   REQUIRE_FALSE(std::isnan(obj_full));
   REQUIRE_FALSE(std::isnan(obj_reduced));
   CHECK(obj_full == doctest::Approx(2 * (150.0 + 1600.0)));
   CHECK(obj_reduced == doctest::Approx(obj_full));
-  CHECK(reduced->census("Flow", 1, Uid {1}).cols == 1);
+  CHECK(full->census("Flow", 1, Uid {1}).cols == 1);
+  CHECK(reduced->census("Flow", 1, Uid {1}).total() == 0);
+  CHECK(reduced->census("Turbine", 1).total() == 0);
 }
 
 TEST_CASE("Active audit: pump inactive in a stage")  // NOLINT

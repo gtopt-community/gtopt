@@ -46,6 +46,7 @@
 
 #pragma once
 
+#include <gtopt/day_cap_lp.hpp>
 #include <gtopt/fuel.hpp>
 #include <gtopt/index_holder.hpp>
 #include <gtopt/object_lp.hpp>
@@ -77,6 +78,11 @@ public:
   /// stream + slack column when softened by a positive ``*_cost``.
   static constexpr std::string_view MinOfftakeName {"min_offtake"};
   static constexpr std::string_view MinOfftakeSlackName {"min_offtake_slack"};
+  /// Daily cap (`Fuel::max_offtake_day`): one row per day window, stored
+  /// under the last block of the day.
+  static constexpr std::string_view MaxOfftakeDayName {"max_offtake_day"};
+  static constexpr std::string_view MaxOfftakeDaySlackName {
+      "max_offtake_day_slack"};
   /// PAMPL accessor for the fuel offtake expression.  Resolves to the
   /// weighted sum ``Σ_g heat_rate_g · dur_b · generation_g[b]`` of
   /// every active consumer's dispatch column — registered as an AMPL
@@ -102,6 +108,14 @@ public:
                                LinearProblem& lp);
 
   [[nodiscard]] bool add_to_output(OutputContext& out) const;
+
+  /// Burn of every active generator on this fuel, block by block
+  /// [fuel unit]: dispatch at the heat rate, the segments of a heat-rate
+  /// curve and the no-load burn.  Read by the caps of this fuel and by the
+  /// fuel groups it belongs to; needs the generator columns.
+  [[nodiscard]] BurnLegs burn_legs(const SystemContext& sc,
+                                   const ScenarioLP& scenario,
+                                   const StageLP& stage) const;
 
   /// @name Parameter accessors (resolved schedules)
   /// @{
@@ -140,9 +154,36 @@ public:
   {
     return min_offtake_cost_.at(s);
   }
+  /// Daily cap of the block [fuel unit/day]; nullopt = no daily cap.
+  [[nodiscard]] auto param_max_offtake_day(StageUid s, BlockUid b) const
+  {
+    return max_offtake_day_.optval(s, b);
+  }
+  [[nodiscard]] auto param_max_offtake_day_cost(StageUid s) const
+  {
+    return max_offtake_day_cost_.at(s);
+  }
   /// @}
 
+  /// Rows and slacks of the daily cap, keyed by the last block of each
+  /// day; empty when `max_offtake_day` is unset.
+  [[nodiscard]] constexpr const auto& max_offtake_day_rows() const noexcept
+  {
+    return max_offtake_day_rows_;
+  }
+  [[nodiscard]] constexpr const auto& max_offtake_day_slack_cols()
+      const noexcept
+  {
+    return max_offtake_day_slack_cols_;
+  }
+
 private:
+  /// Rows of `max_offtake_day` for one (scenario, stage).
+  void add_day_cap(const ScenarioLP& scenario,
+                   const StageLP& stage,
+                   const BurnLegs& burn,
+                   LinearProblem& lp);
+
   OptTBRealSched price_;
   OptTRealSched heat_content_;
   OptTRealSched combustion_ef_;
@@ -151,6 +192,8 @@ private:
   OptTRealSched max_offtake_cost_;
   OptTRealSched min_offtake_;
   OptTRealSched min_offtake_cost_;
+  OptTBRealSched max_offtake_day_;
+  OptTRealSched max_offtake_day_cost_;
 
   /// Per-(scenario, stage) cap row + optional slack column.  Empty
   /// when `max_offtake` is unset for every (scenario, stage), or
@@ -181,6 +224,10 @@ private:
   /// by each block's share of total stage duration.
   STBIndexHolder<RowIndex> min_offtake_block_rows_;
   STBIndexHolder<ColIndex> min_offtake_block_slack_cols_;
+
+  /// Rows and optional slacks of `max_offtake_day`.
+  STBIndexHolder<RowIndex> max_offtake_day_rows_;
+  STBIndexHolder<ColIndex> max_offtake_day_slack_cols_;
 };
 
 /// SingleId-style reference into `Collection<FuelLP>`.  Used by

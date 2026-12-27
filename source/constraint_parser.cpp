@@ -23,6 +23,7 @@
 #include <gtopt/ampl_attribute_aliases.hpp>
 #include <gtopt/block_lp.hpp>
 #include <gtopt/constraint_parser.hpp>
+#include <gtopt/time_windows.hpp>
 
 namespace gtopt
 {
@@ -834,10 +835,11 @@ namespace
       || name == "junction" || name == "flow" || name == "seepage"
       || name == "reserve_provision" || name == "reserve_zone"
       || name == "flow_right" || name == "volume_right"
-      || name == "lng_terminal" || name == "fuel" || name == "emission_zone"
-      || name == "emission_source" || name == "commitment"
-      || name == "simple_commitment" || name == "filtration"
-      || name == "decision_variable"
+      || name == "lng_terminal" || name == "fuel" || name == "fuel_group"
+      || name == "emission_zone" || name == "emission_source"
+      || name == "commitment" || name == "simple_commitment"
+      || name == "filtration" || name == "decision_variable"
+      || name == "flowgate"
       // OperationTable: its outputs are data of the right-hand side.
       || name == "operation_table"
       // Multi-carrier family (hydrogen economy): electrolyser input,
@@ -1124,6 +1126,8 @@ ConstraintExpr ConstraintParser::Parser::parse_constraint()
           "profile");
     }
   }
+
+  check_window_places(result.terms, /*nested=*/false);
 
   // Parse optional for clause
   if (m_current_.type == TokenType::COMMA) {
@@ -1724,6 +1728,14 @@ std::vector<ConstraintTerm> ConstraintParser::Parser::parse_primary()
     };
   }
 
+  // `mean{ idx in window } ...` — the mean over the hours of a window.  Only
+  // with `{`: a param or variable may be called `mean`.
+  if (m_current_.type == TokenType::IDENT && m_current_.value == "mean"
+      && m_lexer_.peek().type == TokenType::LBRACE)
+  {
+    return parse_time_agg_expr();
+  }
+
   // abs(linear_expr) — F5 auto-linearization
   if (m_current_.type == TokenType::IDENT && m_current_.value == "abs") {
     return parse_abs_expr();
@@ -2117,13 +2129,128 @@ ConstraintTerm ConstraintParser::Parser::parse_sum_expr()
   return term;
 }
 
+void ConstraintParser::Parser::parse_time_window(TimeAggRef& agg)
+{
+  constexpr std::string_view hint =
+      "valid windows: stage, day, week, month, rolling(<hours>)";
+  if (m_current_.type != TokenType::IDENT) {
+    error_at_current(std::format("expected a time window, got '{}'",
+                                 m_current_.value.empty() ? "end of input"
+                                                          : m_current_.value),
+                     hint);
+  }
+  if (m_current_.value == "rolling") {
+    advance();
+    expect(TokenType::LPAREN, "write the hours: `rolling(12)`");
+    const auto hours = m_current_.type == TokenType::NUMBER
+        ? number_token_value(m_current_.value)
+        : 0.0;
+    if (!(hours > 0.0) || hours > max_rolling_hours) {
+      error_at_current(
+          std::format("`rolling(...)` needs a number of hours in (0, {}]",
+                      max_rolling_hours),
+          "e.g. `sum{b in rolling(12)} commitment('U1').startup <= 3`");
+    }
+    agg.window = TimeWindow::Rolling;
+    agg.window_hours = hours;
+    advance();
+    expect(TokenType::RPAREN, "write the hours: `rolling(12)`");
+    return;
+  }
+  constexpr auto named = std::to_array<TimeWindow>({
+      TimeWindow::Stage,
+      TimeWindow::Day,
+      TimeWindow::Week,
+      TimeWindow::Month,
+  });
+  const auto* const it =
+      std::ranges::find(named, m_current_.value, time_window_name);
+  if (it == named.end()) {
+    error_at_current(std::format("unknown time window '{}'", m_current_.value),
+                     hint);
+  }
+  agg.window = *it;
+  advance();
+}
+
+void ConstraintParser::Parser::check_window_places(
+    const std::vector<ConstraintTerm>& terms, bool nested) const
+{
+  for (const auto& t : terms) {
+    if (t.time_agg) {
+      if (is_multi_stage_window(t.time_agg->window) && nested) {
+        error_at(t.column > 0 ? t.column - 1 : 0,
+                 std::format("a `{}` window must be a term of the constraint",
+                             time_window_name(t.time_agg->window)),
+                 "it may not be inside abs / min / max / if or another "
+                 "`sum{...}`; use a for(...) clause instead of `if`");
+      }
+      // A `stage` / `day` sum inside a window would count its blocks once
+      // per block of the window.
+      if (is_multi_stage_window(t.time_agg->window)
+          && detail::finest_time_window_in_terms(t.time_agg->inner))
+      {
+        error_at(t.column > 0 ? t.column - 1 : 0,
+                 std::format("a `{}` window cannot hold another time window",
+                             time_window_name(t.time_agg->window)),
+                 "write one `sum{...}` or `mean{...}` per term");
+      }
+      check_window_places(t.time_agg->inner, /*nested=*/true);
+    }
+    if (t.abs_expr) {
+      check_window_places(t.abs_expr->inner, /*nested=*/true);
+    }
+    if (t.minmax_expr) {
+      for (const auto& arg : t.minmax_expr->args) {
+        check_window_places(arg, /*nested=*/true);
+      }
+    }
+    if (t.if_expr) {
+      check_window_places(t.if_expr->then_branch, /*nested=*/true);
+      check_window_places(t.if_expr->else_branch, /*nested=*/true);
+    }
+  }
+  if (nested) {
+    return;
+  }
+  // `week` / `month` write one row per window, at its last block: every
+  // time aggregate of the row must be over the same window.
+  std::optional<TimeWindow> calendar;
+  for (const auto& t : terms) {
+    if (t.time_agg && is_calendar_window(t.time_agg->window)) {
+      calendar = t.time_agg->window;
+    }
+  }
+  if (!calendar) {
+    return;
+  }
+  for (const auto& t : terms) {
+    if ((t.time_agg && t.time_agg->window != *calendar)
+        || (!t.time_agg
+            && detail::finest_time_window_in_terms({
+                t,
+            })))
+    {
+      error_at(t.column > 0 ? t.column - 1 : 0,
+               std::format("a constraint with a `{}` window has one row per "
+                           "{}: it cannot have another time window",
+                           time_window_name(*calendar),
+                           time_window_name(*calendar)),
+               "write one constraint per window");
+    }
+  }
+}
+
 std::vector<ConstraintTerm> ConstraintParser::Parser::parse_time_agg_expr()
 {
-  // Current token is `sum`; the next is `{` (checked by the caller).
+  // Current token is `sum` or `mean`; the next is `{` (checked by the
+  // caller).
   //   sum{ idx in window } [dur[idx] *] inner_expr
+  //   mean{ idx in window } inner_expr
   const auto sum_col = m_current_.start_pos;
-  advance();  // consume `sum`
-  expect(TokenType::LBRACE, "use `sum{ idx in stage|day } ...`");
+  const bool is_mean = m_current_.value == "mean";
+  advance();  // consume `sum` / `mean`
+  expect(TokenType::LBRACE, "use `sum{ idx in stage } ...`");
 
   // Bound index name (e.g. `b`).
   if (m_current_.type != TokenType::IDENT) {
@@ -2146,29 +2273,20 @@ std::vector<ConstraintTerm> ConstraintParser::Parser::parse_time_agg_expr()
   }
   advance();
 
-  // Time window: `stage` | `day`.
-  if (m_current_.type != TokenType::IDENT) {
-    error_at_current(
-        std::format(
-            "expected a time window (`stage` or `day`), got '{}'",
-            m_current_.value.empty() ? "end of input" : m_current_.value),
-        "valid windows: stage, day");
-  }
-  if (m_current_.value == "stage") {
-    agg.window = TimeWindow::Stage;
-  } else if (m_current_.value == "day") {
-    agg.window = TimeWindow::Day;
-  } else {
-    error_at_current(std::format("unknown time window '{}'", m_current_.value),
-                     "valid windows: stage, day");
-  }
-  advance();
+  parse_time_window(agg);
 
   expect(TokenType::RBRACE, "close the index set with '}'");
 
   // Optional `dur[idx] *` prefix → duration (Δt) weighting (energy form).
   // Required for RATE variables (flow [m³/s]) so the time-sum is energy.
-  if (m_current_.type == TokenType::IDENT && m_current_.value == "dur") {
+  if (is_mean) {
+    if (m_current_.type == TokenType::IDENT && m_current_.value == "dur") {
+      error_at_current("`mean{...}` already weights every block by its hours",
+                       "write `mean{b in month} flow('Q').flow`, or "
+                       "`sum{b in month} dur[b] * ...` for the integral");
+    }
+    agg.weight = TimeAggWeight::Mean;
+  } else if (m_current_.type == TokenType::IDENT && m_current_.value == "dur") {
     advance();
     expect(TokenType::LBRACKET, "use `dur[<index>] * ...`");
     if (m_current_.type != TokenType::IDENT) {
@@ -2626,6 +2744,12 @@ IfCondAtom ConstraintParser::Parser::parse_if_cond_atom()
   } else if (m_current_.type == TokenType::IDENT && m_current_.value == "in") {
     atom.op = IfCondAtom::Op::In;
     advance();
+    if (atom.coord == IfCondAtom::Coord::Stage) {
+      atom.stage_kind = parse_stage_kind();
+      if (atom.stage_kind.has_value()) {
+        return atom;
+      }
+    }
     expect(TokenType::LBRACE, "use `in { n1, n2, n1..nN }`");
     while (true) {
       if (m_current_.type != TokenType::NUMBER) {
@@ -2793,7 +2917,11 @@ ConstraintDomain ConstraintParser::Parser::parse_for_clause()
           "use `dim in {1,2,3}` or `dim = 3`");
     }
 
-    auto index_set = parse_index_set();
+    // `stage in chronological` (typical_period, load_blocks): every stage
+    // of that kind, whatever its uid.
+    const auto kind =
+        (dim == "stage") ? parse_stage_kind() : std::optional<StageKind> {};
+    auto index_set = kind.has_value() ? IndexRange {} : parse_index_set();
 
     if (std::ranges::contains(seen_dims, dim)) {
       error_at(dim_col,
@@ -2806,6 +2934,7 @@ ConstraintDomain ConstraintParser::Parser::parse_for_clause()
       domain.scenarios = std::move(index_set);
     } else if (dim == "stage") {
       domain.stages = std::move(index_set);
+      domain.stage_kind = kind;
     } else if (dim == "block") {
       domain.blocks = std::move(index_set);
     } else {
@@ -2856,6 +2985,26 @@ void ConstraintParser::Parser::append_index_range(IndexRange& range,
                          m_max_expansion_),
              "use a smaller range or `all`");
   }
+}
+
+std::optional<StageKind> ConstraintParser::Parser::parse_stage_kind()
+{
+  if (m_current_.type != TokenType::IDENT) {
+    return std::nullopt;
+  }
+  if (m_current_.value == "chronological") {
+    advance();
+    return StageKind::Chronological;
+  }
+  if (m_current_.value == "typical_period") {
+    advance();
+    return StageKind::TypicalPeriod;
+  }
+  if (m_current_.value == "load_blocks") {
+    advance();
+    return StageKind::LoadBlocks;
+  }
+  return std::nullopt;
 }
 
 IndexRange ConstraintParser::Parser::parse_index_set()

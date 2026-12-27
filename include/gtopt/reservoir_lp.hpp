@@ -231,6 +231,8 @@ private:
   std::map<StageUid, EminRampStage> m_emin_ramp_ {};
   OptTRealSched capacity;
   STBIndexHolder<ColIndex> extraction_cols;
+  /// Blocks with fmax = fmin = 0 and no extraction column (`lp_reduction`).
+  ZeroCells zero_cells_;
   WaterTravelRoute m_spill_route_;
   /// Overflow-hull rows (`spill_mode = "overflow"` only).
   STBIndexHolder<RowIndex> spill_overflow_rows;

@@ -109,6 +109,10 @@ class TestResolve:
     def test_models_differ_on_the_differing_items(self):
         differing = {n for n, s in im.ITEMS.items() if s.agreement != s.plp}
         assert differing == {
+            "offtake_requirement",
+            "maule_shortage_price",
+            "maule_undelivered",
+            "maule_canelon_cost",
             "laja_forced_flows",
             "laja_districts",
             "laja_mixed_generation",

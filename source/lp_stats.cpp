@@ -69,7 +69,55 @@ void log_stats_line(std::string_view label, const ScenePhaseLPStats& stats)
   }
 }
 
+/// Ranges of all the LPs as one line.  With more than one LP each end that
+/// moves the global range names its cell.
+void log_ranges_line(const std::vector<ScenePhaseLPStats>& entries)
+{
+  LpRanges all;
+  for (const auto& e : entries) {
+    if (entries.size() == 1) {
+      all.merge(e.ranges);
+      continue;
+    }
+    auto ranges = e.ranges;
+    for (auto* range :
+         {&ranges.matrix, &ranges.cost, &ranges.rhs, &ranges.bounds})
+    {
+      for (auto* end : {&range->min, &range->max}) {
+        end->where += std::format(" s{} p{}", e.scene_uid, e.phase_uid);
+      }
+    }
+    all.merge(ranges);
+  }
+  if (!all.empty()) {
+    SPDLOG_INFO("  LP ranges (scaled, as solved): {}", format_lp_ranges(all));
+  }
+}
+
 }  // namespace
+
+std::string format_lp_ranges(const LpRanges& ranges)
+{
+  std::string out;
+  const auto add = [&out](std::string_view what, const LpRange& range)
+  {
+    if (range.empty()) {
+      return;
+    }
+    out += std::format("{}{} {:.1e} ({}) to {:.1e} ({})",
+                       out.empty() ? "" : "; ",
+                       what,
+                       range.min.value,
+                       range.min.where,
+                       range.max.value,
+                       range.max.where);
+  };
+  add("matrix", ranges.matrix);
+  add("cost", ranges.cost);
+  add("rhs", ranges.rhs);
+  add("bounds", ranges.bounds);
+  return out;
+}
 
 void log_lp_stats_summary(const std::vector<ScenePhaseLPStats>& entries,
                           double ratio_threshold)
@@ -139,6 +187,7 @@ void log_lp_stats_summary(const std::vector<ScenePhaseLPStats>& entries,
           global.coeff_ratio(),
           global.quality_label());
     }
+    log_ranges_line(entries);
     return;
   }
 
@@ -168,6 +217,7 @@ void log_lp_stats_summary(const std::vector<ScenePhaseLPStats>& entries,
         global.quality_label(),
         ratio_threshold);
   }
+  log_ranges_line(entries);
 
   // Show only the worst-case scene/phase.
   const auto& worst =

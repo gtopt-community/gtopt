@@ -1433,7 +1433,12 @@ def widen_extraction_bounds_symmetric(
     loose-but-finite symmetric box keyed off the estimator's magnitude
     (avoids free columns while not cutting feasible operation, and is
     sign-symmetric for solver conditioning).  Reservoirs whose estimator
-    bounds are both absent are left untouched.  Returns
+    bounds are both absent are left untouched.
+
+    Without ``fmax`` the estimator found no bound of the release (an outlet
+    without capacity in the data).  The peak inflow says nothing about it, so
+    ``fmax`` stays unset: a full lake could not deliver the irrigation of a
+    dry month through a cap of twice its inflow.  Returns
     ``{reservoir_name: (fmin, fmax)}`` for the values applied.
     """
     system = planning.get("system")
@@ -1452,8 +1457,9 @@ def widen_extraction_bounds_symmetric(
             continue
         e = max(mags)
         r["fmin"] = -factor * e
-        r["fmax"] = factor * e
-        out[name] = (r["fmin"], r["fmax"])
+        if not _is_absent_bound(r.get("fmax")):
+            r["fmax"] = factor * e
+        out[name] = (r["fmin"], r.get("fmax"))
     return out
 
 

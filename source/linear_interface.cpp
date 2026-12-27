@@ -291,8 +291,8 @@ void LinearInterface::release_backend() noexcept
       // buffers are uninitialised (post-`load_flat`, pre-resolve) and
       // overwriting the cache with them silently corrupts the SDDP
       // forward/backward read surface — which is exactly the bug that
-      // caused a large hydrothermal case compress mode to diverge from `off` mode at
-      // iter ≥1 (zero-padded col_sol propagated via
+      // caused a large hydrothermal case compress mode to diverge from `off`
+      // mode at iter ≥1 (zero-padded col_sol propagated via
       // `propagate_trial_values`).  When `!backend_solution_fresh()`
       // the existing cache is the source of truth — leave it alone.
       if (m_cache_.backend_solution_fresh()) {
@@ -710,6 +710,7 @@ void LinearInterface::copy_lp_stats_from(const FlatLinearProblem& flat_lp)
   m_stats_.min_col = flat_lp.stats_min_col;
   m_stats_.max_col_name = flat_lp.stats_max_col_name;
   m_stats_.min_col_name = flat_lp.stats_min_col_name;
+  m_stats_.ranges = flat_lp.stats_ranges;
   m_stats_.row_type_stats = flat_lp.row_type_stats;
 }
 
@@ -845,8 +846,8 @@ void LinearInterface::apply_post_load_replay(const LpReplayBuffer& source)
   //    Uses the bulk `set_col_bounds_raw` API (one CPXchgbds call
   //    on CPLEX, one HighsLp update on HiGHS) instead of N pairs of
   //    `set_col_lower/upper` virtual dispatches — matters on cases
-  //    with many forward-pass dep_col pins (production a large hydrothermal case).
-  //    The `ReplayGuard` above already makes the bulk call skip the
+  //    with many forward-pass dep_col pins (production a large hydrothermal
+  //    case). The `ReplayGuard` above already makes the bulk call skip the
   //    per-element `set_pending_col_*` re-record path.
   if (const auto& pending = source.pending_col_bounds(); !pending.empty()) {
     const auto n = pending.size();
@@ -1314,6 +1315,10 @@ LinearInterface LinearInterface::clone(CloneKind kind) const
   cloned.m_base_numrows_set_ = m_base_numrows_set_;
   cloned.m_solver_scaling_skip_allowed_ = m_solver_scaling_skip_allowed_;
   cloned.m_log_tag_ = m_log_tag_;
+  // A native clone may copy the source's last solution with the model.
+  cloned.m_solution_refused_ = m_solution_refused_;
+  cloned.m_col_cost_unchecked_ = m_col_cost_unchecked_;
+  cloned.m_row_dual_unchecked_ = m_row_dual_unchecked_;
   // Propagate label-maker configuration so clone-side `add_col` /
   // `add_row` honour the source's `LpNamesLevel`.  Without this the
   // default-constructed LabelMaker silently drops to `LpNamesLevel::none`
@@ -2084,9 +2089,9 @@ ColIndex LinearInterface::add_col(const SparseCol& col)
   // aperture-path `clone_from_flat` consumes this buffer.  Without
   // recording α cols here, `apply_post_load_replay` re-installs cuts
   // that reference an α column index past the snapshot's numcols —
-  // silently corrupt at best, segfault at worst (a large hydrothermal case 2026-05-11).
-  // Throwaway clones (SDDP aperture chunk LP) skip recording — their
-  // replay buffer is never re-applied to any backend.
+  // silently corrupt at best, segfault at worst (a large hydrothermal case
+  // 2026-05-11). Throwaway clones (SDDP aperture chunk LP) skip recording —
+  // their replay buffer is never re-applied to any backend.
   if (!m_replay_.replaying() && !m_is_throwaway_clone_
       && m_snapshot_holder_.has_data())
   {
@@ -4194,8 +4199,8 @@ Index LinearInterface::get_numcols() const
   // reader that observes a null `m_backend_` is guaranteed the cache
   // already carries the right value.  Without the null check this
   // function null-derefed at `m_backend_->get_num_cols()` and crashed
-  // the run on a large hydrothermal case at iter 4 with default `max_async_spread=2`
-  // (full stack trace + bisect: gdb session 2026-05-05).
+  // the run on a large hydrothermal case at iter 4 with default
+  // `max_async_spread=2` (full stack trace + bisect: gdb session 2026-05-05).
   if (m_backend_released_ || !m_backend_) {
     return m_cache_.numcols();
   }
@@ -4403,6 +4408,11 @@ int LinearInterface::get_status() const
   if (m_solution_installed_) {
     return 0;
   }
+  // Refused (`refuse_solution`): the solver failed, whatever it says.  The
+  // MIP incumbent a bailed fixed-integer pass put back is still optimal.
+  if (m_solution_refused_ && !is_optimal()) {
+    return 1;
+  }
   if (m_backend_released_) {
     return m_cache_.is_optimal() ? 0 : -1;
   }
@@ -4553,7 +4563,8 @@ bool LinearInterface::is_optimal() const
     return true;  // `install_solution` (numerical accept)
   }
   if (m_low_memory_mode_ == LowMemoryMode::off) {
-    return m_backend_ != nullptr && m_backend_->is_proven_optimal();
+    return !m_solution_refused_ && m_backend_ != nullptr
+        && m_backend_->is_proven_optimal();
   }
   // Compress/snapshot: the LI-side cached flag is the source of truth.
   // Set inside `populate_solution_cache_post_solve` (eagerly post-solve)
@@ -4590,7 +4601,10 @@ double LinearInterface::get_obj_value_raw() const
   // Re-adding `m_scaling_.obj_constant_raw` here would double-count.  The
   // released-backend cache mirrors the same offset-inclusive value.
   // An installed solution (`install_solution`) carries its own value.
-  return (m_backend_released_ || m_solution_installed_)
+  // A fixed-integer pass that bailed on a refused solution put the MIP
+  // incumbent back; the backend still reports the refused objective.
+  return (m_backend_released_ || m_solution_installed_
+          || (m_solution_refused_ && m_duals_unavailable_))
       ? m_cache_.obj_value()
       : m_backend_->obj_value();
 }

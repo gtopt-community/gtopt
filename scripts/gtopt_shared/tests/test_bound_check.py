@@ -141,6 +141,9 @@ def test_resolver_tables(tmp_path: Path) -> None:
     (tmp_path / "Generator" / "scen.csv").write_text(
         "scenario,stage,block,uid,value\n1,1,1,5,3\n"
     )
+    (tmp_path / "Generator" / "scen2.csv").write_text(
+        "scenario,stage,block,uid,value\n1,1,1,5,3\n2,1,1,5,4\n"
+    )
     (tmp_path / "Generator" / "bad.parquet").write_text("not parquet")
     (tmp_path / "Generator" / "flat.csv").write_text("uid,value\n5,6\n")
     res = BlockResolver(tmp_path, [StageBlocks(uid=1, blocks=[1, 2])], "csv")
@@ -153,7 +156,9 @@ def test_resolver_tables(tmp_path: Path) -> None:
     assert over.source == "file Other/cap"
     assert res.resolve("Generator", "pmax", 6).kind == "unknown"
     assert res.resolve("Generator", "wide", 5).kind == "unknown"
-    assert res.resolve("Generator", "scen", 5).kind == "unknown"
+    # one scenario is read, as the LP does; two give two rows per cell
+    assert res.resolve("Generator", "scen", 5).at(st, 0, 0) == 3.0
+    assert res.resolve("Generator", "scen2", 5).kind == "unknown"
     assert res.resolve("Generator", "bad", 5).kind == "unknown"
     flat = res.resolve("Generator", "flat", 5)
     assert flat.at(st, 0, 1) == 6.0
@@ -366,7 +371,16 @@ def test_demand_line_waterway_reserve() -> None:
             {"uid": 5, "name": "w5", "fmin": 3},
         ],
         reserve_provision_array=[
-            {"uid": 1, "name": "rp", "urmin": 10, "urmax": 5, "drmin": 1, "drmax": 5},
+            {
+                "uid": 1,
+                "name": "rp",
+                "urmin": 10,
+                "urmax": 5,
+                "drmin": 1,
+                "drmax": 5,
+                "output_min": 60,
+                "output_max": 35,
+            },
             {"uid": 2, "name": "rp0"},
         ],
     )
@@ -380,6 +394,7 @@ def test_demand_line_waterway_reserve() -> None:
     assert not any(k.startswith(("w2", "w3", "w5")) for k in inv)
     assert "rp|ReserveProvision.urmin > ReserveProvision.urmax" in inv
     assert "rp|ReserveProvision.drmin > ReserveProvision.drmax" not in inv
+    assert "rp|ReserveProvision.output_min > ReserveProvision.output_max" in inv
 
 
 def test_storage_checks() -> None:

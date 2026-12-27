@@ -345,7 +345,16 @@ private:
     /// Called when the current token is `sum` AND the next is `{`.  Returns
     /// a single `ConstraintTerm` whose `time_agg` holds the inner expression,
     /// window, and per-block weight.
+    /// `mean{ idx in window } inner_expr` is the same with the mean over
+    /// the hours of the window.
     [[nodiscard]] std::vector<ConstraintTerm> parse_time_agg_expr();
+    /// Parse the window of a time aggregate: `stage`, `day`, `week`,
+    /// `month` or `rolling(<hours>)`.
+    void parse_time_window(TimeAggRef& agg);
+    /// Reject a `rolling` / `week` / `month` window that is not a term of
+    /// the row, and `week` / `month` together with another window.
+    void check_window_places(const std::vector<ConstraintTerm>& terms,
+                             bool nested) const;
     /// Parse `abs(linear_expr)` (F5).  Called when the current token is
     /// the `abs` identifier.  Rejects nested `abs(abs(...))`.
     [[nodiscard]] std::vector<ConstraintTerm> parse_abs_expr();
@@ -391,6 +400,11 @@ private:
     [[nodiscard]] SumPredicate parse_one_predicate();
     [[nodiscard]] ConstraintDomain parse_for_clause();
     [[nodiscard]] IndexRange parse_index_set();
+
+    /// `chronological`, `typical_period` or `load_blocks` at the current
+    /// token, consumed;
+    /// empty when the token is anything else.
+    [[nodiscard]] std::optional<StageKind> parse_stage_kind();
     /// Parse the current NUMBER token as an `int` index, rejecting
     /// values outside the `int` range with a parse error.
     [[nodiscard]] int parse_index_value();

@@ -60,3 +60,16 @@ def test_summer_and_overrides_build() -> None:
     planning, _ = build_legacy(load_case("tiny_compressor"), opts)
     assert planning["system"]["name"] == "tiny_compressor_summer_series"
     assert lp_ref.solve(planning).status == 0
+
+
+def test_electric_booster_load_is_a_sink() -> None:
+    """The idle rating of the motor is not unserved load."""
+    planning, meta = build_legacy(
+        load_case("tiny_plant"), BuildOptions(nblocks=1, booster="on")
+    )
+    names = {m["demand"] for m in meta["compressors"].values() if "demand" in m}
+    motors = [d for d in planning["system"]["demand_array"] if d["name"] in names]
+    assert len(motors) == 1
+    assert motors[0]["sink_price"] == 0.0 and "fcost" not in motors[0]
+    sol = lp_ref.solve(planning)
+    assert sol.status == 0

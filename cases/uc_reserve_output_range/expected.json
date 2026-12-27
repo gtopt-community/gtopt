@@ -1,0 +1,38 @@
+{
+  "output_range_off": {
+    "description": "no range: 10 MW of reserve in every block",
+    "objective": 385.0,
+    "checks": [
+      {
+        "file": "ReserveZone/urequirement_sol",
+        "uid": 1,
+        "stage": 1,
+        "sum": 40.0
+      }
+    ]
+  },
+  "output_range_on": {
+    "description": "range 35-60 MW: no reserve at 25 MW of load; g1 at 50 MW in the other blocks",
+    "objective": 2005.0,
+    "checks": [
+      {
+        "file": "ReserveZone/urequirement_sol",
+        "uid": 1,
+        "stage": 1,
+        "sum": 30.0
+      }
+    ]
+  },
+  "output_range_load_blocks": {
+    "description": "load blocks: in block 1 the unit is in the range for 0.6 of the time and gives 6 MW",
+    "objective": 1411.0,
+    "checks": [
+      {
+        "file": "ReserveZone/urequirement_sol",
+        "uid": 1,
+        "stage": 1,
+        "sum": 36.0
+      }
+    ]
+  }
+}

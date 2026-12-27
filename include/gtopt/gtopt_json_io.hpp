@@ -137,8 +137,10 @@ struct PlanningDirectoryPeek
 [[nodiscard]] bool apply_set_options(
     Planning& planning, const std::vector<std::string>& set_options);
 
-/// Load user constraints from external file(s) referenced in planning.
-[[nodiscard]] std::expected<void, std::string> load_user_constraints(
+/// Load user constraints from external file(s) referenced in planning,
+/// with their params, `var` columns and `let` changes.
+/// @return the number of `let` statements applied, else a message.
+[[nodiscard]] std::expected<std::size_t, std::string> load_user_constraints(
     Planning& planning);
 
 }  // namespace gtopt

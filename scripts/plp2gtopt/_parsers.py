@@ -789,16 +789,19 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
             "exchangeable",
         ],
         help=(
-            "SDDP cut sharing mode (default for sddp/cascade: 'multicut'; "
-            "unset for monolithic): "
-            "'multicut' is the PLP-faithful mechanism — each scene-LP "
-            "carries N dedicated future-cost columns (varphi_0..N-1), and "
-            "scenario-s's backward cut is broadcast onto varphi_s in every "
-            "scene-LP, priced at the M4 weight w_r = p_s (the owning "
-            "scene's normalized probability; = 1/N under uniform "
-            "probabilities, matching `plp-agrespd.f:94` source indexing + "
-            "`defprbpd.f:810` 1/N averaging); "
-            "'none' keeps cuts in their originating scene (no sharing); "
+            "SDDP cut sharing mode: how the hydrologies (scenes) share the "
+            "future cost. "
+            "'none' (default for sddp/cascade): every scene keeps its own "
+            "cuts, each one the average over the backward apertures; "
+            "'one_phi': one future-cost variable per phase and every cut "
+            "serves every scene, as in textbook SDDP; valid only when the "
+            "scenes face the same future (else a warning gives the reason); "
+            "'multicut' (default under --legacy-profile cen): one "
+            "future-cost variable per scene, scene s's cuts go to its own "
+            "variable in every scene-LP, priced at the probability of s, "
+            "as PLP does; "
+            "'exchangeable' shares as one_phi, only between scenes proven "
+            "to have the same future; "
             "'markov' (opt-in, EXPERIMENTAL) is Markov-chain SDDP — one "
             "varphi column per Markov state; it additionally requires "
             "'markov_states' (scene-to-state array) and "
@@ -808,7 +811,7 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
             "The legacy broadcast_mean/expected/accumulate/max modes were "
             "REMOVED from gtopt on 2026-07-08 (invalid broadcasts; see "
             "docs/formulation/sddp-cut-validity.md section 7). "
-            "(default: multicut for sddp/cascade)"
+            "(monolithic: not written)"
         ),
     )
     parser.add_argument(
@@ -2230,7 +2233,10 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
         parser,
         "reservoirs that turbine their usable volume in less than one "
         "day: written with daily_cycle = true and no state between "
-        "stages (no eini / efin), and their spill goes to their own "
+        "stages (no efin): every stage starts and ends with the PLP initial "
+        "volume (eini).  Only when the stages are typical days "
+        "(--typical-day-volume) or chronological; else they keep the volume "
+        "state of PLP, with a large warning.  Their spill goes to their own "
         "river (PLP ser_ver) by overflow; 'none' keeps the volume state of every "
         "embalse, as PLP. (default: %(default)s)",
     )

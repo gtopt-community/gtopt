@@ -9,6 +9,9 @@
       "demand_fail_cost": 1000,
       "spill_om_cost": 0
     },
+    "sddp_options": {
+      "cut_sharing_mode": "none"
+    },
     "method": "sddp"
   },
   "simulation": {

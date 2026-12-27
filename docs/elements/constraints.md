@@ -550,8 +550,9 @@ input reference: [input data §3.26](../input-data.md#326-future-cost).
 
 **Formulation**
 
-Variable: the terminal future cost $`\alpha_T \ge 0`$ (one per scene,
-or shared, by `sharing`), added to the objective of the last phase.
+Variable: the terminal future cost $`\alpha_T \ge 0`$ (one per scenario
+of each scene; one per source scene too, by `sharing`), added to the
+objective of the last phase with the scenario's probability.
 Each boundary cut $`k`$ bounds it from below in the end-of-horizon
 state $`x_{i,T}`$ (reservoir volumes, storage levels, state decision
 variables):

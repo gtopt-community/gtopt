@@ -13,7 +13,7 @@ is in memory at a time.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -34,9 +34,14 @@ def open_streams(results_dir: Path, streams: StreamSpec) -> dict[str, Any]:
 
 
 def iter_partitions(
-    datasets: dict[str, Any], streams: StreamSpec, driver: str
+    datasets: dict[str, Any],
+    streams: StreamSpec,
+    driver: str,
+    wanted: Callable[[pd.DataFrame], bool] | None = None,
 ) -> Iterator[dict[str, pd.DataFrame | None]]:
-    """Per partition of *driver*: ``{alias: long frame or None}``."""
+    """Per partition of *driver*: ``{alias: long frame or None}``.  With
+    *wanted*, only the partitions whose *driver* frame it accepts: the
+    other streams of the rest are not read."""
     driver_ds = datasets.get(driver)
     if driver_ds is None:
         return
@@ -44,12 +49,15 @@ def iter_partitions(
         alias: _group_fragments(ds) if ds is not None else {}
         for alias, ds in datasets.items()
     }
+
+    def _read(alias: str, key: str) -> pd.DataFrame | None:
+        frags = groups[alias].get(key)
+        return _read_long(datasets[alias], frags, streams[alias][1]) if frags else None
+
     for key in groups[driver]:
-        frames: dict[str, pd.DataFrame | None] = {}
-        for alias, (_, uids) in streams.items():
-            frags = groups[alias].get(key)
-            ds = datasets[alias]
-            frames[alias] = (
-                _read_long(ds, frags, uids) if ds is not None and frags else None
-            )
-        yield frames
+        first = _read(driver, key)
+        if wanted is not None and (first is None or not wanted(first)):
+            continue
+        yield {
+            alias: first if alias == driver else _read(alias, key) for alias in streams
+        }

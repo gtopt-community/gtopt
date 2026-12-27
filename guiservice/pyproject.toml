@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gtopt-guiservice"
-version = "1.5.0"
+version = "1.5.2"
 description = "gtopt GUI service (Flask web app for case management)"
 requires-python = ">=3.11"
 dependencies = [

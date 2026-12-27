@@ -1,5 +1,8 @@
 {
   "options": {
+    "sddp_options": {
+      "cut_sharing_mode": "none"
+    },
     "method": "sddp",
     "output_format": "csv",
     "output_compression": "uncompressed",

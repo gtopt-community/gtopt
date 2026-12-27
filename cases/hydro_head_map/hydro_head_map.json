@@ -9,6 +9,7 @@
       "demand_fail_cost": 1000.0
     },
     "sddp_options": {
+      "cut_sharing_mode": "none",
       "max_iterations": 30
     }
   },

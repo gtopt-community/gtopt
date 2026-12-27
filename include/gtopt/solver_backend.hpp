@@ -33,6 +33,7 @@
 
 #include <gtopt/basis.hpp>
 #include <gtopt/lp_file_format.hpp>
+#include <gtopt/solver_bound.hpp>
 #include <gtopt/solver_build_info.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_resource.hpp>
@@ -73,8 +74,11 @@ namespace gtopt
  *     entries after it).
  * 31: `SolverOptions::mip_root_diving` and `SolverOptions::basis_lu` (new
  *     fields after `mip_heuristic_effort`, which move every later field).
+ * 32: new virtuals `SolverBackend::best_bound` and
+ *     `SolverBackend::accepted_relaxed_tolerance` (after
+ *     `has_mip_incumbent`; they move the vtable entries after them).
  */
-inline constexpr int k_solver_abi_version = 31;
+inline constexpr int k_solver_abi_version = 32;
 
 /// TEST-ONLY hook: true when the environment variable
 /// `GTOPT_TEST_FORCE_SOS_BAIL=1` is set.  Forces the dual-recovery pass
@@ -1061,6 +1065,39 @@ public:
   /// behaviour (no polish after a non-optimal stop).  Pure-LP backends
   /// never override it.
   [[nodiscard]] virtual bool has_mip_incumbent() const { return false; }
+
+  /// Lower bound of the optimum the last solve gave, in the units of
+  /// `obj_value()` (raw LP units, objective constant included): the best
+  /// bound of a MIP, or the dual objective of an LP solved to optimality.
+  /// Never the primal objective of a point that is not a vertex.  Proven,
+  /// unless `SolverBound::approximate`.
+  ///
+  /// Empty whenever the solver proved nothing: not solved, infeasible or
+  /// unbounded, a failed solve, an LP stopped early, a solution accepted
+  /// at a relaxed tolerance (`accepted_relaxed_tolerance`; cuOpt gives an
+  /// approximate bound from its duals instead), a MIP stopped before its
+  /// first bound.  A MIP stopped later keeps its bound.
+  ///
+  /// It describes the problem of the LAST solve: after
+  /// `fix_mip_and_resolve_duals` that is the fixed-integer LP, whose bound
+  /// is not one of the MIP.  Read it before such a pass and before the
+  /// model is edited (`LinearInterface` does).
+  ///
+  /// Default: empty (a backend that reports no bound).
+  [[nodiscard]] virtual std::optional<SolverBound> best_bound() const
+  {
+    return std::nullopt;
+  }
+
+  /// Whether `is_proven_optimal()` accepted a solution that misses the
+  /// requested tolerances (CPLEX `CPX_STAT_OPTIMAL_INFEAS` under
+  /// `accept_optimal_infeas`, CLP "scaled optimal, unscaled infeasible").
+  /// Empty when the backend cannot tell (the default; cuOpt only says it
+  /// for LPs, and only the gtopt fork from 26.10.1-plx.2 on).
+  [[nodiscard]] virtual std::optional<bool> accepted_relaxed_tolerance() const
+  {
+    return std::nullopt;
+  }
 
   // ---- solver options ----
   // Replaces all #ifdef COIN_USE_* / OSI_EXTENDED blocks.

@@ -115,11 +115,13 @@ def solve(planning: dict) -> Solution:
             )
     fail_default = opts.get("demand_fail_cost", 1000.0)
     for d in sysd["demand_array"]:
-        fc = d.get("fcost", fail_default)
+        # a sink (``sink_price``) has no failure, so no baseline constant
+        sink = d.get("sink_price")
+        fc = d.get("fcost", fail_default) if sink is None else sink
         for b in range(nb):
             lmax = block_value(d["lmax"], b)
             col(("demand", d["name"], b), 0.0, lmax, -fc * durs[b])
-            const += fc * lmax * durs[b]
+            const += fc * lmax * durs[b] if sink is None else 0.0
 
     a_eq, b_eq, eq_tag = [], [], []
     a_ub, b_ub, ub_tag = [], [], []

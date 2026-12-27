@@ -2808,10 +2808,11 @@ TEST_CASE(  // NOLINT
   const auto i_obj = col("obj_value");
   const auto i_scale = col("scale_objective");
   const auto i_status = col("status");
-  // Appended columns never reorder older ones: scale_objective stays
-  // right after infeasible_count, ahead of the later build columns.
+  // New columns never reorder older ones: scale_objective stays right
+  // after infeasible_count, then the bound columns, then the build columns.
   CHECK(i_scale == col("infeasible_count") + 1);
-  CHECK(col("gtopt_version") == i_scale + 1);
+  CHECK(col("best_bound") == i_scale + 1);
+  CHECK(col("gtopt_version") == col("relaxed_tolerance") + 1);
   CHECK(col("gtopt_revision") == h1.size() - 1);
 
   REQUIRE(rows1.size() == 6);

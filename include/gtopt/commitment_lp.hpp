@@ -48,6 +48,9 @@ struct CommitmentCrossPeriod
   double hours {0.0};  ///< real period length [h]
   StageUid stage_uid;  ///< stage of the period (row labels)
   BlockUid buid;  ///< its representative block (row labels)
+  /// Hot / warm / cold start columns of the period; set only with
+  /// minimum up times by start type.
+  std::optional<std::array<ColIndex, 3>> start_type_cols {};
 };
 /// What a (scenario, stage) of a commitment leaves to the next stage of
 /// the phase: written by the stage's `add_to_lp`, read by the next one's.
@@ -134,6 +137,11 @@ public:
   static constexpr std::string_view WarmStartName {"warm_start"};
   static constexpr std::string_view ColdStartName {"cold_start"};
   static constexpr std::string_view StartupTypeName {"startup_type"};
+  /// Rows that forbid a start type warmer data rule out (minimum up times
+  /// by start type only): no cold start after a stop less than
+  /// `cold_start_time` hours before, no warm one after a stop less than
+  /// `hot_start_time` hours before.
+  static constexpr std::string_view StartupTypeGuardName {"startup_type_guard"};
   static constexpr std::string_view MaxStartsName {"max_starts"};
   static constexpr std::string_view MinStartsName {"min_starts"};
   /// power_based: total power at the end of each block [MW]
@@ -151,6 +159,8 @@ public:
   static constexpr std::string_view GenerationName {"generation"};
   static constexpr std::string_view AggregateName {"aggregate"};
   static constexpr std::string_view MemberShareName {"member_share"};
+  /// `Commitment.status_sum`: sum_c coefficient_c * u_c - u = 0.
+  static constexpr std::string_view StatusSumName {"status_sum"};
   static constexpr std::string_view MemberStartupName {"member_startup"};
   /// McCormick upper rows of the member start: s_k <= u_k, s_k <= v.
   static constexpr std::string_view MemberStartupUName {"member_startup_u"};
@@ -179,12 +189,37 @@ public:
   }
 
   /// True when this commitment gates a single Generator (false: a
-  /// Demand, e.g. a battery charge mode, or a configuration commitment).
+  /// Demand, e.g. a battery charge mode, a configuration commitment or a
+  /// machine commitment).
   /// The member status elements of a configuration
   /// (`expand_commitment_members`) do gate their generator.
   [[nodiscard]] constexpr bool targets_generator() const noexcept
   {
-    return !targets_demand_ && !is_configuration_;
+    return !targets_demand_ && !is_configuration_ && !is_machine_;
+  }
+
+  /// True for a machine commitment (`status_sum` without a target): it
+  /// has a status, starts and shutdowns but gates no output.
+  [[nodiscard]] constexpr bool is_machine() const noexcept
+  {
+    return is_machine_;
+  }
+
+  /// True when the commitment gates a Demand (a battery charge mode).
+  [[nodiscard]] constexpr bool targets_demand() const noexcept
+  {
+    return targets_demand_;
+  }
+
+  /// Row `sum_c coefficient_c * u_c - u = 0` (`Commitment.status_sum`) of
+  /// block @p buid; a run of blocks with the same status columns has one
+  /// row, at its first block.
+  [[nodiscard]] std::optional<RowIndex> lookup_status_sum_row(
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      BlockUid buid) const noexcept
+  {
+    return lookup_inner(status_sum_rows_, scenario, stage, buid);
   }
 
   /// True for a configuration commitment (`Commitment.members`): its
@@ -320,6 +355,31 @@ public:
   {
     const auto it = shutdown_cols_.find({scenario.uid(), stage.uid()});
     return it != shutdown_cols_.end() ? &it->second : nullptr;
+  }
+
+  /// Hot / warm / cold start columns (in this order) of the commitment
+  /// period whose first block is @p buid; nullopt when the unit has no
+  /// start types there (no tier costs, no minimum up time by type).
+  [[nodiscard]] std::optional<std::array<ColIndex, 3>> lookup_start_type_cols(
+      const ScenarioLP& scenario, const StageLP& stage, BlockUid buid) const
+  {
+    const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+    std::array<ColIndex, 3> out {};
+    std::size_t k = 0;
+    for (const auto* cols :
+         {&hot_start_cols_, &warm_start_cols_, &cold_start_cols_})
+    {
+      const auto it = cols->find(st_key);
+      if (it == cols->end()) {
+        return std::nullopt;
+      }
+      const auto col = it->second.find(buid);
+      if (col == it->second.end()) {
+        return std::nullopt;
+      }
+      out.at(k++) = col->second;
+    }
+    return out;
   }
 
   /// Per-node ramp-up (C4) rows for a (scenario, stage), keyed by block
@@ -484,6 +544,19 @@ private:
 
   bool targets_demand_ {false};
   bool is_configuration_ {false};
+  bool is_machine_ {false};
+  /// `Commitment.status_sum`: the commitments of the terms and their
+  /// coefficients, resolved at the first add_to_lp.
+  std::vector<std::pair<ElementIndex<CommitmentLP>, double>> status_terms_;
+  STBIndexHolder<RowIndex> status_sum_rows_;
+  /// Rows `sum_c coefficient_c * u_c - u = 0` of one stage.  A block
+  /// without a status in @p block_ucol (the unit is out of service) keeps
+  /// the terms at 0.
+  void add_status_sum_rows(const SystemContext& sc,
+                           const ScenarioLP& scenario,
+                           const StageLP& stage,
+                           LinearProblem& lp,
+                           const BIndexHolder<ColIndex>& block_ucol);
   /// Configuration commitment: positions of its member status elements
   /// in the CommitmentLP collection, resolved at the first add_to_lp.
   std::vector<std::size_t> member_pos_;
@@ -620,6 +693,9 @@ private:
   OptTBRealSched wear_load_cost_;
 
   STBIndexHolder<ColIndex> status_cols_;
+  /// Blocks of a unit without dispatch columns (`lp_reduction`): off.
+  ZeroCells zero_status_;
+  ZeroCells zero_transitions_;
   STBIndexHolder<ColIndex> block_status_cols_;  ///< every block → its u
   /// Prohibited-zone band envelope rows (see `lookup_zone_upper_row`).
   STBIndexHolder<RowIndex> zone_upper_rows_;
@@ -672,6 +748,36 @@ private:
                             bool cyclic,
                             double min_up_hours,
                             double min_down_hours);
+  /// One look-back period of a start: its real length and stop column.
+  struct StartLookBack
+  {
+    double hours {0.0};
+    std::optional<ColIndex> wcol {};
+  };
+  /// Minimum up times by start type: the rows that make the type of the
+  /// start in period @p rep_buid exact.  @p back holds the periods before
+  /// it (nearest first) that end up less than `cold_start_time` hours
+  /// before the start, the first @p hot_periods of them less than
+  /// `hot_start_time`.
+  void add_startup_type_guards(const ScenarioLP& scenario,
+                               const StageLP& stage,
+                               LinearProblem& lp,
+                               BlockUid rep_buid,
+                               const std::array<ColIndex, 3>& type_cols,
+                               std::span<const StartLookBack> back,
+                               std::size_t hot_periods);
+  /// Minimum up times by start type (C6 by type): for every period p, the
+  /// starts of type k in the last `min_up_times()[k]` hours <= u_p.
+  /// @p history = the earlier linked stages' periods (may be empty).
+  /// Also hands this stage's type columns to its cross-stage tail.
+  void add_min_up_by_type_rows(const ScenarioLP& scenario,
+                               const StageLP& stage,
+                               LinearProblem& lp,
+                               std::span<const size_t> period_starts,
+                               std::span<const double> period_real,
+                               const BIndexHolder<ColIndex>& ucols,
+                               std::span<const CommitmentCrossPeriod> history,
+                               bool cyclic);
   /// Min up / down carry-over window [h] still to enforce from the start
   /// of @p stage (`Commitment::initial_carry_hours` at the horizon start,
   /// the linked predecessor's `carry_left` after it, 0 otherwise).

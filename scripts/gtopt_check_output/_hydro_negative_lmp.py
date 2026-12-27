@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 """Hydro plants at a negative bus price: forced generation and spill.
 
-A negative bus price (``Bus/balance_dual`` ``λ < −tol``) at a hydro plant
+A negative bus price (``Bus/balance_dual`` see :mod:`._price_tol`) at a hydro plant
 means the LP would pay to take energy away from that bus.  Two hydro
 symptoms follow, both reported per turbine:
 
@@ -31,16 +31,16 @@ from pathlib import Path
 
 import pandas as pd
 
-from ._loss_exposure import _STB, _bus_uid_map, _resolve_bus
+from ._loss_exposure import _STB
+from ._loss_model import bus_uid_map, resolve_bus
 from ._negative_dual_attribution import _ref_map
 from ._partitions import StreamSpec, iter_partitions, open_streams
-from ._reader import get_block_durations
+from ._price_tol import PriceTol
+from ._reader import BlockWeights, row_weights
 
 CHECK_ID = "hydro_negative_lmp"
 STATUS_PREFIX = "hydro at negative price: "
 
-#: ``λ < −tol`` threshold for a negative price [$/MWh].
-DEFAULT_DUAL_TOL = 1e-6
 #: Generation [MW] / drain [m³/s] below this is zero.
 DEFAULT_ABS_TOL = 1e-3
 #: Turbines listed in the report.
@@ -75,6 +75,9 @@ class _Acc:
 class _State:
     turbines: dict[int, _Acc] = field(default_factory=dict)
     has_drain: bool = False
+    #: Totals, each junction counted once per block.
+    spill_hm3: float = 0.0
+    spill_cells: int = 0
 
 
 def resolve_turbines(planning: dict) -> dict[int, TurbineSpec]:
@@ -82,10 +85,10 @@ def resolve_turbines(planning: dict) -> dict[int, TurbineSpec]:
     junction (``junction_a``, else the ``waterway``'s ``junction_a``).
     Turbines whose generator or bus cannot be resolved are skipped."""
     system = planning.get("system", {}) or {}
-    buses = _bus_uid_map(planning)
+    buses = bus_uid_map(planning)
     gens = system.get("generator_array", []) or []
     gen_ref = _ref_map(gens)
-    gen_bus = {int(g.get("uid", 0)): _resolve_bus(g.get("bus"), buses) for g in gens}
+    gen_bus = {int(g.get("uid", 0)): resolve_bus(g.get("bus"), buses) for g in gens}
     junction_ref = _ref_map(system.get("junction_array", []) or [])
     waterways = system.get("waterway_array", []) or []
     ww_ref = _ref_map(waterways)
@@ -157,14 +160,16 @@ def _fold_partition(  # pylint: disable=too-many-arguments,too-many-positional-a
     specs: dict[int, TurbineSpec],
     res_of: dict[int, list[int]],
     durations: dict[int, float],
-    tols: tuple[float, float],
+    tols: tuple[PriceTol, float],
     state: _State,
 ) -> None:
-    dual_tol, abs_tol = tols
+    price_tol, abs_tol = tols
     dual = frames.get("dual")
     if dual is None:
         return
-    neg = dual[dual["value"] < -dual_tol].rename(columns={"uid": "bus", "value": "lam"})
+    neg = dual[dual["value"] < -price_tol.limit(dual)].rename(
+        columns={"uid": "bus", "value": "lam"}
+    )
     if neg.empty:
         return
     turb = pd.DataFrame(
@@ -198,17 +203,22 @@ def _fold_partition(  # pylint: disable=too-many-arguments,too-many-positional-a
         grid["drain"] = 0.0
     grid["drain"] = grid["drain"].fillna(0.0)
     grid["h"] = grid["block"].map(durations).fillna(1.0)
+    grid["w"] = row_weights(grid, durations)
+    # Turbines that share a junction share its spill.
+    spills = grid[grid["drain"] > abs_tol].drop_duplicates([*_STB, "junction"])
+    state.spill_cells += len(spills)
+    state.spill_hm3 += float((spills["drain"] * spills["w"]).sum() * HM3_PER_M3S_HOUR)
     for uid, rows in grid.groupby("turbine"):
         acc = state.turbines.setdefault(int(str(uid)), _Acc())
         acc.neg_cells += len(rows)
         acc.neg_hours += float(rows["h"].sum())
         gen_on = rows["mw"] > abs_tol
         acc.gen_cells += int(gen_on.sum())
-        acc.gen_mwh += float((rows["mw"] * rows["h"]).where(gen_on, 0.0).sum())
+        acc.gen_mwh += float((rows["mw"] * rows["w"]).where(gen_on, 0.0).sum())
         spill_on = rows["drain"] > abs_tol
         acc.spill_cells += int(spill_on.sum())
         acc.spill_hm3 += float(
-            (rows["drain"] * rows["h"] * HM3_PER_M3S_HOUR).where(spill_on, 0.0).sum()
+            (rows["drain"] * rows["w"] * HM3_PER_M3S_HOUR).where(spill_on, 0.0).sum()
         )
         acc.worst_lambda = min(acc.worst_lambda, float(rows["lam"].min()))
 
@@ -221,7 +231,7 @@ def compute_hydro_negative_lmp(
     results_dir: Path,
     planning: dict,
     *,
-    dual_tol: float = DEFAULT_DUAL_TOL,
+    dual_tol: float | None = None,
     abs_tol: float = DEFAULT_ABS_TOL,
     top_n: int = DEFAULT_TOP_N,
 ) -> dict:
@@ -246,10 +256,18 @@ def compute_hydro_negative_lmp(
     datasets = open_streams(results_dir, streams)
     if datasets["dual"] is None:
         return _not_available("Bus/balance_dual not written")
-    durations = get_block_durations(planning)
+    durations = BlockWeights(planning)
     state = _State()
-    for frames in iter_partitions(datasets, streams, "dual"):
-        _fold_partition(frames, specs, res_of, durations, (dual_tol, abs_tol), state)
+    tol = PriceTol(planning, dual_tol)
+    for frames in iter_partitions(datasets, streams, "dual", tol.any_negative):
+        _fold_partition(
+            frames,
+            specs,
+            res_of,
+            durations,
+            (tol, abs_tol),
+            state,
+        )
     return _summarise(state, specs, top_n)
 
 
@@ -257,9 +275,9 @@ def _summarise(state: _State, specs: dict[int, TurbineSpec], top_n: int) -> dict
     accs = state.turbines
     neg_cells = sum(a.neg_cells for a in accs.values())
     gen_mwh = sum(a.gen_mwh for a in accs.values())
-    spill_hm3 = sum(a.spill_hm3 for a in accs.values())
+    spill_hm3 = state.spill_hm3
     gen_cells = sum(a.gen_cells for a in accs.values())
-    spill_cells = sum(a.spill_cells for a in accs.values())
+    spill_cells = state.spill_cells
     ranked = sorted(
         accs.items(), key=lambda ua: (-ua[1].gen_mwh, -ua[1].spill_hm3, ua[0])
     )
@@ -292,7 +310,7 @@ def _summarise(state: _State, specs: dict[int, TurbineSpec], top_n: int) -> dict
         message = (
             f"WARN ({len(accs)} turbine(s), {neg_cells} turbine-block(s) at a "
             f"negative price: {gen_mwh:.3f} MWh generated in {gen_cells}, "
-            f"{spill_hm3:.4f} hm3 spilled in {spill_cells})"
+            f"{spill_hm3:.4f} hm3 spilled in {spill_cells} junction-block(s))"
         )
     return {
         "status": status,
@@ -319,6 +337,7 @@ def format_hydro_lines(stats: dict) -> list[str]:
             f"{row['negative_price_cells']} block(s) at a negative price "
             f"(lowest {row['worst_lambda']:.4g} USD/MWh), "
             f"{row['generation_mwh']:.3f} MWh generated, "
-            f"{row['spill_hm3']:.4f} hm3 spilled"
+            f"{row['spill_hm3']:.4f} hm3 spilled "
+            "at its junction"
         )
     return lines

@@ -107,6 +107,8 @@ private:
   OptTRealSched min_energy_cost_;
 
   STBIndexHolder<ColIndex> load_cols_;
+  /// Blocks with lmax = 0 and no load column (`lp_reduction`).
+  ZeroCells zero_cells_;
   STIndexHolder<RowIndex> min_energy_rows_;
   STIndexHolder<RowIndex> max_energy_rows_;
   STIndexHolder<ColIndex> min_energy_slack_cols_;

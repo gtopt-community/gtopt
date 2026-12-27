@@ -11,7 +11,9 @@ Everything is computed in one streaming pass over ``Bus/balance_dual``
 (pyarrow record batches; the wide table is never materialised):
 
 * cells: (bus, time cell) pairs with a non-null dual; a time cell is one
-  ``(scenario, stage, block)``.  ``negative`` means ``dual < -tol``.
+  ``(scenario, stage, block)``.  ``negative`` means below the limit of
+  :mod:`._price_tol`: the noise and small negative prices are counted
+  apart (``small_prices``).  A fixed ``tol`` replaces that limit.
 * bus-hours: the same counts weighted by the block duration from the
   planning JSON; without a ``block_array`` the weights are 1 and the
   share is reported as unweighted.
@@ -38,18 +40,20 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 
+from ._price_tol import PriceTol, SmallPrices, small_prices_line
 from ._reader import (
     _scan_batches,
     dataset_layout,
     dataset_uid_cols,
     get_block_durations,
+    map_ints,
     open_dataset,
 )
 
-#: Default ``dual < -tol`` threshold ($/MWh).
-DEFAULT_NEG_DUAL_TOL = 1e-6
 #: Default WARNING threshold: share of bus-hours with a negative dual.
 #: ``0`` = ANY negative bus-hour warns (every negative LMP is visible).
 DEFAULT_NEG_DUAL_WARN_SHARE = 0.0
@@ -143,12 +147,14 @@ def _hist_quantile(hist: np.ndarray, q: float) -> float:
     return float(10.0 ** (_LOG_LO + (k + 0.5) / _BINS_PER_DECADE))
 
 
-def _weights(block_arr: pa.Array, durations: dict[int, float]) -> np.ndarray:
-    blocks = block_arr.to_pylist()
-    return np.asarray(
-        [durations.get(b if b is not None else 0, 1.0) for b in blocks],
-        dtype=np.float64,
-    )
+def _ints(column: Any) -> np.ndarray:
+    """Integer column as int64 (a null reads as 0)."""
+    return pc.fill_null(column, 0).to_numpy(zero_copy_only=False).astype(np.int64)
+
+
+def _keys(frame: pd.DataFrame, cols: list[str]) -> list[tuple]:
+    """The rows of *cols* as tuples of int."""
+    return list(zip(*(frame[c].tolist() for c in cols)))
 
 
 def _group_cols(names: list[str]) -> list[str]:
@@ -165,7 +171,11 @@ def _cell_at(batch: Any, row: int, uid: int) -> tuple:
 
 
 def _scan_wide(
-    dataset: Any, durations: dict[int, float], tol: float, acc: _Acc, exact_cap: int
+    dataset: Any,
+    durations: dict[int, float],
+    small: SmallPrices,
+    acc: _Acc,
+    exact_cap: int,
 ) -> None:
     cols = dataset_uid_cols(dataset)
     names = list(dataset.schema.names)
@@ -174,17 +184,19 @@ def _scan_wide(
     for batch in _scan_batches(dataset, cols + extra):
         nrows = batch.num_rows
         w = (
-            _weights(batch["block"], durations)
+            map_ints(batch["block"], durations, 1.0)
             if "block" in extra
             else np.ones(nrows, np.float64)
         )
+        limit = small.tol.limit(batch)
         row_any = np.zeros(nrows, dtype=bool)
         row_cells = np.zeros(nrows, dtype=np.float64)
         row_neg = np.zeros(nrows, dtype=np.float64)
         for col in cols:
             vals = batch[col].cast(pa.float64()).to_numpy(zero_copy_only=False)
             valid = ~np.isnan(vals)
-            neg = valid & (vals < -tol)
+            neg = valid & (vals < -limit)
+            small.add(vals, batch, w)
             row_cells += valid
             row_neg += neg
             row_any |= neg
@@ -231,7 +243,7 @@ def _scan_wide(
 def _scan_long(
     dataset: Any,
     durations: dict[int, float],
-    tol: float,
+    small: SmallPrices,
     acc: _Acc,
     exact_cap: int,
     planning_buses: set[int],
@@ -245,49 +257,53 @@ def _scan_long(
     time_w: dict[tuple, float] = {}
     time_neg: set[tuple] = set()
     for batch in _scan_batches(dataset, [*tcols, "uid", "value"]):
-        vals = batch["value"].cast(pa.float64()).to_numpy(zero_copy_only=False)
-        uids = batch["uid"]
-        for uid in uids.unique().to_pylist():
+        frame = pd.DataFrame(
+            {
+                **{c: _ints(batch[c]) for c in [*tcols, "uid"]},
+                "v": batch["value"].cast(pa.float64()).to_numpy(zero_copy_only=False),
+            }
+        )
+        frame["w"] = map_ints(frame["block"], durations, 1.0)
+        for uid in frame["uid"].unique():
             acc.bus(int(uid))
-        distinct = pa.table({c: batch[c] for c in tcols}).group_by(tcols).aggregate([])
-        dkeys = list(zip(*(distinct[c].to_pylist() for c in tcols)))
-        dw = _weights(distinct["block"], durations)
-        for key, wt in zip(dkeys, dw):
+        distinct = frame.drop_duplicates(subset=tcols)
+        for key, wt in zip(_keys(distinct, tcols), distinct["w"]):
             time_w.setdefault(key, float(wt))
-        neg = ~np.isnan(vals) & (vals < -tol)
-        neg_idx = pa.array(np.flatnonzero(neg))
-        neg_uids = uids.take(neg_idx).to_pylist()
-        neg_blocks = batch["block"].take(neg_idx)
-        neg_w = _weights(neg_blocks, durations)
-        neg_keys = list(zip(*(batch[c].take(neg_idx).to_pylist() for c in tcols)))
-        neg_vals = vals[neg]
-        present = ~np.isnan(vals)
-        if present.any():
-            # zero rows may be dropped: they add nothing to the sum
-            all_w = _weights(batch["block"].filter(pa.array(present)), durations)
-            acc.all_sum_w += float((vals[present] * all_w).sum())
-        acc.neg_sum_w += float((neg_vals * neg_w).sum())
-        if neg_vals.size:
-            i = int(np.argmin(neg_vals))
-            at = dict(zip(tcols, neg_keys[i]))
-            acc.note_min(
-                float(neg_vals[i]),
-                (
-                    int(neg_uids[i]),
-                    at.get("scenario"),
-                    at.get("stage"),
-                    at.get("block"),
+        # zero rows may be dropped: they add nothing to the sum
+        acc.all_sum_w += float((frame["v"] * frame["w"]).sum())
+        neg = frame[frame["v"] < -small.tol.limit(frame)]
+        small.add(frame["v"].to_numpy(), frame, frame["w"].to_numpy())
+        if neg.empty:
+            continue
+        acc.neg_sum_w += float((neg["v"] * neg["w"]).sum())
+        low = neg.loc[neg["v"].idxmin()]
+        acc.note_min(
+            float(low["v"]),
+            (
+                int(low["uid"]),
+                *(
+                    int(low[c]) if c in tcols else None
+                    for c in ("scenario", "stage", "block")
                 ),
+            ),
+        )
+        for row in (
+            neg.groupby("uid")
+            .agg(n=("v", "size"), w=("w", "sum"), low=("v", "min"))
+            .itertuples()
+        ):
+            bus = acc.bus(int(row.Index))
+            bus.neg_cells += int(row.n)
+            bus.neg_hours += float(row.w)
+            bus.min_dual = min(bus.min_dual, float(row.low))
+        time_neg.update(_keys(neg.drop_duplicates(subset=tcols), tcols))
+        if gcols:
+            sums = neg.groupby(gcols, as_index=False).agg(
+                n=("v", "size"), w=("w", "sum")
             )
-        for uid, key, wt, val in zip(neg_uids, neg_keys, neg_w, neg_vals):
-            bus = acc.bus(int(uid))
-            bus.neg_cells += 1
-            bus.neg_hours += float(wt)
-            bus.min_dual = min(bus.min_dual, float(val))
-            time_neg.add(key)
-            if gidx:
-                acc.add_group(tuple(key[j] for j in gidx), (0.0, 0.0, 1.0, float(wt)))
-        acc.add_neg_values(vals[neg], exact_cap)
+            for key, n_neg, wt in zip(_keys(sums, gcols), sums["n"], sums["w"]):
+                acc.add_group(key, (0.0, 0.0, float(n_neg), float(wt)))
+        acc.add_neg_values(neg["v"].to_numpy(), exact_cap)
     for uid in planning_buses:
         acc.bus(uid)
     n_bus = len(acc.buses)
@@ -311,7 +327,7 @@ def compute_negative_dual_stats(
     results_dir: Path,
     planning: dict,
     *,
-    tol: float = DEFAULT_NEG_DUAL_TOL,
+    tol: float | None = None,
     top_n: int = DEFAULT_NEG_DUAL_TOP_N,
     exact_cap: int = DEFAULT_EXACT_CAP,
 ) -> dict | None:
@@ -323,6 +339,7 @@ def compute_negative_dual_stats(
     dataset = open_dataset(results_dir, "Bus/balance_dual")
     if dataset is None:
         return None
+    small = SmallPrices(PriceTol(planning, tol))
     durations = get_block_durations(planning)
     weighted = bool(durations)
     bus_rows = planning.get("system", {}).get("bus_array", []) or []
@@ -334,9 +351,9 @@ def compute_negative_dual_stats(
     acc = _Acc()
     layout = dataset_layout(dataset)
     if layout == "long":
-        _scan_long(dataset, durations, tol, acc, exact_cap, set(names))
+        _scan_long(dataset, durations, small, acc, exact_cap, set(names))
     else:
-        _scan_wide(dataset, durations, tol, acc, exact_cap)
+        _scan_wide(dataset, durations, small, acc, exact_cap)
 
     cells = sum(b.cells for b in acc.buses.values())
     if cells == 0:
@@ -403,6 +420,8 @@ def compute_negative_dual_stats(
     return {
         "layout": layout,
         "tol": tol,
+        "limit": small.tol.text,
+        "small_prices": small.summary(),
         "weighted": weighted,
         "mean_lmp": acc.all_sum_w / hours if hours > 0 else 0.0,
         "neg_mean_lmp": acc.neg_sum_w / neg_hours if neg_hours > 0 else None,
@@ -463,6 +482,8 @@ def format_negative_dual_lines(
             f"p50={mag['p50']:.4g}, p95={mag['p95']:.4g} $/MWh "
             f"({mag['quantile_method']} quantiles of |dual|)"
         )
+    if stats.get("small_prices"):
+        lines.append(small_prices_line(stats["small_prices"], aggregate_only))
     if stats["top_buses"]:
         lines.append(f"top {len(stats['top_buses'])} bus(es) by % of hours negative:")
         for bus in stats["top_buses"]:
@@ -522,9 +543,9 @@ def status_line(
     thr = 100.0 * warn_share
     share = stats["pct_hours"]
     basis = "bus-hours" if stats["weighted"] else "bus-blocks (unweighted)"
-    tol = stats["tol"]
+    limit = stats["limit"]
     if stats["neg_cells"] == 0:
-        return "INFO", f"negative duals: OK (none below -{tol:g} in {basis})"
+        return "INFO", f"negative duals: OK (none below {limit} in {basis})"
     if is_warning(stats, warn_share):
         mag = stats.get("magnitude") or {}
         if aggregate_only:
@@ -533,13 +554,13 @@ def status_line(
             low = f"; min LMP {mag['min']:.4g} $/MWh{_where_text(mag)}" if mag else ""
         return (
             "WARNING",
-            f"negative duals: WARN ({share:.2f}% of {basis} below -{tol:g}; "
+            f"negative duals: WARN ({share:.2f}% of {basis} below {limit}; "
             f"{stats['neg_cells']} bus-block(s) at {stats['neg_buses']} "
             f"bus(es){low}; threshold {thr:g}%)",
         )
     return (
         "INFO",
-        f"negative duals: OK ({share:.2f}% of {basis} below -{tol:g}, "
+        f"negative duals: OK ({share:.2f}% of {basis} below {limit}, "
         f"threshold {thr:g}%)",
     )
 

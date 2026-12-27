@@ -105,7 +105,19 @@ class Outcome:
 
 def _gap_text(status: dict[str, Any]) -> str:
     gap = status.get("gap")
-    return f"gap {100.0 * gap:.3g}%" if isinstance(gap, (int, float)) else ""
+    if isinstance(gap, (int, float)):
+        return f"gap {100.0 * gap:.3g}%"
+    # Monolithic: the worst gap to the lower bound of each cell.
+    cells = status.get("solve_bounds") or []
+    gaps = [c.get("gap") for c in cells if isinstance(c, dict)]
+    known = [g for g in gaps if isinstance(g, (int, float))]
+    if not known:
+        return ""
+    approx = any(isinstance(c, dict) and c.get("approximate") for c in cells)
+    kind = "approximate bound" if approx else "proven bound"
+    text = f"gap to the {kind} {100.0 * max(known):.3g}%"
+    missing = len(cells) - len(known)
+    return f"{text} ({missing} of {len(cells)} without bound)" if missing else text
 
 
 def _iter_text(status: dict[str, Any]) -> str:

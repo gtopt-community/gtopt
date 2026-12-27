@@ -122,6 +122,20 @@ template<typename Holder>
   return inner_it->second;
 }
 
+/// Blocks where an ACTIVE element has no LP column because `lp_reduction`
+/// knows that its value is 0.  They are written as 0
+/// (`OutputContext::add_col_sol_zeros`): a missing output row then always
+/// means that the element is out of service there.
+using ZeroCells = STBIndexHolder<double>;
+
+inline void add_zero_cell(ZeroCells& cells,
+                          const ScenarioLP& scenario,
+                          const StageLP& stage,
+                          BlockUid buid)
+{
+  cells[{scenario.uid(), stage.uid()}][buid] = 0.0;
+}
+
 template<typename Map, typename BHolder>
 constexpr auto emplace_bholder(const ScenarioLP& scenario,
                                const StageLP& stage,

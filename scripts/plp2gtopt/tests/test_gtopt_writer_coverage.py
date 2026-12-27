@@ -108,19 +108,21 @@ class TestProcessOptions:
         sddp = writer.planning["options"]["sddp_options"]
         assert "backward_solver_options" not in sddp
 
-    def test_process_options_emits_multicut_default(self, tmp_path):
-        """Writer-direct callers (no CLI) also get cut_sharing_mode=multicut.
-
-        The iterative fast-path defaults multicut in process_options itself,
-        not only in main.build_options, so a raw-opts caller emits it too.
-        An explicit cut_sharing_mode still wins (see test above).
-        """
+    @pytest.mark.parametrize(
+        ("extra", "mode"),
+        [
+            ({}, "none"),
+            ({"plp_legacy": True}, "multicut"),
+            ({"cut_sharing_mode": "exchangeable"}, "exchangeable"),
+            ({"plp_legacy": True, "cut_sharing_mode": "one_phi"}, "one_phi"),
+        ],
+    )
+    def test_cut_sharing_default(self, tmp_path, extra, mode):
+        """Every scene keeps its cuts; multicut only to compare with PLP."""
         parser = PLPParser({"input_dir": _PLPMin1Bus})
         parser.parse_all()
-        writer = GTOptWriter(parser)
-        writer.process_options(_make_opts(tmp_path))
-        sddp = writer.planning["options"]["sddp_options"]
-        assert sddp.get("cut_sharing_mode") == "multicut"
+        planning = GTOptWriter(parser).to_json({**_make_opts(tmp_path), **extra})
+        assert planning["options"]["sddp_options"]["cut_sharing_mode"] == mode
 
     def test_process_options_backward_solver_threads_override(self, tmp_path):
         """`backward_solver_threads` sets threads; the fast-path adds nothing to it."""

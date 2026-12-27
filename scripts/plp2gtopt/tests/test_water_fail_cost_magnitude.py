@@ -142,7 +142,9 @@ def _convert(case_dir: Path, output_dir: Path, *, extra_flags: list[str]) -> dic
     run fast and avoid downstream checks that depend on solver plugins,
     plus ``--soft-storage-bounds --no-cuts-govern-terminal`` so the soft,
     priced terminal slack (``efin_cost``) these tests pin is emitted (see
-    the module docstring).
+    the module docstring).  ``--rules-mode legacy`` keeps the priced hydro
+    ``pmin`` and an empty ``--daily-cycle-reservoirs`` the terminal volume of
+    PANGUE and PEHUENCHE; the defaults drop both.
 
     The returned dict carries a ``_output_dir`` key pointing at the
     conversion's output directory so callers can inspect side
@@ -163,6 +165,10 @@ def _convert(case_dir: Path, output_dir: Path, *, extra_flags: list[str]) -> dic
         "--no-check",
         "--soft-storage-bounds",
         "--no-cuts-govern-terminal",
+        "--rules-mode",
+        "legacy",
+        "--daily-cycle-reservoirs",
+        "",
         *extra_flags,
     ]
     result = subprocess.run(

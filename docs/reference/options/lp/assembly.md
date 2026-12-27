@@ -6,7 +6,7 @@ Labels, threads and memory of the LP build. [All groups](../README.md).
 
 | Defaults file | Applies at | Scope | JSON | Default | Command line | igtopt sheet | PAMPL | Other names | Meaning |
 |---|---|---|---|---|---|---|---|---|---|
-| `[model] lp-reduction` | build | global, cascade level | `options.model_options.lp_reduction` | `false` | `--lp-reduction`, `--no-lp-reduction` | `lp_reduction` | – | – | LP reduction pass |
+| `[model] lp-reduction` | build | global, cascade level | `options.model_options.lp_reduction` | `true` | `--lp-reduction`, `--no-lp-reduction` | `lp_reduction` | – | – | LP reduction pass |
 | `[model] lp-label-style` | build, output | global, cascade level | `options.model_options.lp_label_style` | `compact` | `--lp-label-style` | `lp_label_style` | – | – | LP column / row label style: compact (UID) or extended (element name) |
 | `[lp-matrix] pin-logic-rows` | build | global | `options.lp_matrix_options.pin_logic_rows` | `false` | – | `pin_logic_rows` | – | – | Keep the commitment-logic rows out of the equilibration |
 | `[lp-matrix] label-meta-without-names` | build | global | `options.lp_matrix_options.label_meta_without_names` | `false` | – | `label_meta_without_names` | – | – | Keep the label data of the LP when names are off |

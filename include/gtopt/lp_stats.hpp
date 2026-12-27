@@ -28,6 +28,7 @@
 #include <vector>
 
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/lp_ranges.hpp>
 
 namespace gtopt
 {
@@ -82,6 +83,9 @@ struct ScenePhaseLPStats
   std::string stats_max_col_name {};  ///< Name of column with largest |coeff|
   std::string stats_min_col_name {};  ///< Name of column with smallest |coeff|
 
+  /// Matrix, cost, RHS and bound ranges with the names of the extremes.
+  LpRanges ranges {};
+
   /// Per-row-type breakdown (empty when row names not available).
   std::vector<RowTypeStats> row_type_stats {};
 
@@ -117,7 +121,8 @@ struct ScenePhaseLPStats
  *
  * When the global coefficient ratio is below @p ratio_threshold a single
  * summary line is emitted.  Otherwise a per-scene/phase table is printed
- * followed by the global aggregate.
+ * followed by the global aggregate.  Both forms end with one line of
+ * ranges (`format_lp_ranges`).
  *
  * @param entries      Per-scene/phase statistics.
  * @param ratio_threshold  Ratio above which the detailed table is shown
@@ -125,6 +130,14 @@ struct ScenePhaseLPStats
  */
 void log_lp_stats_summary(const std::vector<ScenePhaseLPStats>& entries,
                           double ratio_threshold = 1e7);
+
+/**
+ * @brief One line with the matrix, cost, RHS and bound ranges of @p ranges.
+ *
+ * Every extreme carries the element, variable and constraint that has it.
+ * Empty parts are left out; an empty string when all of them are.
+ */
+[[nodiscard]] std::string format_lp_ranges(const LpRanges& ranges);
 
 class PlanningLP;
 

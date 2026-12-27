@@ -1,0 +1,1513 @@
+# instrucciones_coes_historial.tampl -- operating restrictions of the COES (Peru) (expired)
+#
+# Expired orders of instrucciones_coes.tampl, kept to copy when a similar
+# order comes out: change `desde`, `hasta` and the values.
+#
+# Input of `gtopt-daily build --instructions coes_historial`.  The functions,
+# the kinds of stage and the fields of an instruction are described in
+# `instrucciones_cen.tampl`.  `desde` and `hasta` are the first and the last
+# document of the sample that shows the order; it can be older or end later.
+module instrucciones_coes_historial;
+
+{% call instruccion(
+     id='carhuaquero_2022',
+     descripcion='Carhuaquero mantiene aguas abajo al menos 5 m3/s entre las 05:00 y las 24:00, para las comunidades y los agricultores de Ramada.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-01-05',
+     desde='2022-01-05',
+     hasta='2022-02-20',
+     bloques='aproximada: el límite se aplica al promedio de los bloques completos dentro del horario; si no cabe ninguno, no se aplica.') %}
+param carhuaquero_2022 >= 0, default 5;
+
+constraint coes_carhuaquero_2022 "Carhuaquero: smallest flow below the plant [m3/s]":
+  {{ caudal('CARHUAQUERO') }} >= carhuaquero_2022, {{ horas(5, 24) }};
+{% endcall %}
+
+{% call instruccion(
+     id='carhuaquero_2022_2024',
+     descripcion='Carhuaquero mantiene aguas abajo al menos 5 m3/s todo el día, para las comunidades y los agricultores de Ramada.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-03-20',
+     desde='2022-03-20',
+     hasta='2024-08-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param carhuaquero_2022_2024 >= 0, default 5;
+
+constraint coes_carhuaquero_2022_2024 "Carhuaquero: smallest flow below the plant [m3/s]":
+  {{ caudal('CARHUAQUERO') }} >= carhuaquero_2022_2024, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='carhuaquero_2024',
+     descripcion='Carhuaquero mantiene aguas abajo al menos 5 m3/s entre las 06:00 y las 22:00, para las comunidades y los agricultores de Ramada.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-09-05',
+     desde='2024-09-05',
+     hasta='2024-12-20',
+     bloques='aproximada: el límite se aplica al promedio de los bloques completos dentro del horario; si no cabe ninguno, no se aplica.') %}
+param carhuaquero_2024 >= 0, default 5;
+
+constraint coes_carhuaquero_2024 "Carhuaquero: smallest flow below the plant [m3/s]":
+  {{ caudal('CARHUAQUERO') }} >= carhuaquero_2024, {{ horas(6, 22) }};
+{% endcall %}
+
+{% call instruccion(
+     id='huampani_2022',
+     descripcion='Huampaní entrega aguas abajo al menos 21 m3/s.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-01-05',
+     desde='2022-01-05',
+     hasta='2022-02-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param huampani_2022 >= 0, default 21;
+
+constraint coes_huampani_2022 "Huampani: smallest flow below the plant [m3/s]":
+  {{ caudal('HUAMPANI') }} >= huampani_2022, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='canon_del_pato_115_mw',
+     descripcion='Cañón del Pato genera al menos 115 MW; los regantes piden además un turbinado mínimo de 28,46 m3/s (100 MW), que queda incluido.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-01-05',
+     desde='2022-01-05',
+     hasta='2022-02-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param canon_del_pato_115_mw >= 0, default 115;
+
+constraint coes_canon_del_pato_115_mw "Canon del Pato: smallest power [MW]":
+  {{ generacion('CANON_DEL_PATO') }} >= canon_del_pato_115_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='canon_del_pato_100_mw_2022',
+     descripcion='Cañón del Pato genera al menos 100 MW por la seguridad de la membrana de su embalse (95 MW hasta el 5 de junio).',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-06-20',
+     desde='2022-06-20',
+     hasta='2022-08-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param canon_del_pato_100_mw_2022 >= 0, default 100;
+
+constraint coes_canon_del_pato_100_mw_2022 "Canon del Pato: smallest power [MW]":
+  {{ generacion('CANON_DEL_PATO') }} >= canon_del_pato_100_mw_2022, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='canon_del_pato_100_mw',
+     descripcion='Cañón del Pato genera al menos 100 MW por la demanda de agua de los ríos aguas abajo. Desde octubre de 2025 vale solo si hay agua suficiente.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2023-06-20',
+     desde='2023-06-20',
+     hasta='2026-05-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param canon_del_pato_100_mw >= 0, default 100;
+
+constraint coes_canon_del_pato_100_mw "Canon del Pato: smallest power [MW]":
+  {{ generacion('CANON_DEL_PATO') }} >= canon_del_pato_100_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='yaupi_45_mw',
+     descripcion='Yaupi genera al menos 45 MW.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-01-05',
+     desde='2022-01-05',
+     hasta='2022-03-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param yaupi_45_mw >= 0, default 45;
+
+constraint coes_yaupi_45_mw "Yaupi: smallest power [MW]":
+  {{ generacion('YAUPI') }} >= yaupi_45_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='yaupi_70_mw',
+     descripcion='Yaupi genera al menos 70 MW.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-04-05',
+     desde='2022-04-05',
+     hasta='2022-09-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param yaupi_70_mw >= 0, default 70;
+
+constraint coes_yaupi_70_mw "Yaupi: smallest power [MW]":
+  {{ generacion('YAUPI') }} >= yaupi_70_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='huinco_100_mw',
+     descripcion='Huinco genera al menos 100 MW.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-01-05',
+     desde='2024-01-05',
+     hasta='2024-02-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param huinco_100_mw >= 0, default 100;
+
+constraint coes_huinco_100_mw "Huinco: smallest power [MW]":
+  {{ generacion('HUINCO') }} >= huinco_100_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='charcani_v_70_mw',
+     descripcion='Charcani V genera al menos 70 MW para controlar el caudal que sale del dique Campanario.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-05-20',
+     desde='2025-05-20',
+     hasta='2025-05-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param charcani_v_70_mw >= 0, default 70;
+
+constraint coes_charcani_v_70_mw "Charcani V: smallest power [MW]":
+  {{ generacion('CHARCANI_V') }} >= charcani_v_70_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='cheves_g1_25_mw',
+     descripcion='La unidad G1 de Cheves no puede parar y genera al menos 25 MW por vibraciones.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-08-05',
+     desde='2025-08-05',
+     hasta='2025-09-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param cheves_g1_25_mw >= 0, default 25;
+
+constraint coes_cheves_g1_25_mw "Cheves G1: smallest power [MW]":
+  {{ generacion('CHEVES_G1') }} >= cheves_g1_25_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='fenix_460_mw',
+     descripcion='Fénix genera al menos 460 MW por problemas de combustión a baja carga.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-03-20',
+     desde='2022-03-20',
+     hasta='2022-03-24',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param fenix_460_mw >= 0, default 460;
+
+constraint coes_fenix_460_mw "Fenix: smallest power [MW]":
+  {{ generacion('FENIX') }} >= fenix_460_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='fenix_407_mw',
+     descripcion='Fénix genera al menos 407 MW por problemas de combustión a baja carga.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-04-05',
+     desde='2022-04-05',
+     hasta='2022-05-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param fenix_407_mw >= 0, default 407;
+
+constraint coes_fenix_407_mw "Fenix: smallest power [MW]":
+  {{ generacion('FENIX') }} >= fenix_407_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='canon_del_pato_purga',
+     descripcion='Cañón del Pato genera como máximo 170 MW durante la purga de su embalse, de 03:22 a 04:27. Se usan las horas completas, de 03:00 a 05:00.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2023-03-20',
+     desde='2023-03-20',
+     hasta='2023-03-20',
+     bloques='no aplica: el horario es más corto que los bloques.') %}
+param canon_del_pato_purga >= 0, default 170;
+
+constraint coes_canon_del_pato_purga "Canon del Pato: largest power [MW]":
+  {{ generacion('CANON_DEL_PATO') }} <= canon_del_pato_purga, {{ horas(3, 5) }};
+{% endcall %}
+
+{% call instruccion(
+     id='santa_rosa_tg8_100_mw',
+     descripcion='La unidad TG8 de Santa Rosa II genera 100 MW constantes.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-07-20',
+     desde='2022-07-20',
+     hasta='2023-03-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param santa_rosa_tg8_100_mw >= 0, default 100;
+
+constraint coes_santa_rosa_tg8_100_mw "Santa Rosa TG8: fixed power [MW]":
+  {{ generacion('SANTA_ROSA_TG8') }} = santa_rosa_tg8_100_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='cheves_plana',
+     descripcion='Cheves opera con generación plana, sin parar sus unidades, y la unidad G2 genera como máximo 84 MW, para cuidar los cojinetes de empuje. La generación puede cambiar solo a medianoche.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-12-20',
+     desde='2024-12-20',
+     hasta='2025-06-05',
+     bloques='aproximada: la generación de cada bloque es igual al promedio de la etapa.') %}
+param cheves_g2_max >= 0, default 84;
+
+constraint coes_cheves_plana_g2 "Cheves G2: largest power [MW]":
+  {{ generacion('CHEVES_G2') }} <= cheves_g2_max, {{ horas() }};
+
+constraint coes_cheves_plana "Cheves: no change of the generation inside a day [MW]":
+  {{ generacion('CHEVES') }} - ({{ generacion_previa('CHEVES') }}) = 0, {{ horas(1, 24, etapas='cronologica') }};
+
+constraint coes_cheves_plana_bloques "Cheves: no change of the generation inside a day [MW]":
+  {{ duracion_etapa() }} * ({{ generacion('CHEVES') }}) - (sum{b in stage} dur[b] * ({{ generacion('CHEVES') }})) = 0, {{ horas(etapas=('tipica', 'bloques')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='picunche_2022',
+     descripcion='El embalse Picunche opera entre 0,185 y 0,487 hm3.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-01-05',
+     desde='2022-01-05',
+     hasta='2022-09-05',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+param picunche_2022_min >= 0, default 0.185;
+param picunche_2022_max >= 0, default 0.487;
+
+constraint coes_picunche_2022_min "Picunche: smallest volume [hm3]":
+  {{ volumen('PICUNCHE') }} >= picunche_2022_min, {{ horas() }};
+
+constraint coes_picunche_2022_max "Picunche: largest volume [hm3]":
+  {{ volumen('PICUNCHE') }} <= picunche_2022_max, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='picunche_2024',
+     descripcion='El embalse Picunche opera entre 0,085 y 0,437 hm3.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-07-05',
+     desde='2024-07-05',
+     hasta='2024-09-05',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+param picunche_2024_min >= 0, default 0.085;
+param picunche_2024_max >= 0, default 0.437;
+
+constraint coes_picunche_2024_min "Picunche: smallest volume [hm3]":
+  {{ volumen('PICUNCHE') }} >= picunche_2024_min, {{ horas() }};
+
+constraint coes_picunche_2024_max "Picunche: largest volume [hm3]":
+  {{ volumen('PICUNCHE') }} <= picunche_2024_max, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='checras_2022',
+     descripcion='El embalse Checras opera entre 0,245 y 0,578 hm3.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-01-05',
+     desde='2022-01-05',
+     hasta='2022-09-05',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+param checras_2022_min >= 0, default 0.245;
+param checras_2022_max >= 0, default 0.578;
+
+constraint coes_checras_2022_min "Checras: smallest volume [hm3]":
+  {{ volumen('CHECRAS') }} >= checras_2022_min, {{ horas() }};
+
+constraint coes_checras_2022_max "Checras: largest volume [hm3]":
+  {{ volumen('CHECRAS') }} <= checras_2022_max, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='checras_2024',
+     descripcion='El embalse Checras opera entre 0,152 y 0,528 hm3 mientras se mantienen sus compuertas.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-07-05',
+     desde='2024-07-05',
+     hasta='2024-09-05',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+param checras_2024_min >= 0, default 0.152;
+param checras_2024_max >= 0, default 0.528;
+
+constraint coes_checras_2024_min "Checras: smallest volume [hm3]":
+  {{ volumen('CHECRAS') }} >= checras_2024_min, {{ horas() }};
+
+constraint coes_checras_2024_max "Checras: largest volume [hm3]":
+  {{ volumen('CHECRAS') }} <= checras_2024_max, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='pallca_2022',
+     descripcion='El embalse Pallca opera entre 0,563 y 0,636 hm3, para tener agua para SEDAPAL.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-06-20',
+     desde='2022-06-20',
+     hasta='2023-01-20',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+param pallca_2022_min >= 0, default 0.563;
+param pallca_2022_max >= 0, default 0.636;
+
+constraint coes_pallca_2022_min "Pallca: smallest volume [hm3]":
+  {{ volumen('PALLCA') }} >= pallca_2022_min, {{ horas() }};
+
+constraint coes_pallca_2022_max "Pallca: largest volume [hm3]":
+  {{ volumen('PALLCA') }} <= pallca_2022_max, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='pallca_2023',
+     descripcion='El embalse Pallca opera entre 0,463 y 0,636 hm3 durante el mantenimiento de la unidad G2.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2023-04-20',
+     desde='2023-04-20',
+     hasta='2023-05-05',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+param pallca_2023_min >= 0, default 0.463;
+param pallca_2023_max >= 0, default 0.636;
+
+constraint coes_pallca_2023_min "Pallca: smallest volume [hm3]":
+  {{ volumen('PALLCA') }} >= pallca_2023_min, {{ horas() }};
+
+constraint coes_pallca_2023_max "Pallca: largest volume [hm3]":
+  {{ volumen('PALLCA') }} <= pallca_2023_max, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='chaglla_2022',
+     descripcion='El embalse Chaglla opera entre 346,630 y 356,298 hm3.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-06-20',
+     desde='2022-06-20',
+     hasta='2022-07-20',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+param chaglla_2022_min >= 0, default 346.63;
+param chaglla_2022_max >= 0, default 356.298;
+
+constraint coes_chaglla_2022_min "Chaglla: smallest volume [hm3]":
+  {{ volumen('CHAGLLA') }} >= chaglla_2022_min, {{ horas() }};
+
+constraint coes_chaglla_2022_max "Chaglla: largest volume [hm3]":
+  {{ volumen('CHAGLLA') }} <= chaglla_2022_max, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='huallamayo_max',
+     descripcion='El embalse Huallamayo no supera la cota 2410 m s.n.m. (1,4 hm3) por la socavación de las laderas del río.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-05-05',
+     desde='2024-05-05',
+     hasta='2024-06-05',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+param huallamayo_max >= 0, default 1.4;
+
+constraint coes_huallamayo_max "Huallamayo: volume [hm3]":
+  {{ volumen('HUALLAMAYO') }} <= huallamayo_max, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='tulumayo_min_2022',
+     descripcion='El embalse Tulumayo mantiene al menos 0,400 hm3.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-12-05',
+     desde='2022-12-05',
+     hasta='2023-01-05',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+param tulumayo_min_2022 >= 0, default 0.4;
+
+constraint coes_tulumayo_min_2022 "Tulumayo: volume [hm3]":
+  {{ volumen('TULUMAYO') }} >= tulumayo_min_2022, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='tulumayo_min_2024',
+     descripcion='El embalse Tulumayo mantiene al menos la cota 1325 m s.n.m. (0,35799 hm3).',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-08-20',
+     desde='2024-08-20',
+     hasta='2024-12-05',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+param tulumayo_min_2024 >= 0, default 0.35799;
+
+constraint coes_tulumayo_min_2024 "Tulumayo: volume [hm3]":
+  {{ volumen('TULUMAYO') }} >= tulumayo_min_2024, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='sheque_min',
+     descripcion='El embalse Sheque mantiene al menos 0,250 hm3.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2023-02-05',
+     desde='2023-02-05',
+     hasta='2023-03-20',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+param sheque_min >= 0, default 0.25;
+
+constraint coes_sheque_min "Sheque: volume [hm3]":
+  {{ volumen('SHEQUE') }} >= sheque_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='shapiringo_min',
+     descripcion='El embalse Shapiringo mantiene al menos la cota 2340 m s.n.m. (0,086 hm3).',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-06-05',
+     desde='2024-06-05',
+     hasta='2024-11-20',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+param shapiringo_min >= 0, default 0.086;
+
+constraint coes_shapiringo_min "Shapiringo: volume [hm3]":
+  {{ volumen('SHAPIRINGO') }} >= shapiringo_min, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='restitucion_fijo',
+     descripcion='El embalse Restitución se mantiene en 0,58 hm3.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-07-20',
+     desde='2025-07-20',
+     hasta='2025-07-20',
+     bloques='aproximada: el volumen se revisa al final de cada bloque, no en cada hora.') %}
+param restitucion_fijo >= 0, default 0.58;
+
+constraint coes_restitucion_fijo "Restitucion: volume [hm3]":
+  {{ volumen('RESTITUCION') }} = restitucion_fijo, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='fenix_arranques',
+     descripcion='La unidad GT11 de Fénix puede arrancar como máximo 3 veces en el mes. En la semana se escriben los arranques que quedan en el mes.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-04-05',
+     desde='2022-04-05',
+     hasta='2022-07-20',
+     bloques='no aplica: los bloques simples no tienen el estado (encendida o apagada) de las unidades.',
+     tipica='no aplica: los arranques de un día típico se repiten y no se pueden contar uno a uno.') %}
+param fenix_arranques >= 0, default 3;
+
+constraint coes_fenix_arranques "Fenix GT11: starts of the month":
+  sum{b in stage} {{ partida('FENIX_GT11') }} <= fenix_arranques, {{ dias('domingo', etapas='cronologica') }};
+{% endcall %}
+
+{% call instruccion(
+     id='quitaracsa_continua',
+     descripcion='Quitaracsa opera en forma continua, porque su agua enfría las unidades de Cañón del Pato.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-06-05',
+     desde='2024-06-05',
+     hasta='2025-06-05',
+     bloques='no aplica: los bloques simples no tienen el estado (encendida o apagada) de las unidades.',
+     tipica='aproximada: el estado vale para el bloque completo del período típico.') %}
+param quitaracsa_continua >= 0, default 1;
+
+constraint coes_quitaracsa_continua "Quitaracsa: always on [units]":
+  {{ estado('QUITARACSA') }} >= quitaracsa_continua, {{ horas(etapas=('cronologica', 'tipica')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='chimay_g2_sin_rsf',
+     descripcion='La unidad G2 de Chimay no puede dar reserva secundaria (RSF).',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-06-20',
+     desde='2024-06-20',
+     hasta='2024-12-05',
+     bloques='exacta: sin reserva en el bloque no la hay en ninguna de sus horas.') %}
+constraint coes_chimay_g2_sin_rsf "Chimay G2: no secondary reserve [MW]":
+  {{ reserva('CHIMAY_G2', 'RSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='platanal_g2_sin_rsf',
+     descripcion='La unidad G2 de El Platanal no puede dar reserva secundaria (RSF), para mantener lleno el embalse Restitución.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2026-07-05',
+     desde='2026-07-05',
+     hasta='2026-07-20',
+     bloques='exacta: sin reserva en el bloque no la hay en ninguna de sus horas.') %}
+constraint coes_platanal_g2_sin_rsf "El Platanal G2: no secondary reserve [MW]":
+  {{ reserva('PLATANAL_G2', 'RSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='canon_del_pato_sin_rsf',
+     descripcion='Cañón del Pato no puede dar reserva secundaria (RSF).',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-06-05',
+     desde='2024-06-05',
+     hasta='2024-11-05',
+     bloques='exacta: sin reserva en el bloque no la hay en ninguna de sus horas.') %}
+constraint coes_canon_del_pato_sin_rsf "Canon del Pato: no secondary reserve [MW]":
+  {{ reserva('CANON_DEL_PATO', 'RSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='platanal_pasada',
+     descripcion='El Platanal opera de pasada en la temporada de avenida: su embalse Restitución no guarda ni entrega agua.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2026-01-20',
+     desde='2026-01-20',
+     hasta='2026-05-05',
+     bloques='no aplica: los bloques simples no tienen orden y el volumen cambia entre uno y otro.',
+     tipica='aproximada: el volumen no cambia entre los finales de dos bloques seguidos; el primer bloque del período no se limita.') %}
+constraint coes_platanal_pasada "El Platanal: no change of the volume [hm3]":
+  {{ volumen('RESTITUCION') }} - {{ volumen_previo('RESTITUCION') }} = 0, {{ horas(primera=False) }};
+{% endcall %}
+
+{% call instruccion(
+     id='canon_del_pato_pasada',
+     descripcion='Cañón del Pato opera de pasada: el embalse San Diego no guarda ni entrega agua, porque los usuarios de aguas abajo piden un caudal parejo para el riego.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-12-20',
+     desde='2025-12-20',
+     hasta='2026-02-20',
+     bloques='no aplica: los bloques simples no tienen orden y el volumen cambia entre uno y otro.',
+     tipica='aproximada: el volumen no cambia entre los finales de dos bloques seguidos; el primer bloque del período no se limita.') %}
+constraint coes_canon_del_pato_pasada "Canon del Pato: no change of the volume [hm3]":
+  {{ volumen('SAN_DIEGO') }} - {{ volumen_previo('SAN_DIEGO') }} = 0, {{ horas(primera=False) }};
+{% endcall %}
+
+{% call instruccion(
+     id='cheves_168_mw',
+     descripcion='Cheves genera como máximo 168 MW.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-01-05',
+     desde='2022-01-05',
+     hasta='2022-03-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param cheves_168_mw >= 0, default 168;
+
+constraint coes_cheves_168_mw "CHEVES: largest power [MW]":
+  {{ generacion('CHEVES') }} <= cheves_168_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='malpaso_45_mw',
+     descripcion='Malpaso genera como máximo 45,4 MW.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-01-05',
+     desde='2022-01-05',
+     hasta='2022-11-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param malpaso_45_mw >= 0, default 45.4;
+
+constraint coes_malpaso_45_mw "MALPASO: largest power [MW]":
+  {{ generacion('MALPASO') }} <= malpaso_45_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='canon_del_pato_g1_32_mw',
+     descripcion='La unidad G1 de Cañón del Pato genera como máximo 32 MW.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-03-20',
+     desde='2022-03-20',
+     hasta='2022-04-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param canon_del_pato_g1_32_mw >= 0, default 32;
+
+constraint coes_canon_del_pato_g1_32_mw "CANON DEL PATO G1: largest power [MW]":
+  {{ generacion('CANON_DEL_PATO_G1') }} <= canon_del_pato_g1_32_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='la_virgen_74_mw',
+     descripcion='La Virgen genera como máximo 74 MW por vibraciones.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-03-20',
+     desde='2022-03-20',
+     hasta='2023-01-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param la_virgen_74_mw >= 0, default 74;
+
+constraint coes_la_virgen_74_mw "LA VIRGEN: largest power [MW]":
+  {{ generacion('LA_VIRGEN') }} <= la_virgen_74_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='talara_tg5_92_mw',
+     descripcion='La unidad TG5 de la reserva fría de Talara genera como máximo 92 MW, por el suministro de agua.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-04-05',
+     desde='2022-04-05',
+     hasta='2022-04-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param talara_tg5_92_mw >= 0, default 92;
+
+constraint coes_talara_tg5_92_mw "TALARA TG5: largest power [MW]":
+  {{ generacion('TALARA_TG5') }} <= talara_tg5_92_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='quitaracsa_g2_28_mw',
+     descripcion='La unidad G2 de Quitaracsa genera como máximo 28 MW.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-06-05',
+     desde='2022-06-05',
+     hasta='2022-07-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param quitaracsa_g2_28_mw >= 0, default 28;
+
+constraint coes_quitaracsa_g2_28_mw "QUITARACSA G2: largest power [MW]":
+  {{ generacion('QUITARACSA_G2') }} <= quitaracsa_g2_28_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='matucana_g1_40_mw',
+     descripcion='La unidad G1 de Matucana genera como máximo 40 MW, por una aguja trabada.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-10-05',
+     desde='2022-10-05',
+     hasta='2022-11-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param matucana_g1_40_mw >= 0, default 40;
+
+constraint coes_matucana_g1_40_mw "MATUCANA G1: largest power [MW]":
+  {{ generacion('MATUCANA_G1') }} <= matucana_g1_40_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='yaupi_82_mw',
+     descripcion='Yaupi genera como máximo 82 MW, por los sólidos del agua.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2023-05-20',
+     desde='2023-05-20',
+     hasta='2023-05-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param yaupi_82_mw >= 0, default 82;
+
+constraint coes_yaupi_82_mw "YAUPI: largest power [MW]":
+  {{ generacion('YAUPI') }} <= yaupi_82_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='callahuanca_g4_27_mw',
+     descripcion='El grupo G4 de Callahuanca genera como máximo 27 MW.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-01-05',
+     desde='2024-01-05',
+     hasta='2024-05-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param callahuanca_g4_27_mw >= 0, default 27;
+
+constraint coes_callahuanca_g4_27_mw "CALLAHUANCA G4: largest power [MW]":
+  {{ generacion('CALLAHUANCA_G4') }} <= callahuanca_g4_27_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='restitucion_g2_45_mw',
+     descripcion='La unidad G2 de Restitución genera como máximo 45 MW.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-11-20',
+     desde='2024-11-20',
+     hasta='2024-12-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param restitucion_g2_45_mw >= 0, default 45;
+
+constraint coes_restitucion_g2_45_mw "RESTITUCION G2: largest power [MW]":
+  {{ generacion('RESTITUCION_G2') }} <= restitucion_g2_45_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='punta_lomitas_200_mw',
+     descripcion='Punta Lomitas y su extensión generan como máximo 200 MW, por los cables de media tensión de sus transformadores.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-12-05',
+     desde='2024-12-05',
+     hasta='2025-07-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param punta_lomitas_200_mw >= 0, default 200;
+
+constraint coes_punta_lomitas_200_mw "PUNTA LOMITAS: largest power [MW]":
+  {{ generacion('PUNTA_LOMITAS') }} <= punta_lomitas_200_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='matarani_55_mw',
+     descripcion='La central solar Matarani genera como máximo 55 MW.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-10-20',
+     desde='2024-10-20',
+     hasta='2024-10-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param matarani_55_mw >= 0, default 55;
+
+constraint coes_matarani_55_mw "MATARANI: largest power [MW]":
+  {{ generacion('MATARANI') }} <= matarani_55_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='kallpa_850_mw',
+     descripcion='Kallpa genera como máximo 850 MW, por las condiciones ambientales.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-01-20',
+     desde='2025-01-20',
+     hasta='2025-06-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param kallpa_850_mw >= 0, default 850;
+
+constraint coes_kallpa_850_mw "KALLPA: largest power [MW]":
+  {{ generacion('KALLPA') }} <= kallpa_850_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='mantaro_650_mw',
+     descripcion='Mantaro genera como máximo 650 MW, por la seguridad de la central.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-09-05',
+     desde='2025-09-05',
+     hasta='2026-07-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param mantaro_650_mw >= 0, default 650;
+
+constraint coes_mantaro_650_mw "MANTARO: largest power [MW]":
+  {{ generacion('MANTARO') }} <= mantaro_650_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='san_gaban_iii_g1_55_mw',
+     descripcion='La unidad G1 de San Gabán III genera como máximo 55 MW.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2026-05-05',
+     desde='2026-05-05',
+     hasta='2026-05-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param san_gaban_iii_g1_55_mw >= 0, default 55;
+
+constraint coes_san_gaban_iii_g1_55_mw "SAN GABAN III G1: largest power [MW]":
+  {{ generacion('SAN_GABAN_III_G1') }} <= san_gaban_iii_g1_55_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='canon_del_pato_242_mw',
+     descripcion='Cañón del Pato genera como máximo 242 MW.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-12-05',
+     desde='2025-12-05',
+     hasta='2026-03-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param canon_del_pato_242_mw >= 0, default 242;
+
+constraint coes_canon_del_pato_242_mw "CANON DEL PATO: largest power [MW]":
+  {{ generacion('CANON_DEL_PATO') }} <= canon_del_pato_242_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='kallpa_tg3_min_130_mw',
+     descripcion='La unidad TG3 de Kallpa genera al menos 130 MW, por la caldera.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-05-20',
+     desde='2022-05-20',
+     hasta='2022-07-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param kallpa_tg3_min_130_mw >= 0, default 130;
+
+constraint coes_kallpa_tg3_min_130_mw "KALLPA TG3: smallest power [MW]":
+  {{ generacion('KALLPA_TG3') }} >= kallpa_tg3_min_130_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='huinco_120_mw',
+     descripcion='Huinco genera al menos 120 MW: la presa está fuera de servicio y el agua de Callahuanca pasa por la central.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-03-20',
+     desde='2022-03-20',
+     hasta='2022-03-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param huinco_120_mw >= 0, default 120;
+
+constraint coes_huinco_120_mw "HUINCO: smallest power [MW]":
+  {{ generacion('HUINCO') }} >= huinco_120_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='ventanilla_330_mw',
+     descripcion='El ciclo combinado 2x1 de Ventanilla genera al menos 330 MW.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-02-05',
+     desde='2025-02-05',
+     hasta='2026-04-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param ventanilla_330_mw >= 0, default 330;
+
+constraint coes_ventanilla_330_mw "VENTANILLA: smallest power [MW]":
+  {{ generacion('VENTANILLA') }} >= ventanilla_330_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='ventanilla_tg4_104_mw',
+     descripcion='La unidad TG4 de Ventanilla genera al menos 104 MW.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-03-05',
+     desde='2025-03-05',
+     hasta='2025-05-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param ventanilla_tg4_104_mw >= 0, default 104;
+
+constraint coes_ventanilla_tg4_104_mw "VENTANILLA TG4: smallest power [MW]":
+  {{ generacion('VENTANILLA_TG4') }} >= ventanilla_tg4_104_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='santo_domingo_265_mw',
+     descripcion='Santo Domingo de los Olleros genera al menos 265 MW en ciclo combinado, por el vacío del condensador.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-10-05',
+     desde='2024-10-05',
+     hasta='2024-10-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param santo_domingo_265_mw >= 0, default 265;
+
+constraint coes_santo_domingo_265_mw "SANTO DOMINGO: smallest power [MW]":
+  {{ generacion('SANTO_DOMINGO') }} >= santo_domingo_265_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='cerro_del_aguila_g2_70_mw',
+     descripcion='La unidad G2 de Cerro del Águila genera al menos 70 MW.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2023-10-05',
+     desde='2023-10-05',
+     hasta='2024-01-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param cerro_del_aguila_g2_70_mw >= 0, default 70;
+
+constraint coes_cerro_del_aguila_g2_70_mw "CERRO DEL AGUILA G2: smallest power [MW]":
+  {{ generacion('CERRO_DEL_AGUILA_G2') }} >= cerro_del_aguila_g2_70_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='fenix_214_mw',
+     descripcion='Fénix genera al menos 214 MW en el modo TG12 + TV.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-04-05',
+     desde='2022-04-05',
+     hasta='2022-04-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param fenix_214_mw >= 0, default 214;
+
+constraint coes_fenix_214_mw "FENIX: smallest power [MW]":
+  {{ generacion('FENIX') }} >= fenix_214_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='cerro_del_aguila_g2_sin_rsf',
+     descripcion='La unidad G2 de Cerro del Águila no da RSF, por vibraciones.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-04-05',
+     desde='2022-04-05',
+     hasta='2022-07-20',
+     bloques='exacta: sin reserva en todo el bloque es lo mismo que sin reserva en cada hora.') %}
+constraint coes_cerro_del_aguila_g2_sin_rsf "CERRO DEL AGUILA G2: no RSF reserve [MW]":
+  {{ reserva('CERRO_DEL_AGUILA_G2', 'RSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='santa_rosa_tg8_sin_rsf',
+     descripcion='La unidad TG8 de Santa Rosa no da RSF.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2023-06-05',
+     desde='2023-06-05',
+     hasta='2024-02-20',
+     bloques='exacta: sin reserva en todo el bloque es lo mismo que sin reserva en cada hora.') %}
+constraint coes_santa_rosa_tg8_sin_rsf "SANTA ROSA TG8: no RSF reserve [MW]":
+  {{ reserva('SANTA_ROSA_TG8', 'RSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='matucana_g1_sin_rsf',
+     descripcion='La unidad G1 de Matucana no da RSF, por el introductor.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-06-05',
+     desde='2022-06-05',
+     hasta='2022-07-20',
+     bloques='exacta: sin reserva en todo el bloque es lo mismo que sin reserva en cada hora.') %}
+constraint coes_matucana_g1_sin_rsf "MATUCANA G1: no RSF reserve [MW]":
+  {{ reserva('MATUCANA_G1', 'RSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='huinco_sin_rsf_7_14',
+     descripcion='Huinco no da RSF entre las 07:00 y las 14:00.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2023-07-20',
+     desde='2023-07-20',
+     hasta='2023-07-20',
+     bloques='aproximada: vale solo en los bloques completos dentro del horario.') %}
+constraint coes_huinco_sin_rsf_7_14 "HUINCO: no RSF reserve [MW]":
+  {{ reserva('HUINCO', 'RSF') }} <= 0, {{ horas(7, 14) }};
+{% endcall %}
+
+{% call instruccion(
+     id='ventanilla_sin_rsf_2023',
+     descripcion='Ventanilla no da RSF.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2023-10-05',
+     desde='2023-10-05',
+     hasta='2024-01-05',
+     bloques='exacta: sin reserva en todo el bloque es lo mismo que sin reserva en cada hora.') %}
+constraint coes_ventanilla_sin_rsf_2023 "VENTANILLA: no RSF reserve [MW]":
+  {{ reserva('VENTANILLA', 'RSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='ventanilla_sin_rsf_2025',
+     descripcion='Ventanilla no da RSF.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-02-05',
+     desde='2025-02-05',
+     hasta='2026-01-20',
+     bloques='exacta: sin reserva en todo el bloque es lo mismo que sin reserva en cada hora.') %}
+constraint coes_ventanilla_sin_rsf_2025 "VENTANILLA: no RSF reserve [MW]":
+  {{ reserva('VENTANILLA', 'RSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='chilca_1_sin_rsf',
+     descripcion='Chilca 1 no da RSF.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-03-20',
+     desde='2024-03-20',
+     hasta='2025-01-05',
+     bloques='exacta: sin reserva en todo el bloque es lo mismo que sin reserva en cada hora.') %}
+constraint coes_chilca_1_sin_rsf "CHILCA 1: no RSF reserve [MW]":
+  {{ reserva('CHILCA_1', 'RSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='fenix_sin_rsf_2024',
+     descripcion='Fénix no da RSF, por vibraciones de la turbina de vapor.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-02-20',
+     desde='2024-02-20',
+     hasta='2024-03-05',
+     bloques='exacta: sin reserva en todo el bloque es lo mismo que sin reserva en cada hora.') %}
+constraint coes_fenix_sin_rsf_2024 "FENIX: no RSF reserve [MW]":
+  {{ reserva('FENIX', 'RSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='las_flores_tg1_sin_rsf',
+     descripcion='La unidad TG1 de Las Flores no da RSF.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-02-20',
+     desde='2024-02-20',
+     hasta='2024-11-20',
+     bloques='exacta: sin reserva en todo el bloque es lo mismo que sin reserva en cada hora.') %}
+constraint coes_las_flores_tg1_sin_rsf "LAS FLORES TG1: no RSF reserve [MW]":
+  {{ reserva('LAS_FLORES_TG1', 'RSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='cerro_del_aguila_sin_rsf',
+     descripcion='Cerro del Águila no da RSF.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2026-03-20',
+     desde='2026-03-20',
+     hasta='2026-06-05',
+     bloques='exacta: sin reserva en todo el bloque es lo mismo que sin reserva en cada hora.') %}
+constraint coes_cerro_del_aguila_sin_rsf "CERRO DEL AGUILA: no RSF reserve [MW]":
+  {{ reserva('CERRO_DEL_AGUILA', 'RSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='huinco_g1_sin_rsf',
+     descripcion='La unidad G1 de Huinco no da RSF.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2026-03-20',
+     desde='2026-03-20',
+     hasta='2026-05-05',
+     bloques='exacta: sin reserva en todo el bloque es lo mismo que sin reserva en cada hora.') %}
+constraint coes_huinco_g1_sin_rsf "HUINCO G1: no RSF reserve [MW]":
+  {{ reserva('HUINCO_G1', 'RSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='cheves_sin_rsf',
+     descripcion='Cheves no da RSF.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-03-05',
+     desde='2024-03-05',
+     hasta='2024-04-20',
+     bloques='exacta: sin reserva en todo el bloque es lo mismo que sin reserva en cada hora.') %}
+constraint coes_cheves_sin_rsf "CHEVES: no RSF reserve [MW]":
+  {{ reserva('CHEVES', 'RSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='san_gaban_ii_sin_parar',
+     descripcion='San Gabán II no puede parar: la parada daña los sellos de la válvula.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-01-05',
+     desde='2022-01-05',
+     hasta='2022-02-20',
+     bloques='no aplica: los bloques simples no tienen el estado (encendida o apagada) de las unidades.',
+     tipica='aproximada: el estado vale para el bloque completo del período típico.') %}
+param san_gaban_ii_sin_parar >= 0, default 1;
+
+constraint coes_san_gaban_ii_sin_parar "SAN GABAN II: fewest units on":
+  {{ estado('SAN_GABAN_II') }} >= san_gaban_ii_sin_parar, {{ horas(etapas=('cronologica', 'tipica')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='cerro_del_aguila_g2_sin_parar',
+     descripcion='La unidad G2 de Cerro del Águila no puede parar.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-10-20',
+     desde='2022-10-20',
+     hasta='2023-01-05',
+     bloques='no aplica: los bloques simples no tienen el estado (encendida o apagada) de las unidades.',
+     tipica='aproximada: el estado vale para el bloque completo del período típico.') %}
+param cerro_del_aguila_g2_sin_parar >= 0, default 1;
+
+constraint coes_cerro_del_aguila_g2_sin_parar "CERRO DEL AGUILA G2: fewest units on":
+  {{ estado('CERRO_DEL_AGUILA_G2') }} >= cerro_del_aguila_g2_sin_parar, {{ horas(etapas=('cronologica', 'tipica')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='huinco_una_unidad',
+     descripcion='Huinco opera con al menos una unidad, para alimentar los servicios auxiliares.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-04-20',
+     desde='2024-04-20',
+     hasta='2024-12-05',
+     bloques='no aplica: los bloques simples no tienen el estado (encendida o apagada) de las unidades.',
+     tipica='aproximada: el estado vale para el bloque completo del período típico.') %}
+param huinco_una_unidad >= 0, default 1;
+
+constraint coes_huinco_una_unidad "HUINCO: fewest units on":
+  {{ estado('HUINCO') }} >= huinco_una_unidad, {{ horas(etapas=('cronologica', 'tipica')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='cheves_sin_parar',
+     descripcion='La central Cheves no puede parar.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-09-20',
+     desde='2022-09-20',
+     hasta='2025-06-05',
+     bloques='no aplica: los bloques simples no tienen el estado (encendida o apagada) de las unidades.',
+     tipica='aproximada: el estado vale para el bloque completo del período típico.') %}
+param cheves_sin_parar >= 0, default 1;
+
+constraint coes_cheves_sin_parar "CHEVES: fewest units on":
+  {{ estado('CHEVES') }} >= cheves_sin_parar, {{ horas(etapas=('cronologica', 'tipica')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='ventanilla_tg4_sin_parar',
+     descripcion='La unidad TG4 de Ventanilla no puede parar.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-02-05',
+     desde='2025-02-05',
+     hasta='2026-04-05',
+     bloques='no aplica: los bloques simples no tienen el estado (encendida o apagada) de las unidades.',
+     tipica='aproximada: el estado vale para el bloque completo del período típico.') %}
+param ventanilla_tg4_sin_parar >= 0, default 1;
+
+constraint coes_ventanilla_tg4_sin_parar "VENTANILLA TG4: fewest units on":
+  {{ estado('VENTANILLA_TG4') }} >= ventanilla_tg4_sin_parar, {{ horas(etapas=('cronologica', 'tipica')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='aguaytia_una_unidad',
+     descripcion='Aguaytía no puede operar sus dos unidades a la vez: el gas llega a un flujo constante (32 millones de pies cúbicos por día en 2022, 25 en 2023) y no hay tanque.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2022-07-05',
+     desde='2022-07-05',
+     hasta='2023-04-05',
+     bloques='no aplica: los bloques simples no tienen el estado (encendida o apagada) de las unidades.',
+     tipica='aproximada: el estado vale para el bloque completo del período típico.') %}
+param aguaytia_unidades >= 0, default 1;
+
+constraint coes_aguaytia_una_unidad "Aguaytia: most units on":
+  {{ estado('AGUAYTIA') }} <= aguaytia_unidades, {{ horas(etapas=('cronologica', 'tipica')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='aguaytia_gas_por_hora',
+     descripcion='Aguaytía recibe como máximo 0,5 millones de pies cúbicos de gas por hora, sin tanque. El combustible GAS_AGUAYTIA va en millones de pies cúbicos.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-06-20',
+     desde='2025-06-20',
+     hasta='2025-06-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param aguaytia_gas_por_hora >= 0, default 0.5;
+
+constraint coes_aguaytia_gas_por_hora "Aguaytia: gas in one hour [million cubic feet/h]":
+  {{ combustible('GAS_AGUAYTIA') }} <= aguaytia_gas_por_hora, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='aguaytia_gas_19',
+     descripcion='Aguaytía quema como máximo 19 millones de pies cúbicos de gas por día. El combustible GAS_AGUAYTIA va en millones de pies cúbicos.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-01-20',
+     desde='2025-01-20',
+     hasta='2025-05-20',
+     bloques='aproximada: la cuenta es la del día medio de la etapa.') %}
+param aguaytia_gas_19 >= 0, default 19;
+
+constraint coes_aguaytia_gas_19 "Aguaytia: gas of the day [million cubic feet]":
+  {{ combustible_diario('GAS_AGUAYTIA') }} <= aguaytia_gas_19, {{ dias() }};
+{% endcall %}
+
+{% call instruccion(
+     id='aguaytia_gas_12',
+     descripcion='Aguaytía quema como máximo 12 millones de pies cúbicos de gas por día. El combustible GAS_AGUAYTIA va en millones de pies cúbicos.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-06-20',
+     desde='2025-06-20',
+     hasta='2026-07-20',
+     bloques='aproximada: la cuenta es la del día medio de la etapa.') %}
+param aguaytia_gas_12 >= 0, default 12;
+
+constraint coes_aguaytia_gas_12 "Aguaytia: gas of the day [million cubic feet]":
+  {{ combustible_diario('GAS_AGUAYTIA') }} <= aguaytia_gas_12, {{ dias() }};
+{% endcall %}
+
+{% call instruccion(
+     id='aguaytia_gas_23_5',
+     descripcion='Aguaytía quema como máximo 23,5 millones de pies cúbicos de gas por día. El combustible GAS_AGUAYTIA va en millones de pies cúbicos.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-07-05',
+     desde='2025-07-05',
+     hasta='2026-02-20',
+     bloques='aproximada: la cuenta es la del día medio de la etapa.') %}
+param aguaytia_gas_23_5 >= 0, default 23.5;
+
+constraint coes_aguaytia_gas_23_5 "Aguaytia: gas of the day [million cubic feet]":
+  {{ combustible_diario('GAS_AGUAYTIA') }} <= aguaytia_gas_23_5, {{ dias() }};
+{% endcall %}
+
+{% call instruccion(
+     id='aguaytia_gas_5_4',
+     descripcion='Aguaytía quema como máximo 5,4 millones de pies cúbicos de gas por día. El combustible GAS_AGUAYTIA va en millones de pies cúbicos.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2026-12-05',
+     desde='2026-12-05',
+     hasta='2026-12-05',
+     bloques='aproximada: la cuenta es la del día medio de la etapa.') %}
+param aguaytia_gas_5_4 >= 0, default 5.4;
+
+constraint coes_aguaytia_gas_5_4 "Aguaytia: gas of the day [million cubic feet]":
+  {{ combustible_diario('GAS_AGUAYTIA') }} <= aguaytia_gas_5_4, {{ dias() }};
+{% endcall %}
+
+{% call instruccion(
+     id='malacas_tgn4_o_tg6',
+     descripcion='La unidad TGN4 de Malacas genera como máximo 35 MW y no puede operar junto con la TG6, por trabajos en el ducto de gas.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-05-05',
+     desde='2025-05-05',
+     hasta='2025-05-05',
+     bloques='aproximada: los bloques simples no tienen el estado de las unidades; solo se escribe la potencia máxima de la TGN4.',
+     tipica='aproximada: el estado vale para el bloque completo del período típico.') %}
+param malacas_tgn4_max >= 0, default 35;
+
+constraint coes_malacas_tgn4_o_tg6 "Malacas: TGN4 or TG6, not both":
+  {{ estado('MALACAS_TGN4') }} + {{ estado('MALACAS_TG6') }} <= 1, {{ horas(etapas=('cronologica', 'tipica')) }};
+
+constraint coes_malacas_tgn4_max "Malacas TGN4: largest power [MW]":
+  {{ generacion('MALACAS_TGN4') }} <= malacas_tgn4_max, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='chimay_orden',
+     descripcion='La unidad G2 de Chimay entra al final y sale primero: solo está encendida si también lo está la G1.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-06-05',
+     desde='2024-06-05',
+     hasta='2024-06-05',
+     bloques='no aplica: los bloques simples no tienen el estado (encendida o apagada) de las unidades.',
+     tipica='aproximada: el estado vale para el bloque completo del período típico.') %}
+constraint coes_chimay_orden "Chimay: G2 on only with G1":
+  {{ estado('CHIMAY_G2') }} - {{ estado('CHIMAY_G1') }} <= 0, {{ horas(etapas=('cronologica', 'tipica')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='cheves_para_g2_primero',
+     descripcion='Cheves no puede parar, y si hay que parar una unidad se para la G2: la G1 siempre está encendida.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-06-20',
+     desde='2025-06-20',
+     hasta='2026-09-05',
+     bloques='no aplica: los bloques simples no tienen el estado (encendida o apagada) de las unidades.',
+     tipica='aproximada: el estado vale para el bloque completo del período típico.') %}
+constraint coes_cheves_para_g2_primero "Cheves: G1 always on":
+  {{ estado('CHEVES_G1') }} >= 1, {{ horas(etapas=('cronologica', 'tipica')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='matucana_15_m3s',
+     descripcion='Matucana turbina como máximo 15 m3/s, por una falla en la compuerta del pulmón 1.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-04-05',
+     desde='2025-04-05',
+     hasta='2025-04-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param matucana_15_m3s >= 0, default 15;
+
+constraint coes_matucana_15_m3s "Matucana: largest flow [m3/s]":
+  {{ caudal('MATUCANA') }} <= matucana_15_m3s, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='matucana_sin_rsf_2025',
+     descripcion='Matucana no da RSF en todo el día, por una falla en la compuerta del pulmón 1.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-04-05',
+     desde='2025-04-05',
+     hasta='2025-04-05',
+     bloques='exacta: sin reserva en todo el bloque es lo mismo que sin reserva en cada hora.') %}
+constraint coes_matucana_sin_rsf_2025 "MATUCANA: no RSF reserve [MW]":
+  {{ reserva('MATUCANA', 'RSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='chimay_75_mw_0_18',
+     descripcion='Chimay genera como máximo 75 MW y entrega como máximo 45 m3/s entre las 00:00 y las 18:00, por trabajos en el río aguas abajo.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2026-09-20',
+     desde='2026-09-20',
+     hasta='2026-09-20',
+     bloques='aproximada: el límite se aplica al promedio de los bloques completos dentro del horario; si no cabe ninguno, no se aplica.') %}
+param chimay_75_mw_0_18 >= 0, default 75;
+param chimay_75_mw_0_18_caudal >= 0, default 45;
+
+constraint coes_chimay_75_mw_0_18 "Chimay: largest power [MW]":
+  {{ generacion('CHIMAY') }} <= chimay_75_mw_0_18, {{ horas(0, 18) }};
+
+constraint coes_chimay_75_mw_0_18_caudal "Chimay: largest flow [m3/s]":
+  {{ caudal('CHIMAY') }} <= chimay_75_mw_0_18_caudal, {{ horas(0, 18) }};
+{% endcall %}
+
+{% call instruccion(
+     id='chimay_75_mw_7_18',
+     descripcion='Chimay genera como máximo 75 MW y entrega como máximo 45 m3/s entre las 07:00 y las 18:00, por trabajos en el río aguas abajo.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2026-10-05',
+     desde='2026-10-05',
+     hasta='2026-11-20',
+     bloques='aproximada: el límite se aplica al promedio de los bloques completos dentro del horario; si no cabe ninguno, no se aplica.') %}
+param chimay_75_mw_7_18 >= 0, default 75;
+param chimay_75_mw_7_18_caudal >= 0, default 45;
+
+constraint coes_chimay_75_mw_7_18 "Chimay: largest power [MW]":
+  {{ generacion('CHIMAY') }} <= chimay_75_mw_7_18, {{ horas(7, 18) }};
+
+constraint coes_chimay_75_mw_7_18_caudal "Chimay: largest flow [m3/s]":
+  {{ caudal('CHIMAY') }} <= chimay_75_mw_7_18_caudal, {{ horas(7, 18) }};
+{% endcall %}
+
+{% call instruccion(
+     id='cheves_plana_g2_84_mw',
+     descripcion='Cheves mantiene encendidas sus dos unidades, con generación plana, y la G2 genera como máximo 84 MW, por los cojinetes de empuje.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-12-20',
+     desde='2024-12-20',
+     hasta='2025-06-05',
+     bloques='aproximada: los bloques simples no tienen orden ni estado de las unidades; solo se escribe la potencia máxima de la G2.',
+     tipica='aproximada: se compara el promedio de un bloque con el del anterior.') %}
+param cheves_g2_max >= 0, default 84;
+
+constraint coes_cheves_dos_unidades "Cheves: both units on":
+  {{ estado('CHEVES') }} >= 2, {{ horas(etapas=('cronologica', 'tipica')) }};
+
+constraint coes_cheves_generacion_plana "Cheves: same power as the hour before [MW]":
+  {{ generacion('CHEVES') }} - ({{ generacion_previa('CHEVES') }}) = 0, {{ horas(primera=False, etapas=('cronologica', 'tipica')) }};
+
+constraint coes_cheves_g2_max "Cheves G2: largest power [MW]":
+  {{ generacion('CHEVES_G2') }} <= cheves_g2_max, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='cerro_del_aguila_max_agc',
+     descripcion='Las unidades de Cerro del Águila conectadas al AGC generan como máximo 180 MW (G1), 193 MW (G2) y 180 MW (G3).',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-10-05',
+     desde='2024-10-05',
+     hasta='2024-12-05',
+     bloques='no aplica: la regla necesita una variable binaria, y las etapas del SDDP no llevan binarias.') %}
+param cerro_del_aguila_g1_max_agc >= 0, default 180;
+param cerro_del_aguila_g2_max_agc >= 0, default 193;
+param cerro_del_aguila_g3_max_agc >= 0, default 180;
+
+var cerro_del_aguila_g1_en_agc binary;
+constraint coes_cerro_del_aguila_g1_en_agc "CERRO DEL AGUILA G1: reserve only with the AGC on [MW]":
+  {{ reserva('CERRO_DEL_AGUILA_G1', 'RSF') }} - {{ potencia_disponible('CERRO_DEL_AGUILA_G1') }} * cerro_del_aguila_g1_en_agc <= 0, {{ horas_uc() }};
+constraint coes_cerro_del_aguila_g1_en_agc_max "CERRO DEL AGUILA G1: largest power with the AGC on [MW]":
+  {{ generacion('CERRO_DEL_AGUILA_G1') }} + {{ reserva('CERRO_DEL_AGUILA_G1', 'RSF', sentido='subida') }} + {{ potencia_disponible('CERRO_DEL_AGUILA_G1') }} * cerro_del_aguila_g1_en_agc - cerro_del_aguila_g1_max_agc * cerro_del_aguila_g1_en_agc <= {{ potencia_disponible('CERRO_DEL_AGUILA_G1') }}, {{ horas_uc() }};
+
+var cerro_del_aguila_g2_en_agc binary;
+constraint coes_cerro_del_aguila_g2_en_agc "CERRO DEL AGUILA G2: reserve only with the AGC on [MW]":
+  {{ reserva('CERRO_DEL_AGUILA_G2', 'RSF') }} - {{ potencia_disponible('CERRO_DEL_AGUILA_G2') }} * cerro_del_aguila_g2_en_agc <= 0, {{ horas_uc() }};
+constraint coes_cerro_del_aguila_g2_en_agc_max "CERRO DEL AGUILA G2: largest power with the AGC on [MW]":
+  {{ generacion('CERRO_DEL_AGUILA_G2') }} + {{ reserva('CERRO_DEL_AGUILA_G2', 'RSF', sentido='subida') }} + {{ potencia_disponible('CERRO_DEL_AGUILA_G2') }} * cerro_del_aguila_g2_en_agc - cerro_del_aguila_g2_max_agc * cerro_del_aguila_g2_en_agc <= {{ potencia_disponible('CERRO_DEL_AGUILA_G2') }}, {{ horas_uc() }};
+
+var cerro_del_aguila_g3_en_agc binary;
+constraint coes_cerro_del_aguila_g3_en_agc "CERRO DEL AGUILA G3: reserve only with the AGC on [MW]":
+  {{ reserva('CERRO_DEL_AGUILA_G3', 'RSF') }} - {{ potencia_disponible('CERRO_DEL_AGUILA_G3') }} * cerro_del_aguila_g3_en_agc <= 0, {{ horas_uc() }};
+constraint coes_cerro_del_aguila_g3_en_agc_max "CERRO DEL AGUILA G3: largest power with the AGC on [MW]":
+  {{ generacion('CERRO_DEL_AGUILA_G3') }} + {{ reserva('CERRO_DEL_AGUILA_G3', 'RSF', sentido='subida') }} + {{ potencia_disponible('CERRO_DEL_AGUILA_G3') }} * cerro_del_aguila_g3_en_agc - cerro_del_aguila_g3_max_agc * cerro_del_aguila_g3_en_agc <= {{ potencia_disponible('CERRO_DEL_AGUILA_G3') }}, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='matucana_rsf_un_grupo',
+     descripcion='Matucana da RSF con un solo grupo a la vez.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2023-07-20',
+     desde='2023-07-20',
+     hasta='2023-07-20',
+     bloques='no aplica: la regla necesita una variable binaria, y las etapas del SDDP no llevan binarias.') %}
+var matucana_g1_en_agc binary;
+constraint coes_matucana_g1_en_agc "MATUCANA G1: reserve only with the AGC on [MW]":
+  {{ reserva('MATUCANA_G1', 'RSF') }} - {{ potencia_disponible('MATUCANA_G1') }} * matucana_g1_en_agc <= 0, {{ horas_uc() }};
+
+var matucana_g2_en_agc binary;
+constraint coes_matucana_g2_en_agc "MATUCANA G2: reserve only with the AGC on [MW]":
+  {{ reserva('MATUCANA_G2', 'RSF') }} - {{ potencia_disponible('MATUCANA_G2') }} * matucana_g2_en_agc <= 0, {{ horas_uc() }};
+
+constraint coes_matucana_rsf_un_grupo "Matucana: units with the AGC on":
+  matucana_g1_en_agc + matucana_g2_en_agc <= 1, {{ horas_uc() }};
+{% endcall %}
+
+{% call instruccion(
+     id='canon_del_pato_rsf_sin_g1_g4',
+     descripcion='Cañón del Pato da RSF sin las unidades G1 y G4.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-02-05',
+     desde='2024-02-05',
+     hasta='2024-02-20',
+     bloques='exacta: sin reserva en todo el bloque es lo mismo que sin reserva en cada hora.') %}
+constraint coes_canon_del_pato_g1_g4 "Canon del Pato G1 and G4: no RSF reserve [MW]":
+  {{ reserva('CANON_DEL_PATO_G1', 'RSF') }} + {{ reserva('CANON_DEL_PATO_G4', 'RSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='canon_del_pato_rsf_59_mw',
+     descripcion='Cañón del Pato da RSF con una banda máxima de 59 MW en la central.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2024-02-05',
+     desde='2024-02-05',
+     hasta='2024-02-20',
+     bloques='aproximada: la reserva máxima se aplica al promedio de cada bloque.') %}
+param canon_del_pato_banda >= 0, default 59;
+
+constraint coes_canon_del_pato_banda "Canon del Pato: largest RSF reserve, up [MW]":
+  {{ reserva('CANON_DEL_PATO', 'RSF', sentido='subida') }} <= canon_del_pato_banda, {{ horas() }};
+
+constraint coes_canon_del_pato_banda_bajada "Canon del Pato: largest RSF reserve, down [MW]":
+  {{ reserva('CANON_DEL_PATO', 'RSF', sentido='bajada') }} <= canon_del_pato_banda, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='malacas_tg4_2_horas',
+     descripcion='La unidad TG4 de Malacas opera a máxima generación dos horas al día y el resto a mínima carga, por el gas disponible.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-06-05',
+     desde='2025-06-05',
+     hasta='2025-07-05',
+     bloques='no aplica: la regla necesita una variable binaria, y las etapas del SDDP no llevan binarias.') %}
+param malacas_tg4_2_horas_horas >= 0, default 2;
+
+var malacas_tg4_2_horas_alta binary;
+constraint coes_malacas_tg4_2_horas "Malacas TG4: high power or low power [MW]":
+  {{ generacion('MALACAS_TG4') }} - {{ potencia_disponible('MALACAS_TG4') }} * malacas_tg4_2_horas_alta <= {{ potencia_minima('MALACAS_TG4') }}, {{ horas_uc() }};
+constraint coes_malacas_tg4_2_horas_horas "Malacas TG4: hours of the day at high power [h]":
+  sum{b in day} dur[b] * malacas_tg4_2_horas_alta <= malacas_tg4_2_horas_horas, {{ horas_uc(23, 24) }};
+{% endcall %}
+
+{% call instruccion(
+     id='malacas_tg4_80_mw_4_horas',
+     descripcion='La unidad TG4 de Malacas genera 80 MW durante 4 horas al día y su potencia mínima el resto, con unos 12 millones de pies cúbicos de gas por día.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2026-01-20',
+     desde='2026-01-20',
+     hasta='2026-07-20',
+     bloques='no aplica: la regla necesita una variable binaria, y las etapas del SDDP no llevan binarias.') %}
+param malacas_tg4_80_mw_4_horas_mw >= 0, default 80;
+param malacas_tg4_80_mw_4_horas_horas >= 0, default 4;
+
+var malacas_tg4_80_mw_4_horas_alta binary;
+constraint coes_malacas_tg4_80_mw_4_horas "Malacas TG4: high power or low power [MW]":
+  {{ generacion('MALACAS_TG4') }} - malacas_tg4_80_mw_4_horas_mw * malacas_tg4_80_mw_4_horas_alta <= {{ potencia_minima('MALACAS_TG4') }}, {{ horas_uc() }};
+constraint coes_malacas_tg4_80_mw_4_horas_max "Malacas TG4: largest power [MW]":
+  {{ generacion('MALACAS_TG4') }} <= malacas_tg4_80_mw_4_horas_mw, {{ horas_uc() }};
+constraint coes_malacas_tg4_80_mw_4_horas_horas "Malacas TG4: hours of the day at high power [h]":
+  sum{b in day} dur[b] * malacas_tg4_80_mw_4_horas_alta <= malacas_tg4_80_mw_4_horas_horas, {{ horas_uc(23, 24) }};
+{% endcall %}
+
+{% call instruccion(
+     id='malacas_tg4_80_mw_5_horas',
+     descripcion='La unidad TG4 de Malacas genera 80 MW durante 5 horas al día y su potencia mínima el resto, con unos 13 millones de pies cúbicos de gas por día.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-11-05',
+     desde='2025-11-05',
+     hasta='2026-01-05',
+     bloques='no aplica: la regla necesita una variable binaria, y las etapas del SDDP no llevan binarias.') %}
+param malacas_tg4_80_mw_5_horas_mw >= 0, default 80;
+param malacas_tg4_80_mw_5_horas_horas >= 0, default 5;
+
+var malacas_tg4_80_mw_5_horas_alta binary;
+constraint coes_malacas_tg4_80_mw_5_horas "Malacas TG4: high power or low power [MW]":
+  {{ generacion('MALACAS_TG4') }} - malacas_tg4_80_mw_5_horas_mw * malacas_tg4_80_mw_5_horas_alta <= {{ potencia_minima('MALACAS_TG4') }}, {{ horas_uc() }};
+constraint coes_malacas_tg4_80_mw_5_horas_max "Malacas TG4: largest power [MW]":
+  {{ generacion('MALACAS_TG4') }} <= malacas_tg4_80_mw_5_horas_mw, {{ horas_uc() }};
+constraint coes_malacas_tg4_80_mw_5_horas_horas "Malacas TG4: hours of the day at high power [h]":
+  sum{b in day} dur[b] * malacas_tg4_80_mw_5_horas_alta <= malacas_tg4_80_mw_5_horas_horas, {{ horas_uc(23, 24) }};
+{% endcall %}
+
+{% call instruccion(
+     id='malacas_tg4_85_mw_6_horas',
+     descripcion='La unidad TG4 de Malacas genera 85 MW durante 6 horas al día y 35 MW el resto, con unos 14,5 millones de pies cúbicos de gas por día.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2026-09-05',
+     desde='2026-09-05',
+     hasta='2026-10-20',
+     bloques='no aplica: la regla necesita una variable binaria, y las etapas del SDDP no llevan binarias.') %}
+param malacas_tg4_85_mw_6_horas_mw >= 0, default 85;
+param malacas_tg4_85_mw_6_horas_horas >= 0, default 6;
+param malacas_tg4_85_mw_6_horas_resto >= 0, default 35;
+
+var malacas_tg4_85_mw_6_horas_alta binary;
+constraint coes_malacas_tg4_85_mw_6_horas "Malacas TG4: high power or low power [MW]":
+  {{ generacion('MALACAS_TG4') }} - malacas_tg4_85_mw_6_horas_mw * malacas_tg4_85_mw_6_horas_alta + malacas_tg4_85_mw_6_horas_resto * malacas_tg4_85_mw_6_horas_alta <= malacas_tg4_85_mw_6_horas_resto, {{ horas_uc() }};
+constraint coes_malacas_tg4_85_mw_6_horas_horas "Malacas TG4: hours of the day at high power [h]":
+  sum{b in day} dur[b] * malacas_tg4_85_mw_6_horas_alta <= malacas_tg4_85_mw_6_horas_horas, {{ horas_uc(23, 24) }};
+{% endcall %}
+
+{% call instruccion(
+     id='malacas_tg4_tres_niveles',
+     descripcion='La unidad TG4 de Malacas genera a potencia efectiva 6 horas al día, 35 MW otras 6 horas y 60 MW el resto, con unos 18 millones de pies cúbicos de gas por día.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2026-11-05',
+     desde='2026-11-05',
+     hasta='2026-12-20',
+     bloques='no aplica: la regla necesita una variable binaria, y las etapas del SDDP no llevan binarias.') %}
+param malacas_tg4_media >= 0, default 60;
+param malacas_tg4_baja >= 0, default 35;
+param malacas_tg4_horas_plena >= 0, default 6;
+param malacas_tg4_horas_baja >= 0, default 6;
+
+var tg4_plena binary;
+var tg4_baja binary;
+constraint coes_malacas_tg4_un_nivel "Malacas TG4: one level at a time":
+  tg4_plena + tg4_baja <= 1, {{ horas_uc() }};
+constraint coes_malacas_tg4_niveles "Malacas TG4: full, middle or low power [MW]":
+  {{ generacion('MALACAS_TG4') }} - {{ potencia_disponible('MALACAS_TG4') }} * tg4_plena + malacas_tg4_media * tg4_plena + malacas_tg4_media * tg4_baja - malacas_tg4_baja * tg4_baja <= malacas_tg4_media, {{ horas_uc() }};
+constraint coes_malacas_tg4_horas_plena "Malacas TG4: hours of the day at full power [h]":
+  sum{b in day} dur[b] * tg4_plena <= malacas_tg4_horas_plena, {{ horas_uc(23, 24) }};
+constraint coes_malacas_tg4_horas_baja "Malacas TG4: hours of the day at low power [h]":
+  sum{b in day} dur[b] * tg4_baja >= malacas_tg4_horas_baja, {{ horas_uc(23, 24) }};
+{% endcall %}
+
+{% call instruccion(
+     id='malacas_tg4_3_o_4_horas',
+     descripcion='La unidad TG4 de Malacas opera a potencia efectiva 3 horas al día, o a 80 MW 4 horas, y el resto a su potencia mínima.',
+     fuente='Programa diario del COES, anexo 5 (Restricciones Operativas)',
+     fecha='2025-07-20',
+     desde='2025-07-20',
+     hasta='2025-10-20',
+     bloques='no aplica: la regla necesita una variable binaria, y las etapas del SDDP no llevan binarias.') %}
+param malacas_tg4_80_mw >= 0, default 80;
+
+var tg4_efectiva binary;
+var tg4_80_mw binary;
+var tg4_dia_80_mw binary;
+constraint coes_malacas_tg4_3_o_4 "Malacas TG4: full power, 80 MW or the smallest power [MW]":
+  {{ generacion('MALACAS_TG4') }} - {{ potencia_disponible('MALACAS_TG4') }} * tg4_efectiva - malacas_tg4_80_mw * tg4_80_mw <= {{ potencia_minima('MALACAS_TG4') }}, {{ horas_uc() }};
+constraint coes_malacas_tg4_max_80 "Malacas TG4: 80 MW, or more at full power [MW]":
+  {{ generacion('MALACAS_TG4') }} - {{ potencia_disponible('MALACAS_TG4') }} * tg4_efectiva <= malacas_tg4_80_mw, {{ horas_uc() }};
+constraint coes_malacas_tg4_3_horas "Malacas TG4: 3 hours at full power, on a day without 80 MW [h]":
+  sum{b in day} dur[b] * tg4_efectiva + 3 * tg4_dia_80_mw <= 3, {{ horas_uc(23, 24) }};
+constraint coes_malacas_tg4_4_horas "Malacas TG4: 4 hours at 80 MW, on a day of 80 MW [h]":
+  sum{b in day} dur[b] * tg4_80_mw - 4 * tg4_dia_80_mw <= 0, {{ horas_uc(23, 24) }};
+{% endcall %}

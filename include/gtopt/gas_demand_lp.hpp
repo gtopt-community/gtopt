@@ -81,6 +81,8 @@ private:
   OptTRealSched fail_cost_;
 
   STBIndexHolder<ColIndex> fail_cols_;
+  /// Blocks with a zero load and no fail column (`lp_reduction`).
+  ZeroCells zero_cells_;
   STBIndexHolder<double> load_values_;
 };
 

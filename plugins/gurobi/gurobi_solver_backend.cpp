@@ -698,7 +698,7 @@ void GurobiSolverBackend::add_row(int num_elements,
                                   double rowlb,
                                   double rowub)
 {
-  invalidate_problem_data();
+  invalidate_row_data();
 
   const int rc = GRBaddrangeconstr(m_model_,
                                    num_elements,
@@ -720,7 +720,7 @@ void GurobiSolverBackend::add_rows(int num_rows,
                                    const double* rowlb,
                                    const double* rowub)
 {
-  invalidate_problem_data();
+  invalidate_row_data();
 
   if (num_rows == 0) {
     return;
@@ -1011,6 +1011,11 @@ std::size_t GurobiSolverBackend::scratch_bytes() const noexcept
           + m_col_solution_.capacity() + m_reduced_cost_.capacity()
           + m_row_price_.capacity())
       * sizeof(double);
+}
+
+void GurobiSolverBackend::invalidate_row_data() const noexcept
+{
+  // Row bounds live in the local mirrors: nothing cached depends on rows.
 }
 
 void GurobiSolverBackend::invalidate_problem_data() const noexcept
@@ -1497,6 +1502,143 @@ bool GurobiSolverBackend::has_mip_incumbent() const
     return false;
   }
   return is_mip != 0 && sol_count > 0;
+}
+
+std::optional<SolverBound> GurobiSolverBackend::best_bound() const
+{
+  if (m_model_ == nullptr) {
+    return std::nullopt;
+  }
+  int is_mip = 0;
+  if (GRBgetintattr(m_model_, GRB_INT_ATTR_IS_MIP, &is_mip) != 0) {
+    return std::nullopt;
+  }
+  const int stat = grb_get_status(m_model_);
+  if (is_mip != 0) {
+    // ObjBound includes ObjCon; +-GRB_INFINITY while there is no bound.
+    switch (stat) {
+      case GRB_LOADED:
+      case GRB_INFEASIBLE:
+      case GRB_INF_OR_UNBD:
+      case GRB_UNBOUNDED:
+      case GRB_CUTOFF:
+      case GRB_NUMERIC:
+      case GRB_INPROGRESS:
+        return std::nullopt;
+      default:
+        break;
+    }
+    double bound = 0.0;
+    if (GRBgetdblattr(m_model_, GRB_DBL_ATTR_OBJBOUND, &bound) != 0
+        || std::abs(bound) >= GRB_INFINITY)
+    {
+      return std::nullopt;
+    }
+    return SolverBound {.value = bound, .from_mip = true};
+  }
+  if (stat != GRB_OPTIMAL) {
+    return std::nullopt;
+  }
+  double primal = 0.0;
+  if (GRBgetdblattr(m_model_, GRB_DBL_ATTR_OBJVAL, &primal) != 0) {
+    return std::nullopt;
+  }
+  int basis_status = 0;
+  const int ncols = get_num_cols();
+  if (ncols <= 0
+      || GRBgetintattrarray(m_model_, GRB_INT_ATTR_VBASIS, 0, 1, &basis_status)
+          == 0)
+  {
+    // An optimal basis: the objective is the dual objective too.
+    return SolverBound {.value = primal};
+  }
+  // Barrier without crossover: Gurobi reports no dual objective, so it is
+  // computed from its row duals (not from RC: see `lp_dual_objective`).
+  // The matrix is read in blocks of columns, never copied whole.
+  const auto nc = static_cast<std::size_t>(ncols);
+  const auto nr = static_cast<std::size_t>(get_num_rows());
+  std::vector<double> dual(nr);
+  if (nr > 0
+      && GRBgetdblattrarray(
+             m_model_, GRB_DBL_ATTR_PI, 0, static_cast<int>(nr), dual.data())
+          != 0)
+  {
+    return std::nullopt;
+  }
+  bool matrix_ok = true;
+  const auto for_each_entry = [&](auto&& visit)
+  {
+    constexpr int block = 4096;
+    std::vector<int> begin(block);
+    std::vector<int> index;
+    std::vector<double> coeff;
+    for (int first = 0; first < ncols; first += block) {
+      const int len = std::min(block, ncols - first);
+      int nnz = 0;
+      if (GRBgetvars(m_model_, &nnz, nullptr, nullptr, nullptr, first, len)
+          != 0)
+      {
+        matrix_ok = false;
+        return;
+      }
+      index.resize(static_cast<std::size_t>(nnz));
+      coeff.resize(static_cast<std::size_t>(nnz));
+      if (GRBgetvars(m_model_,
+                     &nnz,
+                     begin.data(),
+                     index.data(),
+                     coeff.data(),
+                     first,
+                     len)
+          != 0)
+      {
+        matrix_ok = false;
+        return;
+      }
+      for (int k = 0; k < len; ++k) {
+        const auto uk = static_cast<std::size_t>(k);
+        const auto end =
+            static_cast<std::size_t>(k + 1 < len ? begin[uk + 1] : nnz);
+        for (auto e = static_cast<std::size_t>(begin[uk]); e < end; ++e) {
+          visit(static_cast<std::size_t>(index[e]),
+                static_cast<std::size_t>(first) + uk,
+                coeff[e]);
+        }
+      }
+    }
+  };
+  const auto value = lp_dual_objective(
+      LpDualPoint {
+          .row_lb = {row_lower(), nr},
+          .row_ub = {row_upper(), nr},
+          .col_lb = {col_lower(), nc},
+          .col_ub = {col_upper(), nc},
+          .cost = {obj_coefficients(), nc},
+          .row_dual = dual,
+          .primal = {col_solution(), nc},
+          .offset = m_obj_offset_,
+          .dual_tol = 1e-6,  // Gurobi's default OptimalityTol
+      },
+      for_each_entry);
+  if (!matrix_ok) {
+    return std::nullopt;
+  }
+  if (!value.has_value()) {
+    return std::nullopt;
+  }
+  // Not a vertex: approximate whether or not `value->estimated`.
+  return SolverBound {
+      .value = value->value,
+      .from_mip = false,
+      .approximate = true,
+      .error = value->error,
+  };
+}
+
+std::optional<bool> GurobiSolverBackend::accepted_relaxed_tolerance() const
+{
+  // GRB_SUBOPTIMAL (relaxed tolerances) is not accepted as optimal.
+  return false;
 }
 
 bool GurobiSolverBackend::is_abandoned() const

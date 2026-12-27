@@ -57,6 +57,10 @@ struct CutLoadResult
   /// back to the algebraically-original (pre-shift) physical
   /// objective.  Empty when no offsets were applied.
   StrongIndexVector<SceneIndex, double> alpha_offsets_per_scene {};
+  /// What the shift took off each scene's objective: the offset times the
+  /// prices of the α columns that were shifted (`terminal_shift_weight`).
+  /// This, not the offset, is the constant to add back.
+  StrongIndexVector<SceneIndex, double> alpha_restitution_per_scene {};
   /// Cuts with at least one coefficient whose state key
   /// `(class, var, uid)` did not resolve in the target LP.
   int cuts_with_missing_keys {};

@@ -849,7 +849,7 @@ void MindOptSolverBackend::add_row(int num_elements,
                                    double rowlb,
                                    double rowub)
 {
-  invalidate_problem_data();
+  invalidate_row_data();
 
   const int rc = MDOaddrangeconstr(m_model_,
                                    num_elements,
@@ -868,7 +868,7 @@ void MindOptSolverBackend::add_rows(int num_rows,
                                     const double* rowlb,
                                     const double* rowub)
 {
-  invalidate_problem_data();
+  invalidate_row_data();
 
   if (num_rows == 0) {
     return;
@@ -999,6 +999,11 @@ std::size_t MindOptSolverBackend::scratch_bytes() const noexcept
           + m_col_solution_.capacity() + m_reduced_cost_.capacity()
           + m_row_price_.capacity())
       * sizeof(double);
+}
+
+void MindOptSolverBackend::invalidate_row_data() const noexcept
+{
+  m_rowbounds_cached_ = false;
 }
 
 void MindOptSolverBackend::invalidate_problem_data() const noexcept
@@ -1523,6 +1528,53 @@ bool MindOptSolverBackend::has_mip_incumbent() const
       return true;
     }
   }
+  return false;
+}
+
+std::optional<SolverBound> MindOptSolverBackend::best_bound() const
+{
+  if (m_model_ == nullptr) {
+    return std::nullopt;
+  }
+  // MindOpt has no best-bound attribute; `DualObjVal` is the dual
+  // objective of an LP and the tree bound of a MIP.
+  int num_int = 0;
+  int num_bin = 0;
+  if (MDOgetintattr(m_model_, MDO_INT_ATTR_NUM_INT_VARS, &num_int) != MDO_OKAY
+      || MDOgetintattr(m_model_, MDO_INT_ATTR_NUM_BIN_VARS, &num_bin)
+          != MDO_OKAY)
+  {
+    return std::nullopt;
+  }
+  const bool is_mip = num_int > 0 || num_bin > 0;
+  const int stat = mdo_get_status(m_model_);
+  if (is_mip ? (stat == MDO_UNKNOWN || stat == MDO_INFEASIBLE
+                || stat == MDO_UNBOUNDED || stat == MDO_INF_OR_UBD)
+             : stat != MDO_OPTIMAL)
+  {
+    return std::nullopt;
+  }
+  double primal = 0.0;
+  double dual = 0.0;
+  // Both fail without a solution: a MIP stopped before its first
+  // incumbent reports no bound.
+  if (MDOgetdblattr(m_model_, MDO_DBL_ATTR_PRIMAL_OBJ_VAL, &primal) != MDO_OKAY
+      || MDOgetdblattr(m_model_, MDO_DBL_ATTR_DUAL_OBJ_VAL, &dual) != MDO_OKAY)
+  {
+    return std::nullopt;
+  }
+  // Both carry the ObjCon of the last effective optimize, which can be
+  // stale (see obj_value()): their difference does not.
+  return SolverBound {
+      .value = obj_value() - (primal - dual),
+      .from_mip = is_mip,
+      .approximate = !is_mip && duality_gap_is_open(primal, dual),
+  };
+}
+
+std::optional<bool> MindOptSolverBackend::accepted_relaxed_tolerance() const
+{
+  // Only MDO_OPTIMAL is accepted; MDO_SUB_OPTIMAL is not.
   return false;
 }
 

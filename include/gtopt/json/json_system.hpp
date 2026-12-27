@@ -39,7 +39,9 @@
 #include <gtopt/json/json_emission_zone.hpp>
 #include <gtopt/json/json_flow.hpp>
 #include <gtopt/json/json_flow_right.hpp>
+#include <gtopt/json/json_flowgate.hpp>
 #include <gtopt/json/json_fuel.hpp>
+#include <gtopt/json/json_fuel_group.hpp>
 #include <gtopt/json/json_fuel_oil_network.hpp>
 #include <gtopt/json/json_future_cost.hpp>
 #include <gtopt/json/json_gas_network.hpp>
@@ -228,6 +230,8 @@ struct json_data_contract<System>
                       Array<LineCommitment>,
                       LineCommitment>,
       json_array_null<"contingency_array", Array<Contingency>, Contingency>,
+      json_array_null<"flowgate_array", Array<Flowgate>, Flowgate>,
+      json_array_null<"fuel_group_array", Array<FuelGroup>, FuelGroup>,
       json_array_null<"inertia_zone_array", Array<InertiaZone>, InertiaZone>,
       json_array_null<"inertia_provision_array",
                       Array<InertiaProvision>,
@@ -348,6 +352,8 @@ struct json_data_contract<System>
                                  system.simple_commitment_array,
                                  system.line_commitment_array,
                                  system.contingency_array,
+                                 system.flowgate_array,
+                                 system.fuel_group_array,
                                  system.inertia_zone_array,
                                  system.inertia_provision_array,
                                  system.reliability_zone_array,

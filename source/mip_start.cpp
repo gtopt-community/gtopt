@@ -60,42 +60,53 @@ namespace detail
   return std::clamp(r, lb, ub);
 }
 
-ProvenStartCheck check_start_proves_mip(std::optional<double> relax_obj,
+ProvenStartCheck check_start_proves_mip(std::optional<double> lower_bound,
                                         std::optional<double> start_obj,
                                         std::optional<double> rel_tol,
                                         std::optional<double> abs_tol,
-                                        double gap_factor)
+                                        double gap_factor,
+                                        double bound_error)
 {
   ProvenStartCheck out;
-  if (!relax_obj.has_value() || !start_obj.has_value()
-      || !std::isfinite(*relax_obj) || !std::isfinite(*start_obj))
-  {
-    out.reason = "no relaxation bound or start objective";
+  if (!lower_bound.has_value() || !std::isfinite(*lower_bound)) {
+    out.reason = "the relaxation proved no bound";
+    return out;
+  }
+  if (!start_obj.has_value() || !std::isfinite(*start_obj)) {
+    out.reason = "no start objective";
     return out;
   }
   const double z_start = *start_obj;
-  out.gap_abs = z_start - *relax_obj;
+  out.gap_abs = z_start - *lower_bound;
   out.gap_rel = (z_start != 0.0) ? out.gap_abs / std::abs(z_start) : 0.0;
   if (!std::isfinite(gap_factor) || gap_factor <= 0.0 || gap_factor > 1.0) {
     out.reason = std::format("gap_factor {} outside (0, 1]", gap_factor);
     return out;
   }
+  if (!std::isfinite(bound_error) || bound_error < 0.0) {
+    out.reason = "the error of the relaxation bound is unknown";
+    return out;
+  }
+  out.margin = bound_error;
   const double rel = std::max(0.0, rel_tol.value_or(0.0));
   const double abs_gap = std::max(0.0, abs_tol.value_or(0.0));
   if (rel <= 0.0 && abs_gap <= 0.0) {
     out.reason = "no explicit mip_gap / mip_gap_abs";
     return out;
   }
-  // A relaxation above the start contradicts the bound: numbers from
-  // different LPs or a relaxation stopped early.  Allow round-off only.
+  // A bound above the start contradicts it: numbers from different LPs.
+  // Allow round-off only.
   if (out.gap_abs < -1e-9 * std::max(1.0, std::abs(z_start))) {
-    out.reason = "relaxation objective above the start's";
+    out.reason = "relaxation bound above the start's objective";
     return out;
   }
   out.tolerance = gap_factor * std::max(rel * std::abs(z_start), abs_gap);
-  out.proven = out.gap_abs <= out.tolerance;
+  out.proven = out.gap_abs + out.margin <= out.tolerance;
   if (!out.proven) {
-    out.reason = "gap above the tolerance";
+    out.reason = out.gap_abs <= out.tolerance
+        ? "gap within the tolerance, but not with the error of the approximate "
+          "bound"
+        : "gap above the tolerance";
   }
   return out;
 }
@@ -1273,6 +1284,7 @@ std::expected<MipStartReport, Error> apply_mip_start(
   report.relaxation_feasible = feasible;
   if (feasible) {
     report.relax_obj = li.get_obj_value();
+    report.relax_bound = li.best_bound();
   }
 
   if (!feasible) {
@@ -1664,9 +1676,9 @@ std::expected<MipStartReport, Error> apply_mip_start(
   }
   // Keep the verified start (and its verify basis) for the final
   // fixed-integer LP, and test whether the relaxation bound proves it
-  // within the MIP gap (`skip_proven`).  The relaxation objective was read
-  // right after Stage 0, before the guard's floors (it is the bound of the
-  // MIP itself).  An SOS2 start's `start_obj` is SOS-relaxed: neither.
+  // within the MIP gap (`skip_proven`).  The relaxation bound was read right
+  // after Stage 0, before the guard's floors (it is a bound of the MIP
+  // itself).  An SOS2 start's `start_obj` is SOS-relaxed: neither.
   const bool want_skip =
       opts.skip_proven.enabled.value_or(MipStartSkipProven::default_enabled);
   const bool want_reuse = opts.reuse_verify_basis_enabled();
@@ -1696,29 +1708,46 @@ std::expected<MipStartReport, Error> apply_mip_start(
     }
     if (want_skip) {
       const auto chk = detail::check_start_proves_mip(
-          report.relax_obj,
+          report.relax_bound.transform([](const SolverBound& b)
+                                       { return b.value; }),
           report.start_obj,
           base_opts.mip_gap,
           base_opts.mip_gap_abs,
           opts.skip_proven.gap_factor.value_or(
-              MipStartSkipProven::default_gap_factor));
+              MipStartSkipProven::default_gap_factor),
+          report.relax_bound.value_or(SolverBound {}).error);
       report.mip_proven = chk.proven;
-      report.proven_gap_rel = chk.gap_rel;
+      const double start_size = std::abs(report.start_obj.value_or(0.0));
+      const auto relative = [start_size](double v)
+      { return start_size > 0.0 ? v / start_size : 0.0; };
+      report.proven_margin_rel = relative(chk.margin);
+      // Only an approximate bound has an error to add.
+      const auto margin_text = chk.margin > 0.0
+          ? std::format(" + {:.4f}% bound error", 100.0 * relative(chk.margin))
+          : std::string {};
+      if (report.relax_bound.has_value()) {
+        report.proven_gap_rel = chk.gap_rel;
+      }
       if (chk.proven) {
         SPDLOG_INFO(
-            "MIP-start[{}]: start PROVEN within the MIP gap by the "
-            "relaxation bound (gap {:.4f}% <= {:.4f}%): the MIP solve can "
-            "be skipped",
+            "MIP-start[{}]: start within the MIP gap of the relaxation bound{} "
+            "(gap {:.4f}%{} <= {:.4f}%): the MIP solve can be skipped",
             source,
+            report.relax_bound.value_or(SolverBound {}).approximate
+                ? " (approx)"
+                : "",
             100.0 * chk.gap_rel,
-            std::abs(report.start_obj.value_or(0.0)) > 0.0 ? 100.0
-                    * chk.tolerance / std::abs(report.start_obj.value_or(0.0))
-                                                           : 0.0);
+            margin_text,
+            100.0 * relative(chk.tolerance));
       } else {
-        SPDLOG_INFO("MIP-start[{}]: MIP solve needed ({}, gap {:.4f}%)",
-                    source,
-                    chk.reason,
-                    100.0 * chk.gap_rel);
+        SPDLOG_INFO(
+            "MIP-start[{}]: MIP solve needed ({}{})",
+            source,
+            chk.reason,
+            report.proven_gap_rel.has_value()
+                ? std::format(
+                      ", gap {:.4f}%{}", 100.0 * chk.gap_rel, margin_text)
+                : std::string {});
       }
     }
   }
@@ -1726,11 +1755,14 @@ std::expected<MipStartReport, Error> apply_mip_start(
   if (verified) {
     const double relax = report.relax_obj.value_or(0.0);
     const double sobj = report.start_obj.value_or(0.0);
-    const double gap =
-        (std::abs(sobj) > 0.0) ? 100.0 * (sobj - relax) / std::abs(sobj) : 0.0;
+    // The gap to what the relaxation PROVED, not to its primal objective.
+    const auto gap = report.relax_bound.has_value()
+        ? bound_gap(report.start_obj, report.relax_bound->value)
+        : std::optional<BoundGap> {};
     SPDLOG_INFO(
         "MIP-start[{}]: {} VERIFIED start ({} integer cols, effort={}, "
-        "start_obj={}, relax_obj={}, gap={:.3f}%, repair_rounds={}, "
+        "start_obj={}, relax_obj={}, relax_bound={}, gap={}, "
+        "repair_rounds={}, "
         "sub_mip={}, vertex={})",
         source,
         report.injected ? "injected" : "backend declined",
@@ -1738,7 +1770,14 @@ std::expected<MipStartReport, Error> apply_mip_start(
         enum_name(effort),
         confidential_value(sobj, 10),
         confidential_value(relax, 10),
-        gap,
+        report.relax_bound.has_value()
+            ? std::format("{}{}",
+                          confidential_value(report.relax_bound->value, 10),
+                          report.relax_bound->approximate ? " (approx)" : "")
+            : std::string {"none"},
+        gap.has_value() && gap->rel.has_value()
+            ? std::format("{:.3f}%", 100.0 * *gap->rel)
+            : std::string {"unknown"},
         report.repair_rounds,
         report.sub_mip_used,
         vertex);

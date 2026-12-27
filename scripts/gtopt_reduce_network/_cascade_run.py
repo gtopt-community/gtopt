@@ -52,6 +52,7 @@ def cascade_run(
         save_reducer_config,
     )
     from gtopt_reduce_network._io import load_case, save_case
+    from gtopt_reduce_network._line_conversion import save_line_conversion
     from gtopt_reduce_network._project_dispatch import project_results
     from gtopt_reduce_network._reduce import ReduceConfig, reduce_case
 
@@ -69,6 +70,7 @@ def cascade_run(
     save_case(result.case, reduced_path)
     save_busmap(result.busmap, busmap_path)
     save_linemap(result.linemap, linemap_path)
+    save_line_conversion(result.line_conversion, out / "line_conversion.csv")
     save_aggregator(result.aggregator, aggregator_path)
     save_reducer_config(cfg.as_dict(), reducer_config_path)
 
@@ -112,7 +114,7 @@ def cascade_run(
     project_results(
         reduced_outdir,
         busmap=result.busmap,
-        linemap=result.linemap,
+        line_conversion=result.line_conversion,
         aggregator=result.aggregator,
         output_dir=projected_outdir,
     )

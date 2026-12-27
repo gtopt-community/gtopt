@@ -564,6 +564,7 @@ def _check_2y_global_indicators(
     opts = _make_opts_2y(tmp_path, case_name)
     opts["pasada_hydro"] = pasada_hydro
     opts["pasada_mode"] = pasada_mode
+    opts["typical_day_volume"] = "auto"  # the default of the command line
     convert_plp_case(opts)
 
     # --- PLP side: parse PLP data ---
@@ -630,7 +631,14 @@ def _check_2y_global_indicators(
     assert plp_counts["hid_indep_centrals"] > 0, (
         "plp_case_2y should have at least one hid_indep central"
     )
-    assert gtopt_counts["stateless_reservoirs"] == 0, (
+    # PANGUE and PEHUENCHE are small ponds, on a daily cycle when the
+    # stages are typical days.
+    cyclic = {
+        r["name"]
+        for r in data["system"].get("reservoir_array", [])
+        if r.get("daily_cycle") or r.get("use_state_variable") is False
+    }
+    assert cyclic == {"PANGUE", "PEHUENCHE"}, (
         "hid_indep must NOT map to daily_cycle/use_state_variable=False "
         "(EstocFIndep only affects aperture-class indexing in PLP)"
     )
@@ -1178,7 +1186,8 @@ def test_plp_case_2y_aperture_sddp_backward_pass(tmp_path):
     # The aperture backward pass must have actually run (not collapsed to
     # monolithic) and the solve must reach optimality.
     assert "Aperture" in output, f"aperture backward pass did not run:\n{output}"
-    assert "monolithic" not in output.lower(), (
+    assert "SDDPMethod: starting" in output, f"SDDP did not run:\n{output}"
+    assert "using monolithic solver" not in output, (
         f"expected SDDP, but gtopt collapsed to monolithic:\n{output}"
     )
     assert "optimal" in output.lower(), f"SDDP did not reach optimal:\n{output}"

@@ -1,0 +1,36 @@
+# instrucciones_cno_historial.tampl -- operating rules of the CNO (Colombia) (expired)
+#
+# Source: agreements (acuerdos) of the Consejo Nacional de Operacion,
+# https://www.cno.org.co/index.php/acuerdos ; `fecha` is the date of the
+# agreement.  AGC = secondary frequency control.
+#
+# Input of `gtopt-daily build --instructions cno_historial`.  The functions, the kinds
+# of stage and the fields of an instruction are described in
+# `instrucciones_cen.tampl` and in docs/user-constraints.md.
+module instrucciones_cno_historial;
+
+{% call instruccion(
+     id='agc_5_unidades',
+     descripcion='El AGC se reparte en al menos 5 unidades. El acuerdo no dice desde qué reserva cuenta una unidad: escriba ese valor en el parámetro, en MW, y active la instrucción.',
+     fuente='Acuerdo CNO 2041 del 02/10/2025, https://www.cno.org.co/index.php/content/acuerdo-2041-por-el-cual-se-modifican-los-parametros-velocidad-maxima-de-cambio-de-carga',
+     fecha='2025-10-02',
+     desde='2025-10-02',
+     hasta='2026-12-15',
+     activa=False,
+     bloques='no aplica: la regla necesita una variable binaria, y las etapas del SDDP no llevan binarias.') %}
+param agc_5_unidades >= 0, default 5;
+param agc_5_unidades_reserva >= 0, default 0;
+
+{% set suma = [] %}
+{% for unidad in unidades_con_reserva('AGC') %}
+{% set z = 'agc_' ~ loop.index %}
+{% if suma.append(z) %}{% endif %}
+var {{ z }} binary;
+constraint cno_agc_5_unidades_{{ loop.index }} "{{ unidad }}: smallest AGC reserve to count [MW]":
+  {{ reserva(unidad, 'AGC') }} - agc_5_unidades_reserva * {{ z }} >= 0, {{ horas_uc() }};
+{% endfor %}
+{% if suma %}
+constraint cno_agc_5_unidades "Units with AGC":
+  {{ suma | join(' + ') }} >= agc_5_unidades, {{ horas_uc() }};
+{% endif %}
+{% endcall %}

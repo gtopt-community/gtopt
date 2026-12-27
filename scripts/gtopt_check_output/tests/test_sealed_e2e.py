@@ -69,13 +69,16 @@ def test_a_encrypt_outputs_with_key(
     run = co_main.run_analysis(res, [res / "planning.json"], key_file=key_file)
     assert run.ctx.info.confidential and run.ctx.info.encrypt_outputs
     assert run.planning == sh.planning()
-    # encrypt_outputs: the same checks warn, with aggregate-only text
-    # (no per-bus LMP); the attribution lines are identical.
-    got_w, ref_w = _warnings(run.report), _warnings(plain_run.report)
-    assert len(got_w) == len(ref_w)
-    assert [w for w in got_w if w.startswith("negative duals A")] == [
-        w for w in ref_w if w.startswith("negative duals A")
-    ]
+    # encrypt_outputs: the same checks warn, with aggregate-only text (no
+    # per-bus LMP).  The prices are not split by row, so the attribution
+    # lines warn in place of the causes.
+    got_w = _warnings(run.report)
+    assert {f.check for f in run.report.findings if f.severity == "WARNING"} == {
+        f.check for f in plain_run.report.findings if f.severity == "WARNING"
+    }
+    plain = [f.message for f in plain_run.report.findings]
+    attribution = [w for w in got_w if w.startswith("negative duals A")]
+    assert len(attribution) == 1 and attribution[0] in plain
     assert not any("min LMP" in w or "(min " in w for w in got_w)
     ref = plain_run.report.indicators["negative_duals"]
     got = run.report.indicators["negative_duals"]

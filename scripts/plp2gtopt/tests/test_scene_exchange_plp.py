@@ -67,6 +67,7 @@ def test_default_snowmelt_one_group(tmp_path: Path) -> None:
     """Default conversion: common apertures in every stage, one group."""
     planning = _convert(_source(tmp_path, (2, 3)), tmp_path / "out")
     assert _groups(planning) == [0, 0, 0]
+    assert planning["options"]["sddp_options"]["cut_sharing_mode"] == "none"
 
 
 def test_legacy_deshielo_splits_with_reason(

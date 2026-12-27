@@ -98,6 +98,17 @@ from gtopt_expand._base import (
 )
 from gtopt_expand._base import hydro_month_name as _hydro_month_name
 from gtopt_expand._template_engine import render_tson
+from gtopt_expand.available_requirement import (
+    EXCESS_CARRIER,
+    MAULE_CARRIER,
+    MAULE_TABLE,
+    NO_LIMIT,
+    RELEASE_CARRIER,
+    RESERVE_COVERAGE,
+    carrier,
+    irrigation_reserve,
+    maule_table,
+)
 from gtopt_expand.maule_savings import (
     DEFAULT_COSTO_RIEGO_NS_MAULE,
     DEFAULT_COSTO_RIEGO_NS_RES105,
@@ -106,6 +117,7 @@ from gtopt_expand.maule_savings import (
 from gtopt_expand.operation_table_lp import (
     apply_maule_tables,
     maule_tables_ready,
+    table_entity,
 )
 from gtopt_shared.agreement_files import MONTH_END_LIST, month_ends
 
@@ -128,6 +140,14 @@ _HOURS_PER_MONTH = {
 }
 _HM3_PER_M3S_H = 0.0036
 
+#: ``maule_undelivered = price`` [USD/hm3].  In the 1x1 dry case 69 000 moves
+#: almost no water and 139 000 most of what the data price (278 000) moves.
+UNDELIVERED_PRICE_USD_HM3 = 140000.0
+#: ``none`` / ``reserve`` [USD/hm3]: only breaks ties, so that water worth
+#: the same elsewhere goes to the irrigation.  Ten times the spill O&M cost
+#: of the converters (0.1 USD/hm3): deliver before spilling.
+UNDELIVERED_TIEBREAK_USD_HM3 = 1.0
+
 #: dam³ per hm³.  PLP prices Maule volume ledgers per dam³ (``FVol =
 #: ScaleVol/FPhi`` on dam³/ScaleVol columns, genpdmaule.f:520,529 with
 #: ``etadursc = edur/ScaleVol``, edur = hours × FactTiempoH, :267 and
@@ -136,6 +156,11 @@ _DAM3_PER_HM3 = 1000.0
 #: Hours in which the reserve_start ledger refills to its full-reserve
 #: provision in the normal regime (fill rate = emax / (0.0036 * h)).
 RESERVE_FILL_HOURS = 24.0
+
+
+def _offtake_name(district: str) -> str:
+    """FlowRight of a district: ``Rie`` prefix -> ``retiro_`` prefix."""
+    return "retiro_" + district[3:] if district.startswith("Rie") else district
 
 
 class MauleAgreement(_RightsAgreementBase):
@@ -294,6 +319,25 @@ class MauleAgreement(_RightsAgreementBase):
             for s in self._cfg.get("colbun_out_stages") or []
             if 0 < s <= len(flows) and flows[s - 1] > 0
         ]
+        if out and self._cfg.get("offtakes_available"):
+            fed = [d for d in self._cfg["districts"] if d.get("fed_by_colbun")]
+            if fed:
+                wet = [
+                    int(st.get("number", i + 1))
+                    for i, st in enumerate(self._get_stages())
+                    if int(st.get("number", i + 1)) not in out
+                ]
+                for district in fed:
+                    district.update(dry_stages=out, wet_stages=wet)
+                _logger.warning(
+                    "maule: COLBUN is out of service (Pmax 0 in plpmance.dat) in"
+                    " %d stage(s) with Res. 105 irrigation: %s.  No water reaches"
+                    " %s there; the other offtakes keep their shares",
+                    len(out),
+                    ", ".join(str(s) for s in out[:12]) + (", ..." if out[12:] else ""),
+                    ", ".join(str(d["name"]) for d in fed),
+                )
+                return
         if out:
             self._requirement_unmet(
                 "maule: COLBUN is out of service (Pmax 0 in plpmance.dat) in %d"
@@ -550,6 +594,172 @@ class MauleAgreement(_RightsAgreementBase):
             and maule_tables_ready(self._cfg)
         )
 
+    @property
+    def _offtakes_available(self) -> bool:
+        """The Res. 105 delivery is a hard requirement, with no price."""
+        cfg = self._cfg
+        if (
+            self._variant["offtake_requirement"] != "available"
+            or not self.balance_cost
+            or self._machicura_model() != "pasada"
+        ):
+            return False
+        if not (
+            self._use_tables
+            and cfg.get("anchor_gen_ref_maule")
+            and cfg.get("anchor_gen_ref_invernada")
+        ):
+            _logger.warning(
+                "maule: offtake_requirement = available needs the operation"
+                " tables and the generation flows of both lakes; the Res. 105"
+                " shortfall keeps its price"
+            )
+            return False
+        return True
+
+    def _convenio_stages(self, res105_values: list[float]) -> list[int]:
+        """Stages whose 1947 curve (art. 2) tops the Res. 105 one.
+
+        Only there can the 1947 deficit exist without a Res. 105 shortfall:
+        with ``u = qdrah - qter`` and ``qdrah >= QDefRiego - qinv``, a
+        positive ``u`` means ``hoya + qinv + qter < C`` (the 1947 curve), so
+        the Armerillo flow, and with it qa105, is at least ``D - C + u``
+        short of the Res. 105 curve ``D``: ``C <= D`` gives shortfall >= u.
+        """
+        if self._stage_parser is None:
+            return []
+        riego_max = float(self._cfg["gasto_riego_max"])
+        return [
+            int(stage.get("number", i + 1))
+            for i, (stage, pct, curve) in enumerate(
+                zip(self._get_stages(), self._pct_riego_stage(), res105_values)
+            )
+            if pct / 100.0 * riego_max > curve + 1e-9
+        ]
+
+    def _irrigation_reserve_stage(self) -> list[float] | None:
+        """Stock for the coming irrigation, per stage [hm3].
+
+        ``None`` when ``maule_undelivered`` is not ``reserve`` or the data
+        are missing (a warning says so).
+        """
+        cfg = self._cfg
+        if self._variant["maule_undelivered"] != "reserve":
+            return None
+        curve = self._lake_supply_stage()
+        series = {
+            key: cfg.get(f"{key}_by_hydrology")
+            for key in ("q_hoya", "q_invernada", "q_maule")
+        }
+        needed = [*series.values(), cfg.get("invernada_tunnel_cap")]
+        needed.append(cfg.get("v_max_invernada"))
+        if not all(needed) or cfg.get("v_min_invernada") is None:
+            _logger.warning(
+                "maule: maule_undelivered = reserve needs the inflows of the"
+                " basin and of both lakes and the volumes and tunnel of La"
+                " Invernada; no water is kept for the irrigation"
+            )
+            return None
+        share = float(cfg["pct_riego_reserva"]) / 100.0
+        coverage = float(self._variant.get("maule_reserve_coverage", RESERVE_COVERAGE))
+        if not 0.0 <= coverage <= 1.0:
+            raise ValueError(f"maule_reserve_coverage {coverage:g} is not in [0, 1]")
+        return irrigation_reserve(
+            curve,
+            self._stage_hours(len(curve)),
+            [
+                (basin, [a + share * b for a, b in zip(own, lake, strict=True)])
+                for basin, own, lake in zip(
+                    series["q_hoya"] or [],
+                    series["q_invernada"] or [],
+                    series["q_maule"] or [],
+                    strict=True,
+                )
+            ],
+            coverage,
+        )
+
+    def _requirement_table(
+        self, tables: list[dict[str, Any]], per_stage: dict[str, Any]
+    ) -> None:
+        """Append ``maule_exigible`` and its carriers (offtakes available)."""
+        savings = (self._cfg.get("maule_savings") or {}).get("savings") or {}
+        stages = self._get_stages()[: len(per_stage["q_res105"])]
+        uids = [int(st.get("number", i + 1)) for i, st in enumerate(stages)]
+        room = savings.get("res105_room") or {}
+        saved = savings.get("dep_mandatory") or {}
+        curve = [
+            min(float(q), room.get(uid, float(q)))
+            for uid, q in zip(uids, per_stage["q_res105"])
+        ]
+        reserve = self._irrigation_reserve_stage()
+        if reserve is not None:
+            per_stage = {**per_stage, "riego_futuro": reserve}
+            self._cfg["irrigation_reserve"] = True
+            self.flow_rights.append(carrier(RELEASE_CARRIER, f"{MAULE_TABLE}.q_libre"))
+        rivers = [d for d in self._cfg["districts"] if self._river_offtake(d)]
+        names = {_offtake_name(str(d["name"])) for d in rivers}
+        taken = [0.0] * len(uids)
+        for fr in self.flow_rights:
+            if fr["name"] in names:
+                fmax = fr["fmax"]
+                for i in range(len(uids)):
+                    top = fmax[i] if isinstance(fmax, list) else fmax
+                    taken[i] += max(top) if isinstance(top, list) else float(top)
+        table = maule_table(
+            {
+                "river_offtake_flows": [
+                    f for d in rivers for f in d["river_flow_refs"]
+                ],
+                "river_offtake_rest": self._cfg["river_offtake_rest"],
+                **self._cfg,
+                "shortage_spread": self._variant["maule_shortage_spread"] == "season",
+                "lake_covers_res105": self._lake_covers_res105,
+            },
+            {
+                **per_stage,
+                "q_res105": curve,
+                "q_ahorro": [saved.get(uid, 0.0) for uid in uids],
+                "d_rio": taken,
+            },
+        )
+        caps = (savings.get("deficit") or {}).get("by_stage") or {}
+        if caps:
+            # A25 par. 4.b: the agreed maximum of a deficit season.
+            table["per_stage"]["tope"] = [caps.get(u, (NO_LIMIT,))[0] for u in uids]
+            table["per_stage"]["tope_pend"] = [
+                caps[u][1] if u in caps else 0.0 for u in uids
+            ]
+            table["inputs"]["lmaule_1sep"] = {"right_in": "maule_vol_lmaule_1sep"}
+            table["outputs"][-1]["expr"] = (
+                f"max(min({table['outputs'][-1]['expr']},"
+                " tope + tope_pend * lmaule_1sep - ahorro), 0)"
+            )
+        self.flow_rights.append(carrier(MAULE_CARRIER, f"{MAULE_TABLE}.q_res105"))
+        self.flow_rights.append(carrier(EXCESS_CARRIER, f"{MAULE_TABLE}.q_exceso"))
+        if self._cfg.get("convenio_stages"):
+            table["outputs"].append(
+                {
+                    "name": "q_convenio",
+                    "expr": "min(friego * riego_max, q_paso + min(q_lago, q_deficit))",
+                }
+            )
+            self.flow_rights.append(
+                carrier("maule_convenio_exigible", f"{MAULE_TABLE}.q_convenio")
+            )
+        # La Invernada passes its inflow on in a deficit stage (1947 art. 8);
+        # what the tunnel cannot carry stays free (invernada_exceso), so the
+        # storing slack is closed there and needs no price.
+        for fr in self.flow_rights:
+            if fr["name"] == "invernada_embalsar" and self._cfg.get(
+                "invernada_embalsar_table"
+            ):
+                for key in ("fmax", "target", "uvalue"):
+                    fr.pop(key, None)
+                fr["fmax_table"] = "maule_invernada.max_sin_deficit"
+        entity = table_entity(table)
+        tables.append(entity)
+
     def _operation_tables(self) -> list[dict[str, Any]]:
         if not self._cfg.get("use_operation_tables"):
             return []
@@ -562,28 +772,32 @@ class MauleAgreement(_RightsAgreementBase):
                 ("dias_acum", "dias_acum_temp"),
             )
         }
-        return apply_maule_tables(
+        per_stage: dict[str, Any] = {
+            "friego": [p / 100.0 for p in self._pct_riego_stage()],
+            MONTH_END_LIST: month_ends(
+                [int(st.get("month", 1)) for st in self._get_stages()]
+            ),
+            "q_res105": self._stage_monthly_values(
+                [float(v) for v in cfg["caudal_res105"]],
+                "caudal_res105_manual",
+                "n_agnos_res105_manual",
+            ),
+            "ano_vigente": [
+                float(int(stage.get("year", 0) or 0) >= first_year)
+                for stage in self._get_stages()
+            ],
+            **monthly,
+        }
+        tables = apply_maule_tables(
             cfg,
-            {
-                "friego": [p / 100.0 for p in self._pct_riego_stage()],
-                MONTH_END_LIST: month_ends(
-                    [int(st.get("month", 1)) for st in self._get_stages()]
-                ),
-                "q_res105": self._stage_monthly_values(
-                    [float(v) for v in cfg["caudal_res105"]],
-                    "caudal_res105_manual",
-                    "n_agnos_res105_manual",
-                ),
-                "ano_vigente": [
-                    float(int(stage.get("year", 0) or 0) >= first_year)
-                    for stage in self._get_stages()
-                ],
-                **monthly,
-            },
+            per_stage,
             self.flow_rights,
             self.volume_rights,
             flow_cap=PLP_UNBOUNDED_FLOW,
         )
+        if cfg.get("offtakes_available"):
+            self._requirement_table(tables, per_stage)
+        return tables
 
     def _qdef_riego_layers(
         self, *, force: bool = False, prefix: str = "maule_qdef_riego"
@@ -610,21 +824,22 @@ class MauleAgreement(_RightsAgreementBase):
             or not refs
         ):
             return []
-        gmax = float(cfg["gasto_riego_max"])
         layers: list[tuple[dict[int, float], list[int]]] = []
         stages = self._get_stages()
-        pcts = self._pct_riego_stage()
+        # The cap leaves room for what the lake may complete; the deficit of
+        # the 1947 agreement itself keeps its own table.
+        curve = self._lake_supply_stage() if force else self._riego_curve_stage()
         # Latest stages first: the first carrier holds the automatic
         # monthly curve, the manual years fall into the next ones.
-        for i in reversed(range(len(pcts))):
+        for i in reversed(range(len(curve))):
             month = int(stages[i]["month"])
             number = int(stages[i].get("number", i + 1))
             for months, numbers in layers:
-                if months.setdefault(month, pcts[i]) == pcts[i]:
+                if months.setdefault(month, curve[i]) == curve[i]:
                     numbers.insert(0, number)
                     break
             else:
-                layers.append(({month: pcts[i]}, [number]))
+                layers.append(({month: curve[i]}, [number]))
         return [
             {
                 "name": prefix + (f"_{k}" if k > 1 else ""),
@@ -640,7 +855,7 @@ class MauleAgreement(_RightsAgreementBase):
                         {
                             "volume": 0.0,
                             "slope": -1.0 if months[m] > 0.0 else 0.0,
-                            "constant": months[m] / 100.0 * gmax,
+                            "constant": months[m],
                             "months": [MONTH_NAMES[m - 1]],
                         }
                         for m in sorted(months)
@@ -689,12 +904,52 @@ class MauleAgreement(_RightsAgreementBase):
             )
         if qdef is None:
             return out
-        if not qdef_layers:
+        if self._lake_covers_res105:
+            q_hoya = self._cfg.get("q_hoya_inter_maule") or []
+            supply = self._lake_supply_stage()
+            inflow = [*map(float, q_hoya), *([0.0] * len(supply))]
+            tope = [max(s - q, 0.0) for s, q in zip(supply, inflow)]
+        else:
+            tope = qdef
+        if not qdef_layers and tope == qdef:
             out["mean"] = "maule_qdef_riego"
         else:
             out["mean"] = "maule_qdef_tope"
-            self._cfg["qdef_tope_mean"] = self._to_tb_sched(qdef)
+            self._cfg["qdef_tope_mean"] = self._to_tb_sched(tope)
         return out
+
+    @property
+    def _lake_covers_res105(self) -> bool:
+        """The lake completes the Res. 105 curve, not only the 1947 table."""
+        return self._variant["maule_lake_supply"] == "res105"
+
+    def _riego_curve_stage(self) -> list[float]:
+        """1947 art. 2 table per stage [m3/s]: PRiegoMaule x GastoRiegoMax."""
+        gmax = float(self._cfg["gasto_riego_max"])
+        return [p / 100.0 * gmax for p in self._pct_riego_stage()]
+
+    def _res105_curve_stage(self) -> list[float]:
+        """Res. 105 curve per stage [m3/s], manual years included."""
+        return self._stage_monthly_values(
+            [float(v) for v in self._cfg["caudal_res105"]],
+            "caudal_res105_manual",
+            "n_agnos_res105_manual",
+        )
+
+    def _lake_supply_stage(self) -> list[float]:
+        """Flow up to which the lake may complete the river [m3/s].
+
+        ``maule_lake_supply = res105``: the larger of the 1947 table and the
+        Res. 105 curve in the months of the irrigation season (a 1947 value
+        above 0; PLP TipoEtaDR), 0 out of it.
+        """
+        table = self._riego_curve_stage()
+        if not self._lake_covers_res105:
+            return table
+        return [
+            max(c, r) if c > 0.0 else 0.0
+            for c, r in zip(table, self._res105_curve_stage(), strict=True)
+        ]
 
     def _qdef_riego_stage(self) -> list[float] | None:
         """Per-stage PLP ``QDefRiego = max(friego·GastoRiegoMax − QHoyaInter, 0)``.
@@ -1246,11 +1501,15 @@ class MauleAgreement(_RightsAgreementBase):
         pct_riego = cfg["pct_riego_mensual"]
         if self._stage_parser is not None:
             # Manual years (PRiegoMauleAnual) keyed by the plpeta year.
-            irr_fmax_schedule = self._to_tb_sched(
-                [p / 100.0 * float(riego_max) for p in self._pct_riego_stage()]
-            )
+            irr_fmax_schedule = self._to_tb_sched(self._lake_supply_stage())
         else:
-            irr_fmax_schedule = self._monthly_fmax_schedule(pct_riego, riego_max)
+            months = [float(p) for p in pct_riego]
+            if self._lake_covers_res105:
+                months = [
+                    max(p, 100.0 * float(r) / float(riego_max)) if p > 0.0 else 0.0
+                    for p, r in zip(months, cfg["caudal_res105"], strict=True)
+                ]
+            irr_fmax_schedule = self._monthly_fmax_schedule(months, riego_max)
 
         # maule_flow_caps = plp: FijaMaule leaves IQMNRH / IQMORH at
         # DINFTY in the irrigation season (0 outside it) and IQMCEH at
@@ -1280,11 +1539,7 @@ class MauleAgreement(_RightsAgreementBase):
         caudal_res105 = cfg["caudal_res105"]
         if self._stage_parser is not None:
             # Manual years (QRiego105Anual) keyed by the plpeta year.
-            res105_values = self._stage_monthly_values(
-                [float(v) for v in caudal_res105],
-                "caudal_res105_manual",
-                "n_agnos_res105_manual",
-            )
+            res105_values = self._res105_curve_stage()
         else:
             res105_values = self._hydro_to_stage_schedule(caudal_res105)
         # `discharge` aliases `target` (OptTBRealFieldSched / 2D) —
@@ -1301,7 +1556,7 @@ class MauleAgreement(_RightsAgreementBase):
 
         costo_embalsar = cfg.get("costo_embalsar", 1500.0)
         costo_no_embalsar = cfg.get("costo_no_embalsar", 1000.0)
-        costo_canelon = cfg.get("costo_canelon", 0.0)
+        costo_canelon = self._costo_canelon()
 
         # --- Rights ledgers (remaining = cap - used) ---
         ledgers = self._ledger_context()
@@ -1329,6 +1584,11 @@ class MauleAgreement(_RightsAgreementBase):
         invernada_excess = self._invernada_excess_rule(invernada, costo_embalsar)
         # the PAMPL rows render from the cfg (invernada_nivel term)
         self._cfg["invernada_excess"] = invernada_excess
+        # Storing slack closed in the deficit stages, without a price: only
+        # when the tunnel capacity is known (invernada_exceso frees the rest).
+        self._cfg["invernada_embalsar_table"] = (
+            bool(sign_form.get("available")) and invernada_excess is not None
+        )
         self._cfg.pop("invernada_economy", None)
         econ_invernada = self._invernada_economy_context(invernada)
         # Stage-start regime gate (1 in the normal regime, 0 below):
@@ -1368,7 +1628,7 @@ class MauleAgreement(_RightsAgreementBase):
         self._cfg["cap_layers"] = cap_carrier["layers"]
         self._cfg["cap_mean"] = cap_carrier["mean"]
         canelon_anchored = bool(cfg.get("anchor_gen_ref_canelon"))
-        if float(cfg.get("costo_canelon", 0.0) or 0.0) > 0 and not canelon_anchored:
+        if costo_canelon > 0 and not canelon_anchored:
             _logger.warning(
                 "maule: bocatoma %r has no generation waterway — its"
                 " CostoCanelon is dropped (an unanchored priced FlowRight"
@@ -1488,6 +1748,12 @@ class MauleAgreement(_RightsAgreementBase):
             hours.append(float(raw) if raw else _HOURS_PER_MONTH[month])
         return hours
 
+    def _costo_canelon(self) -> float:
+        """Price of the Canelon intake flow (``maule_canelon_cost``)."""
+        if self._variant["maule_canelon_cost"] == "none":
+            return 0.0
+        return float(self._cfg.get("costo_canelon", 0.0) or 0.0)
+
     def _riego_target_values(self, riego_max: float) -> list[float]:
         """Per-stage bound D of qter = qmnr + qmor [m3/s].
 
@@ -1574,7 +1840,8 @@ class MauleAgreement(_RightsAgreementBase):
         cost = float(
             self._cfg.get("costo_riego_ns_maule", DEFAULT_COSTO_RIEGO_NS_MAULE)
         )
-        self._cfg.pop("maule_riego_entregado", None)
+        for key in ("maule_riego_entregado", "offtakes_available", "convenio_stages"):
+            self._cfg.pop(key, None)
         if not self.balance_cost:
             return {
                 "balance_cost": False,
@@ -1583,26 +1850,62 @@ class MauleAgreement(_RightsAgreementBase):
                 "res105_uvalue": valor_105 if valor_105 > 0 else None,
             }
         machicura = self._machicura_model() != "pasada"
+        available = self._offtakes_available
+        # One price for one shortage (without a priced Res. 105 shortfall the
+        # 1947 account keeps its own).
+        once = available or (
+            self._variant["maule_shortage_price"] == "once" and valor_105 > 0
+        )
+        convenio = self._convenio_stages(res105_values) if once else []
+        self._cfg["offtakes_available"] = available
+        self._cfg["river_offtake_rest"] = (
+            1.0
+            - sum(
+                float(d["percentage"])
+                for d in self._cfg["districts"]
+                if self._river_offtake(d)
+            )
+            / 100.0
+        )
+        self._cfg["convenio_stages"] = convenio
         targets = self._riego_target_values(riego_max)
         shortfall = 0.0
         riego_uvalue: float | None = None
         if machicura:
             shortfall = max(valor_riego, 0.0)
+        elif once:
+            pass  # one price for the shortage, none for the water delivered
         elif valor_riego > cost:
             shortfall = valor_riego - cost
         elif cost > valor_riego:
             riego_uvalue = -(cost - max(valor_riego, 0.0))
+        price_105 = 0.0
+        explicit = self._variant.get("maule_undelivered_price_usd_hm3")
+        if explicit is not None:
+            price_105 = float(explicit) * _HM3_PER_M3S_H
+        elif not available or self._variant["maule_undelivered"] == "data":
+            price_105 = valor_105
+        elif self._variant["maule_undelivered"] == "price":
+            price_105 = UNDELIVERED_PRICE_USD_HM3 * _HM3_PER_M3S_H
+        else:
+            price_105 = UNDELIVERED_TIEBREAK_USD_HM3 * _HM3_PER_M3S_H
         ctx: dict[str, Any] = {
             "balance_cost": True,
             "riego_uvalue": riego_uvalue,
             # machicura: qdrah is not tied to qter, keep its legacy price.
             "qdrah_uvalue": -cost if machicura else None,
-            "riego_no_cargado_cost": None if machicura else -cost,
+            # The 1947 account qdrah stays; its unserved part is priced only
+            # when it is not already in the Res. 105 shortfall.
+            "riego_no_cargado": not machicura,
+            "riego_no_cargado_cost": None if machicura or once else -cost,
+            "convenio_stages": convenio if once and not available else [],
+            "convenio_cost": -cost,
+            "available": available,
             "qdrah_fmax": 2.0 * riego_max,
             "riego_shortfall_cost": shortfall if shortfall > 0 else None,
             "riego_target": self._to_tb_sched(targets),
             "res105_uvalue": None,
-            "res105_shortfall_cost": valor_105 if valor_105 > 0 else None,
+            "res105_shortfall_cost": price_105 if price_105 > 0.0 else None,
         }
         if shortfall > 0:
             self._cfg["maule_riego_entregado"] = True
@@ -1710,6 +2013,8 @@ class MauleAgreement(_RightsAgreementBase):
         cfg = self._cfg
         for key in ("maule_savings", "savings_armerillo_lhs", "savings_armerillo_rhs"):
             cfg.pop(key, None)
+        for key in ("savings_entrega_lhs", "savings_entrega_rhs"):
+            cfg.pop(key, None)
         if not cfg.get("agreements"):
             return None
         if self._variant["maule_savings"] == "none":
@@ -1744,6 +2049,15 @@ class MauleAgreement(_RightsAgreementBase):
         cfg["maule_savings"] = ctx
         cfg["savings_armerillo_lhs"] = lhs
         cfg["savings_armerillo_rhs"] = rhs
+        # Lower row at Armerillo: the return takes its place in the curve
+        # (qa105 + r <= curve), what is taken off the flow stays off.
+        cfg["savings_entrega_lhs"] = (
+            f"{lhs} + sum{{b in stage}} dur[b]"
+            " * flow_right('maule_ahorro_devolucion').flow"
+            if lhs
+            else ""
+        )
+        cfg["savings_entrega_rhs"] = rhs[rhs.index(" - ") :] if " - " in rhs else ""
         return ctx
 
     def _build(self) -> None:
@@ -1805,12 +2119,7 @@ class MauleAgreement(_RightsAgreementBase):
         for district in cfg["districts"]:
             pct = district["percentage"]
 
-            # Transform district name: Rie prefix → retiro_ prefix
-            raw_name = district["name"]
-            if raw_name.startswith("Rie"):
-                fr_name = "retiro_" + raw_name[3:]
-            else:
-                fr_name = raw_name
+            fr_name = _offtake_name(str(district["name"]))
 
             fr_district: dict[str, Any] = {
                 "name": fr_name,
@@ -1827,6 +2136,14 @@ class MauleAgreement(_RightsAgreementBase):
                 # central; complements the dist_anclaje_* path).
                 fr_district["junction_a"] = anchor_junction
             district_flow_rights.append(fr_district)
+            if district.get("dry_stages"):
+                numbers = [int(st.get("number", 0)) for st in self._get_stages()]
+                fr_district["fmax"] = self._to_tb_sched(
+                    [
+                        0.0 if n in district["dry_stages"] else district_fmax
+                        for n in numbers
+                    ]
+                )
             if district["river_offtake"]:
                 # As the ecological flows: the floor is the river inflow of
                 # each hydrology, capped by fmax.  No share row, no deficit.

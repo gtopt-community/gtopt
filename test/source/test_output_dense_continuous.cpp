@@ -2,13 +2,13 @@
 //
 // `options.output_dense_continuous` (default true): the `_sol` streams of
 // continuous columns and every `_cost` stream carry one row per (scenario,
-// stage, block) cell where the variable exists, 0 values included; a cell
-// with no LP column has no row.
+// stage, block) cell where the element is active, 0 values included, also
+// where `lp_reduction` built no column; an inactive element has no row.
 //
 //   1) Option: default, JSON round trip, merge.
 //   2) End to end, monolithic and SDDP, two phases, CSV and Parquet,
-//      per_phase and per_scene: an idle unit has its 0 rows, a unit whose
-//      column `lp_reduction` elides (pmax = 0) has none, an all-zero stream
+//      per_phase and per_scene: an idle unit has its 0 rows, and so has a
+//      unit whose column `lp_reduction` elides (pmax = 0); an all-zero stream
 //      has rows and a file even with `output_write_empty = false`.
 //   3) A value stored as 0 after rounding is a 0 row, whatever
 //      `output_drop_rounded_zeros` says (that option acts on sparse streams).
@@ -274,18 +274,15 @@ void tdc_check_cells(const TdcCells& got, const TdcCells& want)
   }
 }
 
-/// Dispatch by (uid, block); the solar cells of blocks 2 and 4 only when
-/// their columns exist.
-[[nodiscard]] TdcCells tdc_dispatch(bool night_columns)
+/// Dispatch by (uid, block); the solar unit is a 0 in blocks 2 and 4.
+[[nodiscard]] TdcCells tdc_dispatch()
 {
   TdcCells cells;
   for (int block = 1; block <= 4; ++block) {
     const bool sun = block % 2 == 1;
     cells[{1, block}] = sun ? 0.0 : 50.0;
     cells[{2, block}] = 0.0;
-    if (sun || night_columns) {
-      cells[{3, block}] = sun ? 50.0 : 0.0;
-    }
+    cells[{3, block}] = sun ? 50.0 : 0.0;
   }
   return cells;
 }
@@ -314,8 +311,7 @@ TEST_CASE("output_dense_continuous: default true, JSON, merge")  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
-    "output_dense_continuous: a 0 row where the column exists, none where "
-    "it does not")
+    "output_dense_continuous: a 0 row for every block of an active element")
 {
   for (const auto format : tdc_formats()) {
     for (const std::string_view partition : {"per_phase", "per_scene"}) {
@@ -335,10 +331,9 @@ TEST_CASE(  // NOLINT
                       .lp_reduction = lp_reduction,
                   });
 
-          // The elided solar columns (lp_reduction, pmax = 0) have no row;
-          // without the reduction the [0, 0] columns exist: 0 rows.
+          // pmax = 0 at night: 0 rows with and without the [0, 0] columns.
           tdc_check_cells(tdc_read(out, format, "Generator", "generation_sol"),
-                          tdc_dispatch(!lp_reduction));
+                          tdc_dispatch());
 
           // All-zero stream: rows, and so a file, although
           // `output_write_empty = false`.
@@ -350,8 +345,8 @@ TEST_CASE(  // NOLINT
                               {{1, 4}, 0.0},
                           });
 
-          // Reduced costs: the same cells as the dispatch; the marginal
-          // unit's is 0.
+          // Reduced costs: only where there is a column (an elided one has
+          // no known reduced cost); the marginal unit's is 0.
           const auto rc = tdc_read(out, format, "Generator", "generation_cost");
           CHECK(rc.size() == (lp_reduction ? 10U : 12U));
           REQUIRE(rc.contains({1, 2}));
@@ -376,10 +371,10 @@ TEST_CASE(  // NOLINT
   };
   for (const auto& c :
        {
-           Case {.options = "", .rows = 10},
+           Case {.options = "", .rows = 12},
            Case {
                .options = R"("output_drop_rounded_zeros": false,)",
-               .rows = 10,
+               .rows = 12,
            },
            Case {.options = R"("output_dense_continuous": false,)", .rows = 0},
            // The former writer: exact zeros go, rounded ones stay.

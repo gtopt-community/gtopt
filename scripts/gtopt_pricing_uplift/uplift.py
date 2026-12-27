@@ -14,6 +14,7 @@ from gtopt_shared.risk_measure import (
     read_risk_measure_csv,
     rescale_duals,
 )
+from gtopt_shared.uc_times import longest_min_up_time
 
 from ._data import (
     Case,
@@ -206,7 +207,8 @@ def _unit_uplift(
             pmin=[],
             pmax=[],
             noload_cost=noload,
-            min_up=float(cmt.get("min_up_time") or 0.0),
+            # by start type: the self-schedule keeps the longest one
+            min_up=longest_min_up_time(cmt),
             min_down=float(cmt.get("min_down_time") or 0.0),
             initial_on=float(cmt.get("initial_status") or 0.0) >= 0.5,
             initial_hours=(

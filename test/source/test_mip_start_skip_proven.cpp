@@ -175,6 +175,8 @@ struct SkipRun
   std::vector<double> row_dual {};
   bool has_report {false};
   MipStartReport report {};
+  /// Published bound and gap.
+  LinearInterface::SolutionBound bound {};
   /// The final fixed-integer LP ran barrier without crossover.
   bool no_crossover {false};
 };
@@ -224,6 +226,7 @@ template<typename Tweak>
     return run;
   }
   run.obj = lp.get_obj_value();
+  run.bound = lp.solution_bound();
   const auto sol = lp.get_col_sol_raw();
   run.col_sol.assign(sol.begin(), sol.end());
   const auto dual = lp.get_row_dual_raw();
@@ -303,6 +306,50 @@ TEST_CASE("check_start_proves_mip: gap test")  // NOLINT
     CHECK_FALSE(check_start_proves_mip(1.0, {}, 0.01, {}, 0.5).proven);
     CHECK_FALSE(
         check_start_proves_mip(std::nan(""), 1.0, 0.01, {}, 0.5).proven);
+  }
+
+  SUBCASE("the error of an approximate bound is added to the gap")
+  {
+    // gap 1000, accepted 2500
+    const auto close =
+        check_start_proves_mip(999'000.0, 1'000'000.0, 0.005, {}, 0.5, 1'400.0);
+    CHECK(close.proven);
+    CHECK(close.margin == doctest::Approx(1'400.0));
+    // The gap itself is reported without it.
+    CHECK(close.gap_abs == doctest::Approx(1'000.0));
+    const auto far =
+        check_start_proves_mip(999'000.0, 1'000'000.0, 0.005, {}, 0.5, 1'600.0);
+    CHECK_FALSE(far.proven);
+    CHECK(far.reason.contains("error of the approximate bound"));
+    // Not known: not proven.
+    for (const double bad : {-1.0, std::nan("")}) {
+      CHECK_FALSE(
+          check_start_proves_mip(999'000.0, 1'000'000.0, 0.005, {}, 0.5, bad)
+              .proven);
+    }
+  }
+
+  SUBCASE("relaxation primal above its dual: only the dual counts")
+  {
+    // A relaxation ended at a loose tolerance: primal 998 000, proven
+    // bound (dual) 990 000, start 1 000 000, accepted gap 2500.
+    constexpr double relax_primal = 998'000.0;
+    constexpr double relax_dual = 990'000.0;
+    constexpr double start = 1'000'000.0;
+    // Inside the tolerance against the primal only ...
+    REQUIRE(check_start_proves_mip(relax_primal, start, 0.005, {}, 0.5).proven);
+    // ... so it is not proven: the true gap is 1 %.
+    const auto c = check_start_proves_mip(relax_dual, start, 0.005, {}, 0.5);
+    CHECK_FALSE(c.proven);
+    CHECK(c.gap_rel == doctest::Approx(0.01));
+    CHECK_FALSE(c.reason.empty());
+  }
+
+  SUBCASE("no proven bound: never proven, whatever the tolerance")
+  {
+    const auto c = check_start_proves_mip({}, 1.0, 1e9, 1e9, 1.0);
+    CHECK_FALSE(c.proven);
+    CHECK(c.reason.contains("bound"));
   }
 
   SUBCASE("relaxation above the start: inconsistent, never proven")
@@ -477,6 +524,17 @@ TEST_CASE(  // NOLINT
     CHECK(rep.mip_proven);
     CHECK(rep.mip_skipped);
     CHECK(rep.proven_gap_rel.value_or(1.0) <= 0.25);
+    // Proven by a bound, not by the relaxation's primal objective.
+    REQUIRE(rep.relax_bound.has_value());
+    const auto bound = rep.relax_bound.value_or(SolverBound {});
+    CHECK_FALSE(bound.from_mip);
+    const double slack = 1e-6 * std::max(1.0, std::abs(ref.obj));
+    CHECK(bound.value <= ref.obj + slack);
+    // The skipped MIP is published with the bound that proved its start.
+    REQUIRE(run.bound.best_bound.has_value());
+    CHECK(run.bound.best_bound.value_or(SolverBound {}).value
+          == doctest::Approx(bound.value));
+    CHECK(run.bound.gap.has_value());
     // The kept start / basis copies are released after the solve.
     CHECK(rep.start_solution.empty());
     CHECK_FALSE(rep.start_basis.has_value());

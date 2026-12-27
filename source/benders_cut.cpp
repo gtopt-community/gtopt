@@ -607,7 +607,9 @@ auto build_strengthened_benders_cut(ColIndex alpha_col,
   // the relaxation must be explicit.
   lp_clone.relax_integers();
   const auto r_lp = lp_clone.resolve(lp_opts);
-  if (!r_lp.has_value() || !lp_clone.is_optimal()) {
+  if (!r_lp.has_value() || !lp_clone.is_optimal()
+      || !lp_clone.has_finite_reduced_costs())
+  {
     SPDLOG_WARN(
         "build_strengthened_benders_cut: LP-relaxation solve failed "
         "(status {}) — caller falls back to the legacy cut path",
@@ -1744,7 +1746,7 @@ struct EdgeNudgeWater
   result.second_pass_seconds =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
           .count();
-  if (r2.has_value() && cloned.is_optimal()) {
+  if (r2.has_value() && cloned.is_optimal() && cloned.has_finite_duals()) {
     return true;
   }
   SPDLOG_WARN(
@@ -1752,7 +1754,7 @@ struct EdgeNudgeWater
       "re-solving with the pass-1 algorithm",
       enum_name(*second_pass));
   const auto r1 = cloned.resolve(opts);
-  return r1.has_value() && cloned.is_optimal();
+  return r1.has_value() && cloned.is_optimal() && cloned.has_finite_duals();
 }
 
 /// The consumed-nudge retries re-solve fresh clones: run them with the
@@ -1878,8 +1880,11 @@ auto elastic_value_solve(const LinearInterface& li,
   {
     return std::nullopt;
   }
+  // The cuts read the duals of this clone: one with unusable duals is not
+  // solved.
   const auto r = cloned.resolve(opts);
-  result.solved = r.has_value() && cloned.is_optimal();
+  result.solved =
+      r.has_value() && cloned.is_optimal() && cloned.has_finite_duals();
   // `elastic_second_pass`: warm re-solve for vertex duals (aperture
   // elastic value cuts, accepted forward repairs).
   if (result.solved) {
@@ -1913,7 +1918,8 @@ namespace
 {
   const auto t1 = std::chrono::steady_clock::now();
   auto r = cloned.resolve(opts);
-  bool solved = r.has_value() && cloned.is_optimal();
+  bool solved =
+      r.has_value() && cloned.is_optimal() && cloned.has_finite_duals();
   if (!solved && !fcut_rows.empty()) {
     result.fcut_infos = apply_fcut_relaxations(cloned, fcut_rows, z_factor);
     if (!result.fcut_infos.empty()) {
@@ -1922,7 +1928,8 @@ namespace
           "cut(s) hard: relaxing them with z (fallback)",
           result.fcut_infos.size());
       r = cloned.resolve(opts);
-      solved = r.has_value() && cloned.is_optimal();
+      solved =
+          r.has_value() && cloned.is_optimal() && cloned.has_finite_duals();
     }
   }
   result.first_pass_seconds =
@@ -2181,7 +2188,8 @@ auto chinneck_filter_solve(const LinearInterface& li,
 
   // Phase 4 — re-solve to confirm the IIS.
   const auto r = clone.resolve(opts);
-  const bool refixed_ok = r.has_value() && clone.is_optimal();
+  const bool refixed_ok =
+      r.has_value() && clone.is_optimal() && clone.has_finite_duals();
 
   if (!refixed_ok) {
     // The supposedly non-essential links were essential after all (penalty
@@ -2205,7 +2213,7 @@ auto chinneck_filter_solve(const LinearInterface& li,
     // Re-solve once more to restore a consistent optimal basis for cut
     // construction.  If even this fails we propagate the failure.
     const auto r2 = clone.resolve(opts);
-    if (!r2.has_value() || !clone.is_optimal()) {
+    if (!r2.has_value() || !clone.is_optimal() || !clone.has_finite_duals()) {
       return std::nullopt;
     }
     return initial;
@@ -2812,7 +2820,8 @@ std::optional<ElasticAcceptRepair> elastic_accept_repair(
     return std::nullopt;
   }
   const auto r = cloned.resolve(opts);
-  bool solved = r.has_value() && cloned.is_optimal();
+  bool solved =
+      r.has_value() && cloned.is_optimal() && cloned.has_finite_duals();
   if (solved) {
     solved = elastic_second_pass(cloned, opts, policy, result);
   }

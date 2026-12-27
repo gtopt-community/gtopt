@@ -1653,16 +1653,26 @@ public:
         default_demand_fail_rhs_shift);
   }
 
-  /// @brief Whether SOURCE elements eliminate their provably-zero LP
-  /// columns/rows.  Default `false` — the un-reduced LP is the honest
-  /// model, and a strong solver presolve reduces it to the same core.
-  /// Enable with `--lp-reduction`
-  /// (or `model_options.lp_reduction = true`) for weak-presolve backends
-  /// (CLP / CBC / HiGHS) that benefit from the smaller LP up front.
+  /// @brief Whether the elements build the reduced LP: no provably-zero
+  /// column or row, single-variable rows as column bounds.  Default
+  /// `true`; `--no-lp-reduction` builds the full LP.
   /// See `ModelOptions::lp_reduction`.
   [[nodiscard]] constexpr bool lp_reduction() const
   {
     return m_options_.model_options.lp_reduction.value_or(default_lp_reduction);
+  }
+
+  /// @brief `lp_reduction` for a constant that an SDDP aperture or a
+  /// sampled forward pass rewrites (inflows, profiles): only the
+  /// monolithic method solves the LP with the data it was built with.
+  ///
+  /// The method must be STATED: code that builds a `PlanningLP` without
+  /// `options.method` may solve it with `SDDPMethod`, and folded inflows
+  /// would then keep the base hydrology in every aperture (invalid cuts).
+  /// `gtopt` always states it (`build_solve_and_output`).
+  [[nodiscard]] constexpr bool lp_reduction_of_scenario_data() const
+  {
+    return lp_reduction() && m_options_.method == MethodType::monolithic;
   }
 
   /// @brief Whether the per-bus power balance is relaxed from `=` to `≥`

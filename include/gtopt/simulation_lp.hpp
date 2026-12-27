@@ -753,6 +753,35 @@ public:
         : 0.0;
   }
 
+  // ── Terminal α layout of a scene with several scenarios ─────────────────
+
+  /// Number of scenarios that have their own set of future-cost (α)
+  /// columns on the LAST phase of scene @p si.
+  ///
+  /// 1 (the default) = one α set for the whole scene LP.  K > 1 = the
+  /// scene LP holds K scenarios and the run loads boundary cuts: every
+  /// scenario ends in its own state, so it needs its own future cost.
+  /// The α columns are then laid out scenario by scenario
+  /// (`uid = sddp_alpha_uid + k * n_source + source`).  Written by
+  /// `register_alpha_variables`, read by the pricing, the boundary-cut
+  /// loader and the output.
+  [[nodiscard]] std::size_t terminal_alpha_scenarios(
+      SceneIndex si) const noexcept
+  {
+    return static_cast<std::size_t>(si) < m_terminal_alpha_scenarios_.size()
+        ? m_terminal_alpha_scenarios_[si]
+        : 1;
+  }
+
+  /// Set the count above.  One slot per scene, sized in the constructor:
+  /// tasks of different scenes may call it at the same time.
+  void set_terminal_alpha_scenarios(SceneIndex si, std::size_t count) noexcept
+  {
+    if (static_cast<std::size_t>(si) < m_terminal_alpha_scenarios_.size()) {
+      m_terminal_alpha_scenarios_[si] = std::max<std::size_t>(count, 1);
+    }
+  }
+
   // ── (scenario, stage) → (scene, phase) factored lookup ──────────────────
   //
   // Scenes partition scenarios and phases partition stages, so the
@@ -2047,6 +2076,9 @@ private:
   // solve via `set_alpha_offsets` and read by `FutureCostLP::add_to_output`.
   // Empty until published; see `alpha_offset` for the out-of-range guard.
   StrongIndexVector<SceneIndex, double> m_alpha_offsets_ {};
+
+  // See `terminal_alpha_scenarios`.  Sized (all 1) in the constructor.
+  StrongIndexVector<SceneIndex, std::size_t> m_terminal_alpha_scenarios_ {};
 
   // When true, add_ampl_variable() populates the per-cell variable
   // maps.  When false (default), it is a no-op — the maps stay empty,

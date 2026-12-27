@@ -177,9 +177,11 @@ The reduced systems are produced by `gtopt-net reduce`
 | X % of the buses | `gtopt-net reduce case.json --bus-ratio 0.3 --protect-constraint-lines -o L1.json` |
 | Full network, exactly reduced (same optimum) | `gtopt-net exact-reduce case.json -o L2.json` ([rules](exact-network-reduction.md)) |
 
-Each run also writes `<out>.busmap.csv`, `.linemap.csv`, `.aggregator.csv`
-and `.reducer_config.json`; `gtopt-net project-results` maps a reduced
-level's output back to the original buses.
+Each run also writes `<out>.busmap.csv`, `.linemap.csv`,
+`.line_conversion.csv`, `.aggregator.csv` and `.reducer_config.json`;
+`gtopt-net project-results` maps a reduced level's output back to the
+original buses and lines (every original line is its reduced line times
+the factor of `.line_conversion.csv`).
 
 `--protect-line UID` keeps a line (e.g. an interconnector) intact in every
 reduced level.  Parquet-stem line fields (`"tmax_ab": "<stem>"`) are
@@ -299,6 +301,14 @@ or on the command line
   exactly the inherited cuts, identified by cut key in every scene.  The
   level file's cuts and the level's own cuts stay.
 
+**Scenes with several scenarios** cannot receive cuts from a file, because
+the file does not name the scenario of a state.  A level that inherits cuts
+(`inherit_optimality_cuts` or `inherit_feasibility_cuts` not 0) or that
+names a `cuts_input_file` is then an error, found before the first level is
+solved.  Use one scene per scenario, or set both options to 0: a cascade
+without inherited cuts is valid.  A `--recover` resume ignores a checkpoint
+of such a level with a warning.
+
 **The base `sddp_options.cuts_input_file`** keeps its behaviour: the
 SDDP hot start loads it under `--recover` (`recovery_mode >= cuts`), at
 **every** level.  There are two exceptions:
@@ -346,7 +356,7 @@ absolute path is still rejected.
 
 The last active level keeps writing to `<output_directory>`, and
 `<output_directory>/cascade_levels.csv` gets one row per finished level
-(rewritten after every level).  For a reduced level, the busmap/linemap
+(rewritten after every level).  For a reduced level, the busmap and line conversion
 written next to its `system_file` project the level output back to the
 original network (`gtopt-net project-results`).  Cost: one extra
 forward (simulation) pass plus the write-out per intermediate level.

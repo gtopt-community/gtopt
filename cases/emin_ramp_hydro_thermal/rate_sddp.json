@@ -11,6 +11,7 @@
       "strict_storage_emin": true
     },
     "sddp_options": {
+      "cut_sharing_mode": "none",
       "max_iterations": 30,
       "convergence_tol": 1e-06,
       "alpha_min": 0.0

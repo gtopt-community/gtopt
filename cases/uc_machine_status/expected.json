@@ -1,0 +1,68 @@
+{
+  "switch": {
+    "description": "open, closed, open cycle: one start of TG and one of TV",
+    "objective": 9100.0,
+    "checks": [
+      {
+        "file": "Commitment/startup_sol",
+        "uid": 3,
+        "stage": 1,
+        "sum": 1.0
+      },
+      {
+        "file": "Commitment/startup_sol",
+        "uid": 4,
+        "stage": 1,
+        "sum": 1.0
+      },
+      {
+        "file": "Commitment/status_sol",
+        "uid": 3,
+        "stage": 1,
+        "sum": 3.0
+      }
+    ]
+  },
+  "restart": {
+    "description": "no load in hour 2: two starts and one stop of TG",
+    "objective": 5800.0,
+    "checks": [
+      {
+        "file": "Commitment/startup_sol",
+        "uid": 3,
+        "stage": 1,
+        "sum": 2.0
+      },
+      {
+        "file": "Commitment/shutdown_sol",
+        "uid": 3,
+        "stage": 1,
+        "sum": 1.0
+      }
+    ]
+  },
+  "max_starts": {
+    "description": "one start allowed: the peaker serves one hour",
+    "objective": 11800.0,
+    "checks": [
+      {
+        "file": "Commitment/startup_sol",
+        "uid": 3,
+        "stage": 1,
+        "sum": 1.0
+      }
+    ]
+  },
+  "exclusive": {
+    "description": "the gas turbine runs in one configuration only",
+    "objective": 20500.0,
+    "checks": [
+      {
+        "file": "Commitment/status_sol",
+        "uid": 3,
+        "stage": 1,
+        "sum": 1.0
+      }
+    ]
+  }
+}

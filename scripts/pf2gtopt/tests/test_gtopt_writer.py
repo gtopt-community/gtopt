@@ -96,7 +96,8 @@ def test_fixed_dispatch(synthetic_net: Network) -> None:
     demands = _by_name(system["demand_array"])
     assert demands["chg_BESS1"]["lmin"] == demands["chg_BESS1"]["lmax"] == [[10.0]]
     absorb = demands["absorb_G1"]
-    assert absorb["lmax"] == [[slack]] and absorb["fcost"] == [[0.0]]
+    assert absorb["lmax"] == [[slack]] and absorb["sink_price"] == 0.0
+    assert "fcost" not in absorb
     assert absorb["bus"] == gens["G1"]["bus"]
     assert all("tmax_ab" not in ln for ln in system["line_array"])
     opts = planning["options"]["model_options"]

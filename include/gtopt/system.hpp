@@ -66,7 +66,9 @@
 #include <gtopt/firewood_supply.hpp>
 #include <gtopt/flow.hpp>
 #include <gtopt/flow_right.hpp>
+#include <gtopt/flowgate.hpp>
 #include <gtopt/fuel.hpp>
+#include <gtopt/fuel_group.hpp>
 #include <gtopt/fuel_oil_demand.hpp>
 #include <gtopt/fuel_oil_generator_link.hpp>
 #include <gtopt/fuel_oil_node.hpp>
@@ -343,6 +345,14 @@ struct System
   /// with the default `contingency_mode = "off"`.  See
   /// ``contingency.hpp``.
   Array<Contingency> contingency_array {};
+
+  /// Joint limits on the signed sum of several line flows (corridor and
+  /// area transfer limits).  See ``flowgate.hpp``.
+  Array<Flowgate> flowgate_array {};
+
+  /// Daily caps on the burn of several fuels that share one supply.  See
+  /// ``fuel_group.hpp``.
+  Array<FuelGroup> fuel_group_array {};
 
   // ── Inertia modeling ───────────────────────────────────────────────────
   Array<InertiaZone>

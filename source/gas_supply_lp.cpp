@@ -75,6 +75,7 @@ bool GasSupplyLP::add_to_lp(SystemContext& sc,
     const double lo = std::max(0.0, fmin_.at(stage_uid, buid).value_or(0.0));
     const double hi = fmax_.at(stage_uid, buid).value_or(LinearProblem::DblMax);
     if (reduce && lo == 0.0 && hi <= 0.0) {
+      add_zero_cell(zero_cells_, scenario, stage, buid);
       continue;
     }
     const auto col = lp.add_col(SparseCol {
@@ -130,6 +131,7 @@ bool GasSupplyLP::add_to_output(OutputContext& out) const
 {
   static constexpr std::string_view cname = Element::class_name.full_name();
   out.add_col_sol(cname, FlowName, id(), flow_cols_);
+  out.add_col_sol_zeros(cname, FlowName, id(), zero_cells_);
   out.add_col_cost(cname, FlowName, id(), flow_cols_);
   out.add_row_dual(cname, VolumeName, id(), volume_rows_);
   return true;

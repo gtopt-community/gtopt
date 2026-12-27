@@ -854,6 +854,14 @@ constexpr auto flatten_from_collections(auto& collections,
       {
         rsv.add_overflow_inflow_cap(system_context, scenario, stage, lp);
       }
+      // Output ranges of the reserves: they need the status columns and the
+      // status-gated reserve rows of every commitment.
+      ReserveProvisionLP::add_output_ranges(
+          std::get<Collection<ReserveProvisionLP>>(collections).elements(),
+          system_context,
+          scenario,
+          stage,
+          lp);
       if (operations != nullptr) {
         operations->build(system_context, scenario, stage, lp);
       }
@@ -1524,7 +1532,8 @@ void create_collections(const auto& system_context,
   std::get<Collection<EmissionSourceLP>>(colls) =
       make_collection<EmissionSourceLP>(ic, sys.emission_source_array);
   // Configuration commitments (`members`) add one member status element
-  // per member generator, right before the configuration.
+  // per member generator, right before the configuration; commitments with
+  // `status_sum` go after their terms.
   if (const auto expanded = expand_commitment_members(sys.commitment_array);
       !expanded.empty())
   {
@@ -1627,6 +1636,14 @@ void create_collections(const auto& system_context,
   // before any UserConstraint touches the LP.
   std::get<Collection<PlantLP>>(colls) =
       make_collection<PlantLP>(ic, sys.plant_array);
+  // FlowgateLP reads the flow columns of its lines, and registers its own
+  // `flow` for the user constraints built after it.
+  std::get<Collection<FlowgateLP>>(colls) =
+      make_collection<FlowgateLP>(ic, sys.flowgate_array);
+  // FuelGroupLP reads the burn of its fuels (generator and commitment
+  // columns), and registers its own `offtake`.
+  std::get<Collection<FuelGroupLP>>(colls) =
+      make_collection<FuelGroupLP>(ic, sys.fuel_group_array);
   // ReserveMarketLP runs after ReserveZoneLP / ReserveProvisionLP /
   // CommitmentLP: it reads their requirement rows, provision columns and
   // status columns.
@@ -1853,6 +1870,8 @@ void register_all_ampl_element_names(SimulationLP& sim, const System& sys)
   register_element_names<WaterwayLP>(sim, sys.waterway_array);
   register_element_names<LngTerminalLP>(sim, sys.lng_terminal_array);
   register_element_names<PlantLP>(sim, sys.plant_array);
+  register_element_names<FlowgateLP>(sim, sys.flowgate_array);
+  register_element_names<FuelGroupLP>(sim, sys.fuel_group_array);
   register_element_names<ReserveMarketLP>(sim, sys.reserve_market_array);
   // Standalone user constraints (`user_constraint("X").rhs` / `.slack`) and
   // the volume-dependent discharge caps (iterable for `sum(...)`) resolve
@@ -2003,7 +2022,7 @@ void register_all_ampl_element_names(SimulationLP& sim, const System& sys)
     // The three flags are independent:
     //   * !use_kirchhoff suppresses `bus.theta` (theta columns are not
     //     materialized without the Kirchhoff path).
-    //   * use_single_bus suppresses the whole `line` class AND
+    //   * use_single_bus suppresses the whole `line` and `flowgate` classes AND
     //     `bus.theta` (LineLP early-exits, Kirchhoff is moot).
     //   * kirchhoff_mode == cycle_basis suppresses `bus.theta` because
     //     the loop-flow formulation enforces KVL via per-cycle Σε·x·f
@@ -2021,6 +2040,8 @@ void register_all_ampl_element_names(SimulationLP& sim, const System& sys)
     }
     if (opts.use_single_bus()) {
       sim.suppress_ampl_class(line_cls, "use_single_bus=true");
+      sim.suppress_ampl_class(Flowgate::class_name.snake_case(),
+                              "use_single_bus=true");
       sim.suppress_ampl_attribute(
           bus_cls, BusLP::ThetaName, "use_single_bus=true");
     }
@@ -3776,6 +3797,8 @@ void SystemLP::write_out(OutputSceneSink* sink)
   // after a non-optimal monolithic solve, in every low_memory mode), and
   // an unpolished incumbent has `duals_unavailable()` latched, so the
   // dual outputs are skipped instead of reading the MIP scratch.
+  // The duals of the last solve are checked here if nobody read them yet.
+  std::ignore = linear_interface().has_finite_duals();
   if (!linear_interface().has_usable_solution()) {
     return;
   }
@@ -4181,6 +4204,20 @@ namespace
 
 std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
 {
+  auto result = resolve_model(solver_options);
+  // The output and the checks after this solve read the duals: a solution
+  // with unusable ones is a failed solve.
+  if (const auto& li = linear_interface();
+      result.has_value() && !li.has_finite_duals())
+  {
+    return std::unexpected(li.refused_solution_error());
+  }
+  return result;
+}
+
+std::expected<int, Error> SystemLP::resolve_model(
+    const SolverOptions& solver_options)
+{
   auto& li = linear_interface();
 
   // `solver_options.time_limit` is a wall-clock budget for this whole solve:
@@ -4289,7 +4326,9 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
         // the commitment uid only), a member share (continuous u_k, never
         // seeded) and a demand target (battery charge mode).
         CommitmentRunInfo info {
-            .min_up_hours = comm.commitment().min_up_time.value_or(0.0),
+            // Times by start type: the longest serves every start.
+            .min_up_hours =
+                comm.commitment().longest_min_up_time().value_or(0.0),
             .min_down_hours = comm.commitment().min_down_time.value_or(0.0),
             .initial_status = comm.commitment().initial_status.value_or(0.0),
             .uid = comm.targets_generator()
@@ -4715,8 +4754,8 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
     }
     if (!veto.empty()) {
       SPDLOG_INFO(
-          "SystemLP::resolve [scene={} phase={}]: start proven within the "
-          "MIP gap, but the MIP is solved: {}",
+          "SystemLP::resolve [scene={} phase={}]: start within the MIP gap "
+          "of the relaxation bound, but the MIP is solved: {}",
           scene().uid(),
           phase().uid(),
           veto);
@@ -4736,6 +4775,9 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
       const double fixed_s = ActiveClock::seconds_since(fixed_t0);
       if (pol && pol->polished) {
         rep.mip_skipped = true;
+        // The LPs solved since fixed the integers: the bound of the MIP is
+        // the relaxation's.
+        li.set_best_bound(rep.relax_bound);
         m_last_unserved_check_report_.reset();
         if (skip_wants_duals) {
           li.set_last_pricing(PricingOutcome {
@@ -4750,13 +4792,21 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
         }
         SPDLOG_INFO(
             "SystemLP::resolve [scene={} phase={}]: MIP solve SKIPPED — the "
-            "relaxation bound {} proves the verified start within the MIP "
-            "gap ({:.4f}%); its fixed-integer LP ({}, {} column(s) fixed) "
+            "verified start is within the MIP gap ({:.4f}%{}) of the "
+            "relaxation bound {}{}; its fixed-integer LP ({}, {} column(s) "
+            "fixed) "
             "solved in {:.1f}s: objective {} -> {}",
             scene().uid(),
             phase().uid(),
-            confidential_value(rep.relax_obj.value_or(0.0), 10),
             100.0 * rep.proven_gap_rel.value_or(0.0),
+            rep.proven_margin_rel > 0.0
+                ? std::format(" + {:.4f}% bound error",
+                              100.0 * rep.proven_margin_rel)
+                : std::string {},
+            confidential_value(rep.relax_bound.value_or(SolverBound {}).value,
+                               10),
+            rep.relax_bound.value_or(SolverBound {}).approximate ? " (approx)"
+                                                                 : "",
             reused.has_value()      ? "the verify LP's solution, reused"
                 : pol->no_crossover ? "cold, barrier no crossover"
                 : warm != nullptr   ? "warm from the verify basis"
@@ -4806,6 +4856,21 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
   if (process_control.stop_requested() && solver_interrupt_armed()) {
     std::ignore = process_control.settle_interrupt_for_followup();
   }
+  if (forced_mip_fail) {
+    // No MIP ran: the last bound is that of a fixed-integer LP.
+    li.set_best_bound(std::nullopt);
+  }
+  // A MIP that ended without a bound of its own is still bounded by its LP
+  // relaxation (same rows, fewer restrictions).
+  const auto keep_relaxation_bound = [&]
+  {
+    if (ran_mip_start && m_last_mip_start_report_
+        && !li.best_bound().has_value() && li.get_status() != 2)
+    {
+      li.set_best_bound(m_last_mip_start_report_->relax_bound);
+    }
+  };
+  keep_relaxation_bound();
   if (!result) {
     // The MIP stopped without proving optimality (time / node / memory
     // limit, abort).  When it still holds an incumbent, polish it: the
@@ -4840,11 +4905,13 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
                 rep.start_basis.has_value() ? &*rep.start_basis : nullptr);
       if (pol && (pol->polished || pol->bailed)) {
         const double obj = pol->polished ? pol->polished_obj : start_obj;
-        const auto gap = rep.relax_obj.has_value()
+        const auto bound = li.best_bound();
+        const auto gap = bound.has_value()
             ? std::format(
-                  "{:.4f}% above the LP relaxation",
-                  100.0 * (obj - *rep.relax_obj) / std::max(std::abs(obj), 1.0))
-            : std::string {"no LP relaxation bound"};
+                  "{:.4f}% above the {}lower bound",
+                  100.0 * (obj - bound->value) / std::max(std::abs(obj), 1.0),
+                  bound->approximate ? "approximate " : "")
+            : std::string {"no lower bound"};
         SPDLOG_WARN(
             "SystemLP::resolve [scene={} phase={}]: the MIP solve failed "
             "without a solution (status {}): the verified MIP start is kept "
@@ -4968,6 +5035,7 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
           chk->accepted_with_unserved ? " — still inside the MIP gap" : "");
     }
     m_last_unserved_check_report_ = *chk;
+    keep_relaxation_bound();  // after a tightened re-solve
   }
 
   // Cold path: no cache file yet → capture the root LP basis and persist it so

@@ -11,6 +11,7 @@
   },
   "method": "cascade",
   "sddp_options": {
+   "cut_sharing_mode": "none",
    "apertures": [],
    "convergence_tol": 1e-08,
    "max_iterations": 200,

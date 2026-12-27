@@ -10,6 +10,7 @@
     "line_commitment",
     "capacitor",
     "contingency",
+    "flowgate",
     "reliability_zone"
    ]
   },
@@ -23,7 +24,8 @@
     "commitment",
     "simple_commitment",
     "plant",
-    "fuel"
+    "fuel",
+    "fuel_group"
    ]
   },
   {
@@ -2353,6 +2355,13 @@
      "item_type": "CommitmentMember"
     },
     {
+     "name": "status_sum",
+     "type": "json",
+     "required": false,
+     "description": "The status is a sum of other statuses, u = Σ coefficient·u_c; entries {commitment, coefficient}. Without a target: a machine commitment (gas / steam turbine shared by several configurations), no output of its own.",
+     "item_type": "CommitmentStatusTerm"
+    },
+    {
      "name": "startup_cost",
      "type": "number_or_file",
      "required": false,
@@ -2594,6 +2603,33 @@
      "required": false,
      "description": "Min offline hours for cold start [h].",
      "unit": "h"
+    },
+    {
+     "name": "hot_min_up_time",
+     "type": "number",
+     "required": false,
+     "description": "Minimum up time after a hot start [h]; unset = min_up_time. Needs hot_start_time and cold_start_time (not the tier costs).",
+     "unit": "h"
+    },
+    {
+     "name": "warm_min_up_time",
+     "type": "number",
+     "required": false,
+     "description": "Minimum up time after a warm start [h]; unset = min_up_time.",
+     "unit": "h"
+    },
+    {
+     "name": "cold_min_up_time",
+     "type": "number",
+     "required": false,
+     "description": "Minimum up time after a cold start [h]; unset = min_up_time.",
+     "unit": "h"
+    },
+    {
+     "name": "initial_start_type",
+     "type": "string",
+     "required": false,
+     "description": "Type of the start of a unit online at t=0: ``hot``, ``warm`` or ``cold``; selects the minimum up time still to serve. Unset = unknown: the longest of the three."
     },
     {
      "name": "max_starts",
@@ -5086,6 +5122,80 @@
     }
    ]
   },
+  "flowgate": {
+   "array": "flowgate_array",
+   "type": "Flowgate",
+   "label": "Flowgate",
+   "plural": "Flowgates",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Human-readable element name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "description",
+     "type": "string",
+     "required": false,
+     "description": "Optional free-text description"
+    },
+    {
+     "name": "lines",
+     "type": "json",
+     "required": false,
+     "description": "Lines (uid or name) whose flows are added; a line out of service counts as 0"
+    },
+    {
+     "name": "coefficients",
+     "type": "json",
+     "required": false,
+     "description": "Coefficient of each line, in the order of `lines`; -1 counts the flow from bus_b to bus_a (default: 1 each)",
+     "default": "1 each"
+    },
+    {
+     "name": "min_flow",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Lower limit [MW] of the flowgate flow; negative for a limit in the reverse direction (unset: none)",
+     "unit": "MW"
+    },
+    {
+     "name": "max_flow",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Upper limit [MW] of the flowgate flow (unset: none)",
+     "unit": "MW"
+    },
+    {
+     "name": "penalty",
+     "type": "number",
+     "required": false,
+     "description": "Cost [$/MWh] of a flow outside the limits (unset = hard limits)",
+     "unit": "$/MWh"
+    },
+    {
+     "name": "penalty_mode",
+     "type": "string",
+     "required": false,
+     "description": "\"hard\" or \"soft\" (default: soft when `penalty` > 0)",
+     "default": "soft when `penalty` > 0"
+    }
+   ]
+  },
   "fuel": {
    "array": "fuel_array",
    "type": "Fuel",
@@ -5204,6 +5314,97 @@
      "type": "boolean",
      "required": false,
      "description": "When `true`, enforce the floor **per block** instead of summed over the stage."
+    },
+    {
+     "name": "max_offtake_day",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum fuel consumption per day [<fuel_unit>/day], per (stage, block): one row per day of a chronological stage or of a typical period, the mean day on a stage of load blocks. A day cut by the stage gets its share of hours.",
+     "unit": "<fuel_unit>/day"
+    },
+    {
+     "name": "max_offtake_day_cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Per-unit penalty for exceeding `max_offtake_day` [$/<fuel_unit>]; unset = hard",
+     "unit": "$/<fuel_unit>"
+    },
+    {
+     "name": "offtake_day_start_hour",
+     "type": "number",
+     "required": false,
+     "description": "Clock hour at which the day of `max_offtake_day` starts [h], in [0, 24); 6 for a gas day (default: 0)",
+     "unit": "h",
+     "default": "0"
+    }
+   ]
+  },
+  "fuel_group": {
+   "array": "fuel_group_array",
+   "type": "FuelGroup",
+   "label": "Fuel Group",
+   "plural": "Fuel Groups",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Human-readable element name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "description",
+     "type": "string",
+     "required": false,
+     "description": "Optional free-text description"
+    },
+    {
+     "name": "fuels",
+     "type": "json",
+     "required": false,
+     "description": "Fuels (uid or name) that share the cap; a fuel that nobody burns counts as 0"
+    },
+    {
+     "name": "coefficients",
+     "type": "json",
+     "required": false,
+     "description": "Units of the group per unit of each fuel [<group_unit>/<fuel_unit>], in the order of `fuels`; > 0 (default: 1 each)",
+     "unit": "<group_unit>/<fuel_unit>",
+     "default": "1 each"
+    },
+    {
+     "name": "max_offtake_day",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum burn of the group per day [<group_unit>/day], per (stage, block): one row per day of a chronological stage or of a typical period, the mean day on a stage of load blocks. A day cut by the stage gets its share of hours (unset: no cap)",
+     "unit": "<group_unit>/day"
+    },
+    {
+     "name": "max_offtake_day_cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Cost of the burn above `max_offtake_day` [$/<group_unit>]; unset = hard",
+     "unit": "$/<group_unit>"
+    },
+    {
+     "name": "offtake_day_start_hour",
+     "type": "number",
+     "required": false,
+     "description": "Clock hour at which the day of `max_offtake_day` starts [h], in [0, 24) (default: 0)",
+     "unit": "h",
+     "default": "0"
     }
    ]
   },
@@ -9719,6 +9920,20 @@
      "unit": "MW"
     },
     {
+     "name": "output_min",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Lowest output of the generator at which it gives this reserve [MW] (unset = no limit)",
+     "unit": "MW"
+    },
+    {
+     "name": "output_max",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Highest output of the generator, with its up reserve, at which it gives this reserve [MW] (unset = no limit)",
+     "unit": "MW"
+    },
+    {
      "name": "ur_capacity_factor",
      "type": "number_or_file",
      "required": false,
@@ -10649,7 +10864,14 @@
      "name": "applies_to",
      "type": "string",
      "required": false,
-     "description": "What the cap limits: turbine (default; the per-block flow of waterway / turbine) or net_drawdown (stage-average net storage drawdown = turbine + spill net of inflows, PLP genpdralco qe; no waterway / turbine reference needed)."
+     "description": "What the cap limits: turbine (default; the per-block flow of waterway / turbine), net_drawdown (net storage drawdown [m³/s] = turbine + spill net of inflows, PLP genpdralco qe) or net_rise (the opposite: how fast the reservoir fills [m³/s]); the last two need no waterway / turbine reference.",
+     "unit": "m³/s"
+    },
+    {
+     "name": "period",
+     "type": "string",
+     "required": false,
+     "description": "Over which time the cap holds: stage (default; the rows of applies_to as they are; the stage mean for net_drawdown and net_rise), day (the mean flow of each day; the stage mean on a stage of load blocks) or block (the flow of each block, e.g. a limit in hm³/h; 1 hm³/h = 277.78 m³/s)."
     },
     {
      "name": "segments",
@@ -12090,6 +12312,10 @@
    "noload_cost",
    "startup_cost"
   ],
+  "CommitmentStatusTerm": [
+   "commitment",
+   "coefficient"
+  ],
   "ConstraintDirective": [
    "kind",
    "penalty",
@@ -12372,6 +12598,7 @@
    "turbine",
    "reservoir",
    "applies_to",
+   "period",
    "segments"
   ],
   "ReservoirDischargeLimitSegment": [

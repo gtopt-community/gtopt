@@ -428,6 +428,118 @@ void drop_case_trust_dirs(IntegrityOptions& integrity)
   return {};
 }
 
+/// Resolve a relative input / output directory against the JSON file.
+///
+/// When the first planning file resides in a subdirectory (e.g.
+/// "subdir/case.json" or "/abs/path/case.json"), relative paths in
+/// the JSON—such as input_directory="." or input_directory="data"—
+/// must be resolved relative to the JSON file's parent, not CWD.
+/// This handles the webservice scenario where a zip is extracted to
+/// an input directory and the JSON is in a nested subdirectory.
+///
+/// Only applied to directories that come from a planning JSON (or the
+/// built-in default).  A directory given on the command line — the
+/// CLI flag (`-D` / `-d`) or `--set input_directory=` /
+/// `--set output_directory=` — is relative to the current directory,
+/// so both spellings resolve the same way.  A `.gtopt.conf` directory
+/// is already absolute (see apply_config_file_defaults).
+void resolve_case_directories(Planning& my_planning, const MainOptions& opts)
+{
+  if (!opts.planning_files.empty()) {
+    namespace fs = std::filesystem;
+    const auto json_dir = fs::path(opts.planning_files.front()).parent_path();
+    if (!json_dir.empty() && json_dir != ".") {
+      const auto resolve_if_relative =
+          [&](std::optional<std::string>& json_dir_opt,
+              const std::optional<std::string>& cli_opt,
+              std::string_view set_key,
+              const char* default_val)
+      {
+        if (cli_opt.has_value()
+            || find_set_option(opts.set_options, set_key).has_value())
+        {
+          return;
+        }
+        const auto effective = json_dir_opt.value_or(default_val);
+        if (fs::path(effective).is_relative()) {
+          json_dir_opt = (json_dir / effective).string();
+        }
+      };
+      resolve_if_relative(my_planning.options.input_directory,
+                          opts.input_directory,
+                          "input_directory",
+                          "input");
+      resolve_if_relative(my_planning.options.output_directory,
+                          opts.output_directory,
+                          "output_directory",
+                          "output");
+    }
+  }
+}
+
+/// The input checks that need the final input directory.  They only read
+/// input: no plugin is loaded and nothing is written.
+[[nodiscard]] std::expected<void, std::string> check_case_data(
+    Planning& my_planning)
+{
+  // ── Bounds and values, tables included ──
+  //
+  // Runs once input_directory is final, so file-backed schedules are
+  // read from the right place, and before any LP is built: a bound
+  // inversion (pmin > pmax, must-run floor above capacity, ...) is
+  // infeasible by construction and costs minutes to hours of LP build
+  // to discover otherwise.
+  {
+    ValidationResult bres;
+    const auto inversions = check_input_data(bres, my_planning);
+    for (const auto& warn : bres.warnings) {
+      SPDLOG_WARN("Validation: {}", warn);
+    }
+    for (const auto& err : bres.errors) {
+      SPDLOG_ERROR("Validation: {}", err);
+    }
+    if (!bres.ok()) {
+      // "Invalid" maps to exit code 2 (input error).
+      return std::unexpected(
+          inversions > 0
+              ? std::format("Invalid planning: bound check failed with {} "
+                            "bound inversion(s) (sanity_options.bound_check = "
+                            "strict)",
+                            inversions)
+              : std::format("Invalid planning: input check failed with {} "
+                            "error(s)",
+                            bres.errors.size()));
+    }
+  }
+
+  // ── Scene exchangeability from the input (SDDP cut sharing) ──
+  //
+  // `cut_sharing_mode = one_phi | exchangeable` shares cuts between
+  // scenes that face the same future.  Decided here from the input data
+  // (scenario-indexed fields not overwritten by apertures, boundary
+  // cuts), O(data), before any LP is built; the groups land in
+  // `Scene.exchange_group` for the SDDP method.  Also warns about
+  // deshielo (dependent-hydrology) phases.
+  {
+    ValidationResult eres;
+    static_cast<void>(check_scene_exchangeability_input(eres, my_planning));
+    for (const auto& warn : eres.warnings) {
+      SPDLOG_WARN("Validation: {}", warn);
+    }
+    for (const auto& err : eres.errors) {
+      SPDLOG_ERROR("Validation: {}", err);
+    }
+    if (!eres.ok()) {
+      return std::unexpected(
+          // "Invalid" maps to exit code 2 (input error).
+          std::string {"Invalid planning: scene exchangeability check "
+                       "failed (sddp_options.exchangeability_check = "
+                       "input)"});
+    }
+  }
+  return {};
+}
+
 /// Input-case credential (`integrity_options.input_verify`):
 /// verify the credential of every planning file read.  A credential that
 /// pins an LP fingerprint raises the fingerprint level to what it needs
@@ -1052,7 +1164,7 @@ This directory contains the output of a `gtopt` run.
 |---|---|
 | `planning.json` | Post-solve planning sidecar (Planning as gtopt left it after solving — useful for downstream tooling). |
 | `gtopt_state.json` | **Pre-solve state snapshot** — fully-merged Planning (all `-s` inputs unified + every CLI override applied) written immediately BEFORE solve.  See *Reproducing this run* below. |
-| `solver_status.json` | One-line solver outcome (status, method, elapsed time, scenes done). |
+| `solver_status.json` | Solver outcome (status, method, elapsed time, scenes done; monolithic: lower bound and gap per scene and phase). |
 | `<Class>/` | Per-LP-class output Parquet streams (`Generator/generation_sol.parquet`, `Bus/balance_dual.parquet`, `Line/flowp_sol.parquet`, …).  Which fields appear depends on `--write-out`. |
 | `logs/` | Per-(scene, phase) solver logs (`cplex_sc0_ph0.log`, `gtopt_1.log`). |
 | `block_time.csv` | Only with point-sampled stages (`Stage.sampling = "point"`): node time of each block — values are samples at `time`, `duration` is a quadrature weight. |
@@ -1291,9 +1403,9 @@ jq '.system | keys' gtopt_state.json
       return exit_code::success;
     }
 
-    // `--check-options`: every source is merged and validated by now;
-    // print the effective options and stop before any output, plugin or
-    // LP work.
+    // `--check-options`: every source is merged and validated by now; run
+    // the checks of the input tables, print the effective options and stop
+    // before any output, plugin or LP work.
     if (opts.check_options.value_or(false)) {
       // The option-only refusals of the run below, so a value the run
       // would reject is never echoed with exit code 0.
@@ -1306,6 +1418,21 @@ jq '.system | keys' gtopt_state.json
       auto text = options_json_text(my_planning);
       if (!text) {
         return std::unexpected(std::move(text.error()));
+      }
+      // The findings name values of the tables: with sealed inputs they may
+      // only go to the sealed logs of a run.
+      if (confidential_mode_active()) {
+        SPDLOG_INFO(
+            "Input check: the options and the model are valid; the tables "
+            "of a sealed case are checked by the run only");
+      } else {
+        resolve_case_directories(my_planning, opts);
+        if (auto cd = check_case_data(my_planning); !cd) {
+          return std::unexpected(std::move(cd.error()));
+        }
+        SPDLOG_INFO(
+            "Input check: the options, the model and the input tables are "
+            "valid; no LP was built");
       }
       std::cout << *text << '\n' << std::flush;
       return exit_code::success;
@@ -1362,107 +1489,20 @@ jq '.system | keys' gtopt_state.json
     // Opt-in run manifest: hash what was read so far (planning JSON,
     // PAMPL, config file) and every input read from here on.
     if (my_planning.options.integrity_options.effective_manifest()) {
-      RunManifest::instance().enable();
+      static_cast<void>(RunManifest::instance().enable_inputs());
       SPDLOG_INFO("  run manifest enabled (id {})",
                   RunManifest::instance().manifest_id());
     }
 
-    // ── Resolve relative input_directory against JSON file location ──
-    //
-    // When the first planning file resides in a subdirectory (e.g.
-    // "subdir/case.json" or "/abs/path/case.json"), relative paths in
-    // the JSON—such as input_directory="." or input_directory="data"—
-    // must be resolved relative to the JSON file's parent, not CWD.
-    // This handles the webservice scenario where a zip is extracted to
-    // an input directory and the JSON is in a nested subdirectory.
-    //
-    // Only applied to directories that come from a planning JSON (or the
-    // built-in default).  A directory given on the command line — the
-    // CLI flag (`-D` / `-d`) or `--set input_directory=` /
-    // `--set output_directory=` — is relative to the current directory,
-    // so both spellings resolve the same way.  A `.gtopt.conf` directory
-    // is already absolute (see apply_config_file_defaults).
-    if (!opts.planning_files.empty()) {
-      namespace fs = std::filesystem;
-      const auto json_dir = fs::path(opts.planning_files.front()).parent_path();
-      if (!json_dir.empty() && json_dir != ".") {
-        const auto resolve_if_relative =
-            [&](std::optional<std::string>& json_dir_opt,
-                const std::optional<std::string>& cli_opt,
-                std::string_view set_key,
-                const char* default_val)
-        {
-          if (cli_opt.has_value()
-              || find_set_option(opts.set_options, set_key).has_value())
-          {
-            return;
-          }
-          const auto effective = json_dir_opt.value_or(default_val);
-          if (fs::path(effective).is_relative()) {
-            json_dir_opt = (json_dir / effective).string();
-          }
-        };
-        resolve_if_relative(my_planning.options.input_directory,
-                            opts.input_directory,
-                            "input_directory",
-                            "input");
-        resolve_if_relative(my_planning.options.output_directory,
-                            opts.output_directory,
-                            "output_directory",
-                            "output");
-      }
+    resolve_case_directories(my_planning, opts);
+    if (auto cd = check_case_data(my_planning); !cd) {
+      return std::unexpected(std::move(cd.error()));
     }
 
-    // ── Bound-consistency check ──
-    //
-    // Runs once input_directory is final, so file-backed schedules are
-    // read from the right place, and before any LP is built: a bound
-    // inversion (pmin > pmax, must-run floor above capacity, ...) is
-    // infeasible by construction and costs minutes to hours of LP build
-    // to discover otherwise.
-    {
-      ValidationResult bres;
-      const auto inversions = check_bound_consistency(bres, my_planning);
-      for (const auto& warn : bres.warnings) {
-        SPDLOG_WARN("Validation: {}", warn);
-      }
-      for (const auto& err : bres.errors) {
-        SPDLOG_ERROR("Validation: {}", err);
-      }
-      if (!bres.ok()) {
-        return std::unexpected(
-            // "Invalid" maps to exit code 2 (input error).
-            std::format("Invalid planning: bound check failed with {} "
-                        "bound inversion(s) (sanity_options.bound_check = "
-                        "strict)",
-                        inversions));
-      }
-    }
-
-    // ── Scene exchangeability from the input (SDDP cut sharing) ──
-    //
-    // `cut_sharing_mode = one_phi | exchangeable` shares cuts between
-    // scenes that face the same future.  Decided here from the input data
-    // (scenario-indexed fields not overwritten by apertures, boundary
-    // cuts), O(data), before any LP is built; the groups land in
-    // `Scene.exchange_group` for the SDDP method.  Also warns about
-    // deshielo (dependent-hydrology) phases.
-    {
-      ValidationResult eres;
-      static_cast<void>(check_scene_exchangeability_input(eres, my_planning));
-      for (const auto& warn : eres.warnings) {
-        SPDLOG_WARN("Validation: {}", warn);
-      }
-      for (const auto& err : eres.errors) {
-        SPDLOG_ERROR("Validation: {}", err);
-      }
-      if (!eres.ok()) {
-        return std::unexpected(
-            // "Invalid" maps to exit code 2 (input error).
-            std::string {"Invalid planning: scene exchangeability check "
-                         "failed (sddp_options.exchangeability_check = "
-                         "input)"});
-      }
+    // The gtopt binary of the manifest, only for a case that passed the
+    // checks above; the run policy below reads it.
+    if (RunManifest::instance().enabled()) {
+      RunManifest::instance().record_binary();
     }
 
     // Resolve the solver (pin + [solver.<name>] + solvers/<name>.prm)

@@ -68,8 +68,8 @@ def _writer(names: set[str] | None = None, manem: bool = True) -> GTOptWriter:
     w = GTOptWriter(SimpleNamespace(parsed_data=parsed))  # type: ignore[arg-type]
     w.planning["simulation"] = {
         "scenario_array": [
-            {"uid": 1, "hydrology": 1},
-            {"uid": 2, "hydrology": 2},
+            {"uid": 1, "hydrology": 0},
+            {"uid": 2, "hydrology": 1},
             {"uid": 9, "input_directory": "other"},  # not a forward scenario
         ]
     }
@@ -100,7 +100,7 @@ def test_inject_table():
     reach = cfg["colbun_reach"]
     assert reach["basin_inflows"] == list(DEFAULT_BASIN_INFLOWS)
     assert reach["scenarios"] == [1, 2]
-    assert reach["hydrologies"] == [1, 2]
+    assert reach["hydrologies"] == [0, 1]
     assert reach["inflow"][0] == pytest.approx([100.0] * 12)
     assert reach["inflow"][1] == pytest.approx([1.0] * 12)
     # plpmanem overrides the scalar emax (stage 99 is beyond the horizon)
@@ -112,6 +112,22 @@ def test_inject_table():
     json.dumps(reach)
 
 
+def test_the_hydrology_follows_plpidsim():
+    """PLP takes the next column in January; the means do the same."""
+    w = _writer()
+    w.options = {"_hydrology_stage_maps": {1: {st: int(st > 9) for st in range(1, 13)}}}
+    cfg = _cfg()
+    w._inject_colbun_reach(cfg)  # pylint: disable=protected-access
+    inflow = cfg["colbun_reach"]["inflow"]
+    assert inflow[0] == pytest.approx([100.0] * 9 + [1.0] * 3)
+    assert inflow[1] == pytest.approx([1.0] * 12)
+    every = w._hoya_inter_stage_means(  # pylint: disable=protected-access
+        list(DEFAULT_BASIN_INFLOWS), every_hydrology=True
+    )
+    assert isinstance(every, dict)
+    assert [row[0] for row in every["by_scenario"]] == pytest.approx([100.0, 1.0])
+
+
 def test_inject_single_scenario_and_no_manem():
     w = _writer(manem=False)
     w.planning["simulation"] = {}
@@ -119,7 +135,7 @@ def test_inject_single_scenario_and_no_manem():
     w._inject_colbun_reach(cfg)  # pylint: disable=protected-access
     reach = cfg["colbun_reach"]
     assert reach["scenarios"] == [1]
-    assert reach["hydrologies"] == [1]
+    assert reach["hydrologies"] == [0]
     assert reach["inflow"] == [pytest.approx([_WET] * 12)]
     assert reach["emax"] == pytest.approx([1500.0] * 12)
     assert reach["upstream_capacity"] == 0.0
@@ -191,5 +207,5 @@ def test_plumbing_relaxes_only_the_dry_scenario(tmp_path: Path):
     assert "for(scenario in {1}, stage in {6});" in pampl
     assert "for(scenario in {2}, stage in {6});" in pampl
     relaxed = [r for r in agr.rules_report if r["action"] == "relaxed"]
-    assert [(r["scenario"], r["hydrology"], r["stage"]) for r in relaxed] == [(2, 2, 6)]
+    assert [(r["scenario"], r["hydrology"], r["stage"]) for r in relaxed] == [(2, 1, 6)]
     assert relaxed[0]["rhs"] < 950.0

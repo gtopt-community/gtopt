@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/bound_fold.hpp>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/capacity_object_lp.hpp>
 #include <gtopt/generator.hpp>
@@ -157,6 +158,37 @@ public:
                                                 BlockUid buid) const noexcept
   {
     return lookup_inner(generation_cols, scenario, stage, buid);
+  }
+
+  /// `lp_reduction`: take the single-variable row `generation ≤ value` of
+  /// a profile or of a flow-fed turbine as the upper bound of the
+  /// generation column.  The caller keeps the returned record to write the
+  /// dual of its row; this element keeps a copy so that the reduced cost
+  /// it writes does not contain that dual.
+  ///
+  /// nullopt: the caller adds the row.  That is the case when the
+  /// reduction does not apply, when the column already took another row in
+  /// the block, and when `value` is below the column's lower bound (the
+  /// solver then reports an infeasible row, not crossed bounds).
+  ///
+  /// `const` because the elements that call it hold a const reference;
+  /// each (scene, phase) LP is built by one thread on its own elements.
+  [[nodiscard]] std::optional<BoundFold> fold_upper_bound(
+      const SystemContext& sc,
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      BlockUid buid,
+      double value,
+      LinearProblem& lp) const;
+
+  /// True when `lp_reduction` built no generation column in the block
+  /// because the profile of the unit is 0 there.
+  [[nodiscard]] bool is_zero_profile_block(const ScenarioLP& scenario,
+                                           const StageLP& stage,
+                                           BlockUid buid) const noexcept
+  {
+    return lookup_inner(zero_profile_blocks_, scenario, stage, buid)
+        .has_value();
   }
 
   [[nodiscard]]
@@ -318,6 +350,23 @@ private:
   // used in a default member initializer of its own class.)
   BusLPSId m_bus_sid_ {object().bus};
 
+  /// Profiles of this unit that may close a block (`lp_reduction`):
+  /// positions in the `GeneratorProfileLP` / `CapacityProfileLP`
+  /// collections.  Empty for a unit with a commitment, a reserve or an
+  /// inertia provision: their rows need the generation column.
+  struct ClosingProfiles
+  {
+    std::vector<std::size_t> generator_profiles {};
+    std::vector<std::size_t> capacity_profiles {};
+  };
+  [[nodiscard]] ClosingProfiles find_closing_profiles(
+      const SystemContext& sc) const;
+  /// A closing profile is 0 at the block.
+  [[nodiscard]] bool has_zero_profile(const SystemContext& sc,
+                                      const ScenarioLP& scenario,
+                                      const StageLP& stage,
+                                      BlockUid buid) const;
+
   /// `options.output_usage_metrics` streams (see `add_to_output`).
   void add_usage_to_output(OutputContext& out) const;
 
@@ -366,6 +415,16 @@ private:
   OptTBUidSchedRT fuel_per_block_;
 
   STBIndexHolder<ColIndex> generation_cols;
+  /// Rows of other elements taken as the upper bound of the column (see
+  /// `fold_upper_bound`).
+  mutable STBIndexHolder<BoundFold> upper_folds_;
+  /// Resolved once, at the first cell built with `lp_reduction`.
+  std::optional<ClosingProfiles> m_closing_profiles_ {};
+  /// Blocks without a column because of a zero profile (value 0: the
+  /// generation written for them).
+  STBIndexHolder<double> zero_profile_blocks_;
+  /// Blocks with pmax = pmin = 0 and no column (`lp_reduction`).
+  ZeroCells zero_cells_;
   /// `unserved` soft-`pmin` slack columns (see `lookup_unserved_cols`).
   STBIndexHolder<ColIndex> unserved_cols;
   STBIndexHolder<ColIndex> qgen_cols;  ///< LinDistFlow reactive output

@@ -95,6 +95,8 @@ struct ScipSolutionCache
   double obj {0.0};
   int status {0};  // SCIP_STATUS_* (0 == SCIP_STATUS_UNKNOWN)
   bool solved {false};
+  /// SCIP's dual bound; empty when it has none (see `best_bound()`).
+  std::optional<SolverBound> bound {};
 };
 
 /**
@@ -221,6 +223,9 @@ public:
   // ---- status ----
   [[nodiscard]] bool is_proven_optimal() const override;
   [[nodiscard]] bool has_mip_incumbent() const override;
+  /// Best bound proven by the last solve (see `SolverBackend::best_bound`).
+  [[nodiscard]] std::optional<SolverBound> best_bound() const override;
+  [[nodiscard]] std::optional<bool> accepted_relaxed_tolerance() const override;
   [[nodiscard]] bool is_abandoned() const override;
   [[nodiscard]] bool is_proven_primal_infeasible() const override;
   [[nodiscard]] bool is_proven_dual_infeasible() const override;

@@ -438,6 +438,22 @@ SCIP_RETCODE scip_build_and_solve(SCIP* scip,
     out.obj = SCIPgetPrimalbound(scip);
   }
 
+  // The dual bound of the ORIGINAL problem, objective offset included;
+  // +-SCIPinfinity before the first node LP and for an infeasible one.
+  out.bound.reset();
+  if (!skip_solve && out.status != static_cast<int>(SCIP_STATUS_UNKNOWN)
+      && out.status != static_cast<int>(SCIP_STATUS_INFEASIBLE)
+      && out.status != static_cast<int>(SCIP_STATUS_UNBOUNDED)
+      && out.status != static_cast<int>(SCIP_STATUS_INFORUNBD))
+  {
+    if (const double bound = SCIPgetDualbound(scip);
+        std::abs(bound) < SCIPinfinity(scip)
+        && (any_integer || out.status == static_cast<int>(SCIP_STATUS_OPTIMAL)))
+    {
+      out.bound = SolverBound {.value = bound, .from_mip = any_integer};
+    }
+  }
+
   // Duals/reduced costs are only meaningful for a pure-LP optimum;
   // `any_integer` was determined before the solve (it also gated presolve).
   if (!any_integer && out.status == static_cast<int>(SCIP_STATUS_OPTIMAL)) {
@@ -925,6 +941,7 @@ void ScipSolverBackend::solve_()
   if (SCIPcreate(&scip) != SCIP_OKAY || scip == nullptr) {
     SPDLOG_ERROR("gtopt[scip]: SCIPcreate failed");
     m_sol_.solved = false;
+    m_sol_.bound.reset();
     m_sol_.status = static_cast<int>(SCIP_STATUS_UNKNOWN);
     return;
   }
@@ -942,6 +959,7 @@ void ScipSolverBackend::solve_()
     SPDLOG_ERROR("gtopt[scip]: solve failed (SCIP_RETCODE {})",
                  static_cast<int>(rc));
     m_sol_.solved = false;
+    m_sol_.bound.reset();
     m_sol_.status = static_cast<int>(SCIP_STATUS_UNKNOWN);
   }
   m_last_effort_.seconds = solving_time;
@@ -995,6 +1013,16 @@ bool ScipSolverBackend::has_mip_incumbent() const
   // solution limit, user interrupt).
   return m_sol_.solved
       && std::ranges::find(m_model_.col_type, 'I') != m_model_.col_type.end();
+}
+
+std::optional<SolverBound> ScipSolverBackend::best_bound() const
+{
+  return m_sol_.bound;
+}
+
+std::optional<bool> ScipSolverBackend::accepted_relaxed_tolerance() const
+{
+  return false;  // SCIP_STATUS_OPTIMAL only
 }
 
 bool ScipSolverBackend::is_abandoned() const

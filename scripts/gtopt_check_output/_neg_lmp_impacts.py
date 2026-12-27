@@ -9,16 +9,17 @@ push inflexible injections into the network.  For the set
   (graph of the planning lines): count, size and lowest price, the worst
   ``top_n`` listed with their buses;
 * **drivers** (forced injection vs network): an injection at a negative
-  bus that produces *below its own cost* (``gcost > λ``) is one the LP
-  cannot back down -- must-run, ``pmin``, forced water, a binding user
-  row.  Each negative ``(cell, bus)`` is ``forced`` when such a generator
-  produces there, else ``network`` (the price is set through the KVL
-  coupling of a congested loop, or by an injection elsewhere in the
-  pocket).  The forced injections are listed with their MWh and the
-  money they lose, ``(gcost − λ)·MWh``;
+  bus that produces *below its own cost* (``Generator/srmc_sol``, else the
+  ``gcost`` of the planning) is one the LP cannot back down -- must-run,
+  ``pmin``, forced water, a binding user row.  Each negative
+  ``(cell, bus)`` is ``forced`` when such a generator produces there, else
+  ``network`` (the price is set through the KVL coupling of a congested
+  loop, or by an injection elsewhere in the pocket).  The forced
+  injections are listed with their MWh and the money they lose,
+  ``(gcost − λ)·MWh``;
 * **losses** (needs ``Line/loss_sol``, written with
   ``--write-out ...,extras:Line``): the loss energy of the lossy lines
-  with a negative end, its physical part ``(R/V²)·f²`` and the excess
+  with a negative end, the part the loss model explains and the excess
   (the fictitious loss the negative price paid for).
 
 The attribution of each negative cell to a binding element (class A,
@@ -37,20 +38,24 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
-from ._loss_exposure import _STB, resolve_line_specs
+from ._loss_exposure import _STB
+from ._loss_model import expected_loss, resolve_line_specs
 from ._negative_dual_attribution import resolve_network
 from ._partitions import StreamSpec, iter_partitions, open_streams
-from ._reader import get_block_durations
+from ._price_tol import PriceTol
+from ._reader import BlockWeights, row_weights
+from ._resolve import fields_of, model_options
+from ._store import time_key
 
 CHECK_ID = "negative_lmp_impacts"
 STATUS_PREFIX = "negative-price impacts: "
 
-DEFAULT_DUAL_TOL = 1e-6
 DEFAULT_ABS_TOL = 1e-3
-#: A generator is "below its cost" when ``λ < gcost − margin`` [$/MWh].
-DEFAULT_COST_MARGIN = 0.5
+#: A generator is "below its cost" when ``λ < cost − margin`` [USD/MWh].
+DEFAULT_COST_MARGIN = 0.01
 DEFAULT_TOP_N = 10
 
 
@@ -59,6 +64,8 @@ class _GenAcc:
     cells: int = 0
     mwh: float = 0.0
     lost_usd: float = 0.0
+    #: largest marginal cost of the forced rows [USD/MWh]
+    cost: float = 0.0
     worst_lambda: float = math.inf
 
 
@@ -102,11 +109,23 @@ def _pockets_of_cell(buses: list[int], adj: dict[int, set[int]]) -> list[list[in
 class _Folder:  # pylint: disable=too-few-public-methods
     """Folds one partition into the running :class:`_State`."""
 
-    def __init__(self, planning: dict, tols: tuple[float, float, float], top_n: int):
-        self.net = resolve_network(planning)
-        self.specs = resolve_line_specs(planning)
-        self.durations = get_block_durations(planning)
-        self.dual_tol, self.abs_tol, self.margin = tols
+    def __init__(
+        self,
+        results_dir: Path,
+        planning: dict,
+        tols: tuple[PriceTol, float, float],
+        top_n: int,
+    ):
+        self.fields = fields_of(planning, results_dir)
+        self.net = resolve_network(planning, self.fields)
+        self.specs = resolve_line_specs(planning, self.fields)
+        self.gcost = {
+            int(g.get("uid", 0)): (0.0 if g.get("gcost") is None else g["gcost"])
+            for g in planning.get("system", {}).get("generator_array", []) or []
+        }
+        self.single_bus = bool(model_options(planning).get("use_single_bus"))
+        self.durations = BlockWeights(planning)
+        self.price_tol, self.abs_tol, self.margin = tols
         self.top_n = top_n
         self.adj: dict[int, set[int]] = {}
         for line in self.net.lines.values():
@@ -118,17 +137,22 @@ class _Folder:  # pylint: disable=too-few-public-methods
         dual = frames.get("dual")
         if dual is None:
             return
-        neg = dual[dual["value"] < -self.dual_tol].rename(
+        neg = dual[dual["value"] < -self.price_tol.limit(dual)].rename(
             columns={"uid": "bus", "value": "lam"}
         )
         if neg.empty:
             return
         self.state.neg_cells += len(neg)
-        forced = self._forced(neg, frames.get("gen"))
+        forced = self._forced(neg, frames.get("gen"), frames.get("cost"))
         self._pockets(neg, forced)
         self._losses(neg, frames)
 
-    def _forced(self, neg: pd.DataFrame, gen: pd.DataFrame | None) -> set[tuple]:
+    def _forced(
+        self,
+        neg: pd.DataFrame,
+        gen: pd.DataFrame | None,
+        cost: pd.DataFrame | None,
+    ) -> set[tuple]:
         """Fold the forced injections; returns the forced ``(cell, bus)``."""
         if gen is None:
             return set()
@@ -137,23 +161,18 @@ class _Folder:  # pylint: disable=too-few-public-methods
             {
                 "generator": list(gens),
                 "bus": [g.bus for g in gens.values()],
-                "gcost": [
-                    math.nan if g.gcost is None else g.gcost for g in gens.values()
-                ],
             }
         )
         grid = neg.merge(info, on="bus").merge(
             gen.rename(columns={"uid": "generator", "value": "mw"}),
             on=_STB + ["generator"],
         )
-        grid = grid[
-            (grid["mw"] > self.abs_tol)
-            & grid["gcost"].notna()
-            & (grid["lam"] < grid["gcost"] - self.margin)
-        ]
+        grid = grid[grid["mw"] > self.abs_tol]
+        grid["gcost"] = self._cost(grid, cost)
+        grid = grid[grid["gcost"].notna() & (grid["lam"] < grid["gcost"] - self.margin)]
         if grid.empty:
             return set()
-        hours = grid["block"].map(self.durations).fillna(1.0)
+        hours = row_weights(grid, self.durations)
         grid = grid.assign(mwh=grid["mw"] * hours)
         grid = grid.assign(lost=(grid["gcost"] - grid["lam"]) * grid["mwh"])
         for uid, rows in grid.groupby("generator"):
@@ -161,8 +180,19 @@ class _Folder:  # pylint: disable=too-few-public-methods
             acc.cells += len(rows)
             acc.mwh += float(rows["mwh"].sum())
             acc.lost_usd += float(rows["lost"].sum())
+            acc.cost = float(rows["gcost"].max())
             acc.worst_lambda = min(acc.worst_lambda, float(rows["lam"].min()))
         return set(zip(grid["scenario"], grid["stage"], grid["block"], grid["bus"]))
+
+    def _cost(self, grid: pd.DataFrame, cost: pd.DataFrame | None) -> np.ndarray:
+        """Marginal cost of each row [USD/MWh]: ``Generator/srmc_sol``
+        (fuel + variable cost; a missing row of a sparse stream is 0), else
+        the ``gcost`` of the planning, schedules and tables included."""
+        rows = grid[[*_STB, "generator"]].rename(columns={"generator": "uid"})
+        if cost is not None:
+            found = rows.merge(cost, on=[*_STB, "uid"], how="left")["value"]
+            return found.fillna(0.0).to_numpy(dtype=np.float64)
+        return self.fields.at("Generator", self.gcost, rows)
 
     def _pockets(self, neg: pd.DataFrame, forced: set[tuple]) -> None:
         state = self.state
@@ -186,7 +216,13 @@ class _Folder:  # pylint: disable=too-few-public-methods
                         "buses": [self.net.bus_names.get(b, str(b)) for b in comp],
                         "min_lambda": float(min(lam[b] for b in comp)),
                         "forced_buses": n_forced,
-                        "driver": "forced injection" if n_forced else "network",
+                        "driver": (
+                            "forced injection"
+                            if n_forced
+                            else "other element"
+                            if self.single_bus
+                            else "network"
+                        ),
                     }
                 )
         state.worst_pockets.sort(key=lambda p: p["min_lambda"])
@@ -199,7 +235,10 @@ class _Folder:  # pylint: disable=too-few-public-methods
         if loss is None or flow is None or not self.specs:
             return
         self.state.has_loss = True
-        negset = set(zip(neg["scenario"], neg["stage"], neg["block"], neg["bus"]))
+        lam = pd.Series(1.0, index=[time_key(neg), neg["bus"].to_numpy()])
+        times = np.unique(time_key(neg))
+        loss = loss[np.isin(time_key(loss), times)]
+        flow = flow[np.isin(time_key(flow), times)]
         grid = loss.rename(columns={"value": "loss"}).merge(
             flow.rename(columns={"value": "flow"}), on=_STB + ["uid"]
         )
@@ -207,20 +246,21 @@ class _Folder:  # pylint: disable=too-few-public-methods
         grid = grid[grid["uid"].isin(specs)]
         if grid.empty:
             return
-        ends = [
-            (s, t, b, specs[u].bus_a) in negset or (s, t, b, specs[u].bus_b) in negset
-            for s, t, b, u in zip(
-                grid["scenario"], grid["stage"], grid["block"], grid["uid"]
-            )
-        ]
+        keys = time_key(grid)
+        ends = np.zeros(len(grid), dtype=bool)
+        for side in ("bus_a", "bus_b"):
+            bus = grid["uid"].map({u: getattr(s, side) for u, s in specs.items()})
+            at = pd.MultiIndex.from_arrays([keys, bus.fillna(-1).astype("int64")])
+            ends |= at.isin(lam.index)
         grid = grid[ends]
         if grid.empty:
             return
-        hours = grid["block"].map(self.durations).fillna(1.0)
-        coef = grid["uid"].map({u: s.coef for u, s in specs.items()})
+        hours = row_weights(grid, self.durations)
+        allow = grid["uid"].map({u: s.allowance for u, s in specs.items()})
+        model = expected_loss(grid["flow"], grid["uid"], specs) + allow
         grid = grid.assign(
             loss_mwh=grid["loss"] * hours,
-            phys_mwh=coef * grid["flow"] ** 2 * hours,
+            phys_mwh=np.fmin(grid["loss"], model) * hours,
         )
         for uid, rows in grid.groupby("uid"):
             acc = self.state.lines.setdefault(int(str(uid)), _LineAcc())
@@ -233,7 +273,7 @@ def compute_negative_lmp_impacts(
     results_dir: Path,
     planning: dict,
     *,
-    dual_tol: float = DEFAULT_DUAL_TOL,
+    dual_tol: float | None = None,
     abs_tol: float = DEFAULT_ABS_TOL,
     cost_margin: float = DEFAULT_COST_MARGIN,
     top_n: int = DEFAULT_TOP_N,
@@ -244,6 +284,7 @@ def compute_negative_lmp_impacts(
         "gen": ("Generator/generation_sol", None),
         "flow": ("Line/flow_sol", None),
         "loss": ("Line/loss_sol", None),
+        "cost": ("Generator/srmc_sol", None),
     }
     datasets = open_streams(results_dir, streams)
     if datasets["dual"] is None:
@@ -251,8 +292,15 @@ def compute_negative_lmp_impacts(
             "status": "N/A",
             "message": STATUS_PREFIX + "not available (Bus/balance_dual not written)",
         }
-    folder = _Folder(planning, (dual_tol, abs_tol, cost_margin), top_n)
-    for frames in iter_partitions(datasets, streams, "dual"):
+    folder = _Folder(
+        results_dir,
+        planning,
+        (PriceTol(planning, dual_tol), abs_tol, cost_margin),
+        top_n,
+    )
+    for frames in iter_partitions(
+        datasets, streams, "dual", folder.price_tol.any_negative
+    ):
         folder(frames)
     return _summarise(folder, top_n)
 
@@ -282,7 +330,7 @@ def _summarise(folder: _Folder, top_n: int) -> dict:
                 "uid": uid,
                 "name": net.gens[uid].name,
                 "bus": net.bus_names.get(net.gens[uid].bus, str(net.gens[uid].bus)),
-                "gcost": net.gens[uid].gcost,
+                "gcost": acc.cost,
                 "cells": acc.cells,
                 "mwh": acc.mwh,
                 "lost_usd": acc.lost_usd,
@@ -311,7 +359,7 @@ def _summarise(folder: _Folder, top_n: int) -> dict:
         out["message"] = STATUS_PREFIX + "OK (no negative bus price)"
         return out
     loss_txt = (
-        f"; {out['excess_loss_mwh']:.3f} MWh loss above the physical curve "
+        f"; {out['excess_loss_mwh']:.3f} MWh loss above the loss model "
         "on lines with a negative end"
         if state.has_loss
         else (
@@ -326,7 +374,7 @@ def _summarise(folder: _Folder, top_n: int) -> dict:
         f"bus(es); {state.forced_cells}/{state.neg_cells} negative bus-block(s) "
         f"with a forced injection ({forced_mwh:.3f} MWh below cost, "
         f"{out['forced_lost_usd']:.2f} USD), {out['network_cells']} set "
-        f"through the network{loss_txt})"
+        f"by {'another element' if folder.single_bus else 'the network'}{loss_txt})"
     )
     return out
 

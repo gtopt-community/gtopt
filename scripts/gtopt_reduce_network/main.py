@@ -81,6 +81,7 @@ from gtopt_reduce_network._loop_shifts import (
     shift_report,
 )
 from gtopt_reduce_network._ptdf_fit import FIT_WEIGHTS, parse_block_list
+from gtopt_reduce_network._line_conversion import save_line_conversion
 from gtopt_reduce_network._network_map import errors as map_errors
 from gtopt_reduce_network._network_map import (
     network_map_document,
@@ -714,6 +715,9 @@ def _cmd_reduce(args: argparse.Namespace) -> None:
     save_case(result.case, out_path)
     save_busmap(result.busmap, base.with_name(base.name + ".busmap.csv"))
     save_linemap(result.linemap, base.with_name(base.name + ".linemap.csv"))
+    save_line_conversion(
+        result.line_conversion, base.with_name(base.name + ".line_conversion.csv")
+    )
     # Cascade state map: a reduced level's cuts onto the full network
     # (`transition.inherit_cuts_state_map_file`).
     save_state_map(result.linemap, base.with_name(base.name + ".state_map.csv"))
@@ -790,7 +794,13 @@ def _add_project_results_parser(p: argparse.ArgumentParser) -> None:
     p.add_argument("reduced_dir", type=Path, help="reduced run output directory")
     p.add_argument("-o", "--output-dir", type=Path, required=True)
     p.add_argument("--busmap", type=Path, required=True)
-    p.add_argument("--linemap", type=Path, required=True)
+    p.add_argument(
+        "--line-conversion",
+        type=Path,
+        required=True,
+        help="<reduced>.line_conversion.csv written by reduce: the flow of "
+        "every original line as a function of its reduced line",
+    )
     p.add_argument("--aggregator", type=Path, required=True)
 
 
@@ -798,7 +808,7 @@ def _cmd_project_results(args: argparse.Namespace) -> None:
     project_results(
         args.reduced_dir,
         busmap=args.busmap,
-        linemap=args.linemap,
+        line_conversion=args.line_conversion,
         aggregator=args.aggregator,
         output_dir=args.output_dir,
     )

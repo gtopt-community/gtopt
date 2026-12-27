@@ -287,6 +287,14 @@ updated via `set_col_upp`.
 `genpdlajam.f:624-661`): in that month the VolumeRight starts at the value
 of the `bound_rule` (or of the table) at the current reservoir volume.
 
+### Deliveries that must be made (`laja_exigible`)
+
+With `offtake_requirement = available` (default of the `agreement` model
+under the `balance_cost` sign form) no district deficit has a price.  The
+table `laja_exigible` computes, per offtake and category, the smaller of the
+right and the water available for it, and the rows `laja_entrega_<name>`
+require it on the stage average.  See `docs/irrigation-agreements.md` §7.8.
+
 ### Operation Table (`laja_eltoro`)
 
 Written to `laja_water_rights.json` under `operation_table_array`, next to

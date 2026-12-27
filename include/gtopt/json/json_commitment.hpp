@@ -23,6 +23,7 @@ namespace daw::json
 {
 using gtopt::Commitment;
 using gtopt::CommitmentMember;
+using gtopt::CommitmentStatusTerm;
 using gtopt::OptStartsScope;
 using gtopt::ProhibitedZone;
 
@@ -54,6 +55,18 @@ struct json_data_contract<CommitmentMember>
   {
     return std::forward_as_tuple(
         m.generator, m.name, m.pmin, m.noload_cost, m.startup_cost);
+  }
+};
+
+template<>
+struct json_data_contract<CommitmentStatusTerm>
+{
+  using type = json_member_list<json_variant<"commitment", SingleId>,
+                                json_number_null<"coefficient", OptReal>>;
+
+  static auto to_json_data(CommitmentStatusTerm const& t)
+  {
+    return std::forward_as_tuple(t.commitment, t.coefficient);
   }
 };
 
@@ -119,6 +132,9 @@ struct json_data_contract<Commitment>
       json_array_null<"members",
                       std::vector<CommitmentMember>,
                       CommitmentMember>,
+      json_array_null<"status_sum",
+                      std::vector<CommitmentStatusTerm>,
+                      CommitmentStatusTerm>,
       json_variant_null<"startup_cost",
                         OptTBRealFieldSched,
                         jvtl_TBRealFieldSched>,
@@ -175,6 +191,10 @@ struct json_data_contract<Commitment>
       json_number_null<"cold_start_cost", OptReal>,
       json_number_null<"hot_start_time", OptReal>,
       json_number_null<"cold_start_time", OptReal>,
+      json_number_null<"hot_min_up_time", OptReal>,
+      json_number_null<"warm_min_up_time", OptReal>,
+      json_number_null<"cold_min_up_time", OptReal>,
+      json_string_null<"initial_start_type", OptName>,
       json_number_null<"max_starts", OptInt>,
       json_number_null<"min_starts", OptInt>,
       json_variant_null<"starts_scope", OptStartsScope, jvtl_StartsScope>,
@@ -204,8 +224,7 @@ struct json_data_contract<Commitment>
   {
     // `generator` is written only for generator-target commitments (a
     // demand / battery target leaves it unset = unknown_uid).
-    const bool has_gen = !std::holds_alternative<Uid>(obj.generator)
-        || std::get<Uid>(obj.generator) != gtopt::unknown_uid;
+    const bool has_gen = obj.has_generator();
     return std::tuple_cat(
         std::forward_as_tuple(
             obj.uid, obj.name, obj.active, obj.type, obj.description),
@@ -215,6 +234,7 @@ struct json_data_contract<Commitment>
                               obj.battery,
                               obj.mode,
                               obj.members,
+                              obj.status_sum,
                               obj.startup_cost,
                               obj.shutdown_cost,
                               obj.noload_cost,
@@ -251,6 +271,10 @@ struct json_data_contract<Commitment>
                               obj.cold_start_cost,
                               obj.hot_start_time,
                               obj.cold_start_time,
+                              obj.hot_min_up_time,
+                              obj.warm_min_up_time,
+                              obj.cold_min_up_time,
+                              obj.initial_start_type,
                               obj.max_starts,
                               obj.min_starts,
                               obj.starts_scope,

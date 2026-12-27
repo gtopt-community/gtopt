@@ -40,6 +40,11 @@ def _make_opts(input_dir: Path, tmp_path: Path, case_name: str) -> dict:
     }
 
 
+#: The two modes the solves run with: the one PLP uses and the default of the
+#: converter (option not given).
+_CUT_SHARING = pytest.mark.parametrize("cut_sharing", ["multicut", None])
+
+
 def _make_opts_hydro_4b(tmp_path: Path, case_name: str = "gtopt_hydro_4b") -> dict:
     """Build conversion options for the plp_hydro_4b test case."""
     out_dir = tmp_path / case_name
@@ -50,6 +55,7 @@ def _make_opts_hydro_4b(tmp_path: Path, case_name: str = "gtopt_hydro_4b") -> di
         "output_file": out_dir / f"{case_name}.json",
         "hydrologies": "1,2,3",
         "method": "sddp",
+        "cut_sharing_mode": "multicut",  # explicit: no test follows the default
         "num_apertures": "3",
         "last_stage": -1,
         "last_time": -1,
@@ -857,6 +863,7 @@ def _make_opts_hydro_4b_cascade(
         "output_file": out_dir / f"{case_name}.json",
         "hydrologies": "1,2,3",
         "method": "cascade",
+        "cut_sharing_mode": "multicut",  # explicit: no test follows the default
         "num_apertures": "3",
         "last_stage": -1,
         "last_time": -1,
@@ -940,10 +947,12 @@ def test_hydro_4b_cascade_conversion(tmp_path):
     assert len(sim["phase_array"]) == 3
 
 
+@_CUT_SHARING
 @pytest.mark.integration
-def test_hydro_4b_cascade_gtopt_solve(tmp_path, gtopt_bin):
+def test_hydro_4b_cascade_gtopt_solve(tmp_path, gtopt_bin, cut_sharing):
     """plp_hydro_4b: convert to cascade, run gtopt, verify it runs."""
     opts = _make_opts_hydro_4b_cascade(tmp_path, "gtopt_hydro_4b_cascade_solve")
+    opts["cut_sharing_mode"] = cut_sharing
     convert_plp_case(opts)
 
     json_file = Path(opts["output_file"])
@@ -971,8 +980,9 @@ def test_hydro_4b_cascade_gtopt_solve(tmp_path, gtopt_bin):
 # ---------------------------------------------------------------------------
 
 
+@_CUT_SHARING
 @pytest.mark.integration
-def test_hydro_4b_sddp_log_format(tmp_path, gtopt_bin):
+def test_hydro_4b_sddp_log_format(tmp_path, gtopt_bin, cut_sharing):
     """SDDP emits ONE forward + ONE backward-visibility line per (iter, scene, phase).
 
     Regression guard against accidentally demoting / removing the
@@ -994,6 +1004,7 @@ def test_hydro_4b_sddp_log_format(tmp_path, gtopt_bin):
         backward pass appears to disappear.
     """
     opts = _make_opts_hydro_4b(tmp_path, "gtopt_hydro_4b_log_format")
+    opts["cut_sharing_mode"] = cut_sharing
     convert_plp_case(opts)
 
     json_file = Path(opts["output_file"])

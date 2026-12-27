@@ -38,6 +38,9 @@
     {"class": "commitment", "canonical": "shutdown_cost",  "dialect": "gtopt",  "unit": "USD"},
     {"class": "commitment", "canonical": "min_up_time",    "dialect": "gtopt",  "unit": "h"},
     {"class": "commitment", "canonical": "min_down_time",  "dialect": "gtopt",  "unit": "h"},
+    {"class": "commitment", "canonical": "hot_min_up_time", "dialect": "gtopt",  "unit": "h"},
+    {"class": "commitment", "canonical": "warm_min_up_time", "dialect": "gtopt",  "unit": "h"},
+    {"class": "commitment", "canonical": "cold_min_up_time", "dialect": "gtopt",  "unit": "h"},
 
     {"class": "demand",    "canonical": "lmin",           "dialect": "gtopt",  "unit": "MW"},
     {"class": "demand",    "canonical": "lmax",           "dialect": "gtopt",  "unit": "MW"},

@@ -183,6 +183,9 @@ public:
   // ---- status ----
   [[nodiscard]] bool is_proven_optimal() const override;
   [[nodiscard]] bool has_mip_incumbent() const override;
+  /// Best bound proven by the last solve (see `SolverBackend::best_bound`).
+  [[nodiscard]] std::optional<SolverBound> best_bound() const override;
+  [[nodiscard]] std::optional<bool> accepted_relaxed_tolerance() const override;
   [[nodiscard]] bool is_abandoned() const override;
   [[nodiscard]] bool is_proven_primal_infeasible() const override;
   [[nodiscard]] bool is_proven_dual_infeasible() const override;
@@ -233,6 +236,10 @@ private:
   void fill_obj_if_needed() const;
   void fill_row_bounds_if_needed() const;
   void invalidate_problem_data() const noexcept;
+  /// Rows were added: only the row-bound cache is stale.  The column
+  /// bounds and the objective stay valid; re-reading them for every cut
+  /// row costs (cuts x columns) on a large LP.
+  void invalidate_row_data() const noexcept;
   static void check_error(int rc, const char* func);
 
   /// Recreate m_model_ from m_prep_ (env-level params were already applied

@@ -389,13 +389,18 @@ TEST_CASE(  // NOLINT
   // 6 · 80 · 1 + 6 · 300 (on) + 3 · 20 · 10 (g2) + 100 (hot start)
   CHECK(two.obj == doctest::Approx(480.0 + 1800.0 + 600.0 + 100.0));
 
-  // A longer outage (5 h, warm) crosses the boundary too.
-  const std::vector<std::vector<double>> warm {
-      {80, 20, 20, 20},
+  // Five low hours: off for all of them needs a 500 $ warm start, so g1
+  // runs in one of them and restarts hot twice.  The 25 MW hour makes that
+  // hour unique (with 20 MW in all five, several plans cost the same), and
+  // the second outage crosses the boundary.
+  const std::vector<std::vector<double>> low {
+      {80, 20, 25, 20},
       {20, 20, 80},
   };
-  check_same(solve({.loads = warm, .uc_extra = uc}),
-             solve({.loads = {concat(warm)}, .uc_extra = uc}));
+  const auto low_two = solve({.loads = low, .uc_extra = uc});
+  check_same(low_two, solve({.loads = {concat(low)}, .uc_extra = uc}));
+  // g1: (80 + 25 + 80) · 1 + 3 · 300; g2: 4 · 20 · 10; two hot starts
+  CHECK(low_two.obj == doctest::Approx(185.0 + 900.0 + 800.0 + 200.0));
 }
 
 TEST_CASE(  // NOLINT

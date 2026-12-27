@@ -444,6 +444,11 @@ std::expected<std::string, Error> export_text_cuts(
     const std::filesystem::path& csv_path,
     std::string_view method)
 {
+  if (auto err = multi_scenario_cut_save_error(planning_lp.simulation(),
+                                               csv_path.string()))
+  {
+    return std::unexpected(std::move(*err));
+  }
   std::size_t skipped = 0;
   CutTable table;
   auto m =

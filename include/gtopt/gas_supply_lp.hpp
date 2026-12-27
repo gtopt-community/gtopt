@@ -82,6 +82,8 @@ private:
   OptTRealSched cost_;
 
   STBIndexHolder<ColIndex> flow_cols_;
+  /// Blocks with fmax = 0 and no flow column (`lp_reduction`).
+  ZeroCells zero_cells_;
   STIndexHolder<RowIndex> volume_rows_;  ///< Stage `volume` cap rows
 };
 

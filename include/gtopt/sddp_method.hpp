@@ -143,8 +143,8 @@ inline constexpr auto sddp_pass_entries = std::to_array<EnumEntry<SDDPPass>>({
  *    `num_apertures` …) — the aperture pass perturbs only the scene's
  *    first scenario;
  *  - `cut_sharing_mode = markov` — one Markov state per original scene;
- *  - boundary cuts (`boundary_cuts_file`) — one α tied to the first
- *    scenario's state;
+ *  - boundary cuts (`boundary_cuts_file`) — they are assigned by scene,
+ *    and the merged LP has a single scene;
  *  - loading cuts from a file (`cuts_input_file`, `cut_recovery_mode`
  *    under `--recover`) — cut files identify a state coefficient by
  *    (class, variable, uid) without the scenario, so they cannot address
@@ -161,6 +161,31 @@ inline constexpr auto sddp_pass_entries = std::to_array<EnumEntry<SDDPPass>>({
 /// (nullopt when the simulation has no nonanticipative merge).
 [[nodiscard]] auto nonanticipative_cut_load_error(const SimulationLP& sim,
                                                   std::string_view what)
+    -> std::optional<Error>;
+
+/// Checks of a scene that holds several scenarios (without a
+/// nonanticipative merge).  One LP then carries the states of all of them:
+/// the deterministic backward pass and the boundary cuts (one future cost
+/// per scenario) are exact, but the aperture pass redraws the FIRST
+/// scenario of the scene only.  Active apertures give an `InvalidInput`
+/// Error when the run also loads boundary cuts, and a warning otherwise.
+[[nodiscard]] auto validate_multi_scenario_sddp(const SimulationLP& sim,
+                                                const SDDPOptions& opts)
+    -> std::optional<Error>;
+
+/// Error returned when SDDP cuts are loaded from a file into scenes with
+/// one state column PER SCENARIO (`find_per_scenario_state_scene`): the
+/// file names a state without its scenario, so the whole cut would go to
+/// the first scenario.  nullopt when every state has one column per scene.
+/// Boundary cuts are not concerned: they price one end state each.
+[[nodiscard]] auto multi_scenario_cut_load_error(const SimulationLP& sim,
+                                                 std::string_view what)
+    -> std::optional<Error>;
+
+/// The same Error for the `cuts_input_file` of @p opts.  nullopt when it is
+/// not set or not read (`recovery_mode = none`).
+[[nodiscard]] auto multi_scenario_hot_start_error(const SimulationLP& sim,
+                                                  const SDDPOptions& opts)
     -> std::optional<Error>;
 
 /// Phase window of a partial forward pass (`SDDPMethod::forward_pass`):
@@ -2169,8 +2194,9 @@ private:
   StrongIndexVector<SceneIndex, double> m_scene_alpha_offsets_;
 
   /// Per-scene amount of c̄ actually folded into the first-phase objective
-  /// (`c̄` for single-α / multicut terminals, `p_s·c̄` for
-  /// `phi_expectation`) — i.e. the c̄ share carried by that scene's UB and
+  /// (`CutLoadResult::alpha_restitution_per_scene`: `c̄` for a single α,
+  /// `p_s·c̄` for `phi_expectation`, `p_s·c̄` per source scene with cuts
+  /// for multicut) — i.e. the c̄ share carried by that scene's UB and
   /// LB.  Read by the boundary-cut gap diagnostics
   /// (`SDDPIterationResult::boundary`).  Zero-filled without mean shift.
   StrongIndexVector<SceneIndex, double> m_scene_alpha_restitution_;

@@ -546,7 +546,7 @@ set_tests_properties(bound_check_inject_ieee_9b
 add_e2e_case(c0 system_c0.json)
 add_e2e_case(c1 system_c1.json)
 add_e2e_case(ieee_9b ieee_9b.json)
-add_e2e_case(ieee_14b ieee_14b.json)
+add_e2e_case(ieee_14b ieee_14b.json BOTH_LP_MODES)
 add_e2e_case(ieee_9b_ori ieee_9b_ori.json)
 add_e2e_case(ieee_14b_ori ieee_14b_ori.json)
 add_e2e_case(ieee_4b_ori ieee_4b_ori.json)
@@ -554,17 +554,17 @@ add_e2e_case(pst_3bus pst_3bus.json)
 add_e2e_case(tie_double_4b tie_double_4b.json)
 add_e2e_case(s1b s1b.json)
 add_e2e_case(s1b_fail_segments s1b_fail_segments.json)
-add_e2e_case(bat_4b bat_4b.json)
+add_e2e_case(bat_4b bat_4b.json BOTH_LP_MODES)
 add_e2e_case(ieee30b ieee30b.json)
 add_e2e_case(ieee_57b ieee_57b.json)
-add_e2e_case(bat_4b_24 bat_4b_24.json)
+add_e2e_case(bat_4b_24 bat_4b_24.json BOTH_LP_MODES)
 # bat_4b_24 with the opt-in battery throughput cost battery_cost_eps =
 # 0.1 $/MWh on charge and discharge (default 0, off).
-add_e2e_case(bat_4b_24_eps bat_4b_24_eps.json)
+add_e2e_case(bat_4b_24_eps bat_4b_24_eps.json BOTH_LP_MODES)
 # bat_4b_24 with model_options.battery_flow_mode = single: same objective
 # and LMPs as the split model (non-negative prices, exact relaxation).
 add_e2e_case(bat_4b_24_single bat_4b_24_single.json
-  CASE_DIR "${CASES_DIR}/bat_4b_24/single")
+  BOTH_LP_MODES CASE_DIR "${CASES_DIR}/bat_4b_24/single")
 # Single-flow battery (battery_flow_mode, Al Taha & Bitar 2024): both modes
 # at positive prices (same optimum) and with three negative-price blocks
 # (single spills 9 MWh/block, split burns via simultaneity).  See
@@ -1051,6 +1051,23 @@ foreach(_urr reserve_ramp_off reserve_ramp_tau5)
   add_expected_values_case(uc_${_urr} ${_urr}.json
     CASE_DIR uc_reserve_ramp LABELS "uc;reserves")
 endforeach()
+# Minimum up time by start type (cases/uc_min_up_by_type/README.md).
+foreach(_umt hot_start cold_start online_cold)
+  add_expected_values_case(uc_min_up_${_umt} ${_umt}.json
+    CASE_DIR uc_min_up_by_type LABELS "uc")
+endforeach()
+# Machine shared by two combined-cycle configurations, Commitment.status_sum
+# (cases/uc_machine_status/README.md).
+foreach(_ums switch restart max_starts exclusive)
+  add_expected_values_case(uc_machine_${_ums} ${_ums}.json
+    CASE_DIR uc_machine_status LABELS "uc")
+endforeach()
+# ReserveProvision.output_min / output_max: reserve only inside an output
+# range (cases/uc_reserve_output_range/README.md).
+foreach(_uor output_range_off output_range_on output_range_load_blocks)
+  add_expected_values_case(uc_reserve_${_uor} ${_uor}.json
+    CASE_DIR uc_reserve_output_range LABELS "uc;reserves")
+endforeach()
 # Literature: Orero & Irving (1998) 4-reservoir cascade with 2/3/4 h
 # delays (cases/water_travel_orero/README.md); objective vs an independent
 # LP of the paper's lagged balance (tools/water_travel_orero.py).
@@ -1265,7 +1282,7 @@ add_e2e_case(generation_prev_initial generation_prev_initial.json)
 # days standing for 30 / 31 days; state storages move by n x the daily
 # change, the 2 h battery closes per day, the line state and the coal
 # ramp rows wrap around the day.  See cases/periodic_typical_days/README.md.
-add_e2e_case(periodic_typical_days periodic_typical_days.json)
+add_e2e_case(periodic_typical_days periodic_typical_days.json BOTH_LP_MODES)
 
 # Post-MIP pricing modes (model_options.pricing_mode) on one 2-bus UC toy:
 # a slow unit (min up/down 4 h, no-load 300 $/h) and a fast-start peaker
@@ -1295,7 +1312,7 @@ add_e2e_case(emission_cap_window emission_cap_window.json)
 # demand in tCO2-eq: objective 2 tCO2-eq, the water
 # value is the carbon value of water.  See
 # cases/emission_objective_hydro/README.md.
-add_e2e_case(emission_objective_hydro emission_objective_hydro.json)
+add_e2e_case(emission_objective_hydro emission_objective_hydro.json BOTH_LP_MODES)
 
 # A turbine production factor given as an OperatingMap table (design
 # stage 6, internal #1148): parity with ReservoirProductionFactor on the
@@ -1484,9 +1501,9 @@ add_expected_values_case(ccuc_losses_rts_negative_price_lossless
 # LM2500 UC with convex PWL heat rate, GFM BESS native deliverability,
 # inertia-dependent swing FFR planes + N-1 energy; ERA5 Abilene summer
 # (78 220.45 $) and Calgary winter (81 625.27 $) in ~4-5 s with HiGHS.
-add_e2e_case(dc_freq_reserve_abilene dc_freq_reserve_abilene.json
+add_e2e_case(dc_freq_reserve_abilene dc_freq_reserve_abilene.json BOTH_LP_MODES
              LABELS "uc;reserves;frequency")
-add_e2e_case(dc_freq_reserve_calgary dc_freq_reserve_calgary.json
+add_e2e_case(dc_freq_reserve_calgary dc_freq_reserve_calgary.json BOTH_LP_MODES
              LABELS "uc;reserves;frequency")
 # Slow MIPs checked via expected.json (objective within tolerance +
 # zero-shortage bounds; near-tie plans/vertices vary with solver and

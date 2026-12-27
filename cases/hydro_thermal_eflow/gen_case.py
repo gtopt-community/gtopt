@@ -116,6 +116,7 @@ def options(method):
         # every cost is >= 0, so alpha >= 0 is a valid floor; without it
         # the first steep cut (fmin_fcost slope) drives LB far below zero.
         o["sddp_options"] = {
+            "cut_sharing_mode": "none",
             # The bound is pinned to the tree value: run every iteration.  The
             # stationary stop may end earlier on a plateau where the tied
             # forward vertex has not visited every kink of the cost-to-go.

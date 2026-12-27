@@ -143,6 +143,26 @@ def test_compute_indicators_full(tmp_path: Path, full_results: Path) -> None:
     assert ind["lmp_max"] == pytest.approx(70.0)
 
 
+def test_unserved_cost_skips_free_curtailment(
+    tmp_path: Path, full_results: Path
+) -> None:
+    """A demand with ``fcost`` 0 is shed for free: energy yes, cost no."""
+    plan = _planning(tmp_path)
+    data = json.loads(plan.read_text(encoding="utf-8"))
+    data["system"]["demand_array"].append(
+        {"uid": 12, "name": "free", "bus": 1, "fcost": 0}
+    )
+    plan.write_text(json.dumps(data), encoding="utf-8")
+    _write(
+        full_results,
+        "Demand/fail_sol",
+        _long([(1, 1, 1, 10, 5.0), (1, 1, 1, 12, 20.0)]),
+    )
+    ind = _compute_energy_indicators(full_results, plan)
+    assert ind["shed_twh"] == pytest.approx(50e-6)
+    assert ind["unserved_cost"] == pytest.approx(10.0 * 1500.0)
+
+
 def test_compute_indicators_annual_discount_rate(
     tmp_path: Path, full_results: Path
 ) -> None:

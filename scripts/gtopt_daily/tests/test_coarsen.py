@@ -323,6 +323,27 @@ def test_typical_day(tmp_path: Path) -> None:
     assert "for(block in {12})" in (out / "uc.pampl").read_text(encoding="utf-8")
 
 
+def test_typical_day_keeps_the_daily_fuel_cap(tmp_path: Path) -> None:
+    """``max_offtake_day`` is a rate: its mean keeps the total of the week."""
+    src = _typical(tmp_path)
+    data = json.loads(src.read_text(encoding="utf-8"))
+    hourly = [[40.0] * 6 + [240.0] * 18, [240.0] * 6 + [80.0] * 18, [900.0] * 2]
+    data["system"]["fuel_array"][0].update(
+        max_offtake_day=hourly, max_offtake_day_cost=9.0, offtake_day_start_hour=6
+    )
+    src.write_text(json.dumps(data), encoding="utf-8")
+    coarsen_case(src, tmp_path / "o")
+    out = json.loads((tmp_path / "o" / "d_blocks.json").read_text(encoding="utf-8"))
+    fuel = out["system"]["fuel_array"][0]
+    cap = fuel["max_offtake_day"]
+    dur = [b["duration"] for b in out["simulation"]["block_array"]]
+    assert [len(row) for row in cap] == [12, 2]
+    assert np.dot(cap[0], dur[:12]) == pytest.approx(sum(hourly[0]) + sum(hourly[1]))
+    assert cap[1] == [900.0, 900.0]
+    assert fuel["max_offtake_day_cost"] == 9.0
+    assert fuel["offtake_day_start_hour"] == 6
+
+
 def test_start_count_rows_off(tmp_path: Path) -> None:
     """Rows that count start-ups are off in the block case, not an error."""
     src = _typical(tmp_path)

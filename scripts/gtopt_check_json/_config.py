@@ -47,7 +47,7 @@ CHECK_DEFAULTS: dict[str, str] = {
     "cascade_solver_type": "true",
     "future_cost_aliases": "true",
     "boundary_cuts": "true",
-    # Engine-side validation: shells out to `gtopt --lp-only` and harvests
+    # Engine-side validation: shells out to `gtopt --check-options` and harvests
     # the C++-side `Validation: …` log lines.  Enabled by default — picks
     # up every C++ validator (referential integrity, positivity,
     # piecewise feasibility, aperture refs, completeness, scenario

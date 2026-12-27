@@ -974,6 +974,7 @@ void OsiSolverBackend::initial_solve()
   // single CBC solve go through resolve(); tests that assert an integer primal
   // straight out of initial_solve() are gated off CBC (see test_mip_start).
   sync_interrupt_handlers();
+  m_last_solve_was_bnb_ = false;
   m_solver_->initialSolve();
 }
 
@@ -1031,10 +1032,12 @@ void OsiSolverBackend::resolve()
     const std::vector<double> ub0(ub_ptr, ub_ptr + ncols);
     m_solver_->branchAndBound();
     m_cbc_bnb_done_ = true;
+    m_last_solve_was_bnb_ = true;
     restore_bounds_after_bnb(lb0, ub0);
     return;
   }
 #endif
+  m_last_solve_was_bnb_ = false;
   m_solver_->resolve();
 }
 
@@ -1194,6 +1197,100 @@ bool OsiSolverBackend::has_mip_incumbent() const
   }
 #endif
   return false;
+}
+
+std::optional<SolverBound> OsiSolverBackend::best_bound() const
+{
+  if (m_solver_ == nullptr) {
+    return std::nullopt;
+  }
+#ifdef GTOPT_OSI_HAS_CBC
+  if (m_type_ == OsiSolverType::cbc && m_last_solve_was_bnb_) {
+    auto* cbc = dynamic_cast<OsiCbcSolverInterface*>(m_solver_.get());
+    const auto* model = cbc != nullptr ? cbc->getModelPtr() : nullptr;
+    if (model == nullptr || model->isProvenInfeasible()
+        || model->isContinuousUnbounded() || model->isAbandoned())
+    {
+      return std::nullopt;
+    }
+    // +-1e50 (COIN_DBL_MAX) while CBC has none.
+    const double bound = model->getBestPossibleObjValue();
+    if (!std::isfinite(bound) || std::abs(bound) >= k_no_bound_magnitude) {
+      return std::nullopt;
+    }
+    return SolverBound {.value = bound, .from_mip = true};
+  }
+#endif
+  // The LP of CLP, or the relaxation `initial_solve()` solves under CBC.
+  // OSI reports no dual objective and does not say whether the barrier
+  // crossed over, so it is computed from the duals.
+  if (!m_solver_->isProvenOptimal()
+      || accepted_relaxed_tolerance().value_or(false))
+  {
+    return std::nullopt;
+  }
+  const auto nc = static_cast<std::size_t>(m_solver_->getNumCols());
+  const auto nr = static_cast<std::size_t>(m_solver_->getNumRows());
+  const double* const dual = m_solver_->getRowPrice();
+  const double* const primal = m_solver_->getColSolution();
+  const auto* matrix = m_solver_->getMatrixByCol();  // no copy
+  if ((nr > 0 && dual == nullptr) || (nc > 0 && primal == nullptr)
+      || matrix == nullptr || !matrix->isColOrdered())
+  {
+    return std::nullopt;
+  }
+  double dual_tol = 1e-7;
+  m_solver_->getDblParam(OsiDualTolerance, dual_tol);
+  const auto value = lp_dual_objective(
+      LpDualPoint {
+          .row_lb = {m_solver_->getRowLower(), nr},
+          .row_ub = {m_solver_->getRowUpper(), nr},
+          .col_lb = {m_solver_->getColLower(), nc},
+          .col_ub = {m_solver_->getColUpper(), nc},
+          .cost = {m_solver_->getObjCoefficients(), nc},
+          .row_dual = {dual, nr},
+          .primal = {primal, nc},
+          .offset = m_obj_offset_,
+          .dual_tol = dual_tol,
+      },
+      [&](auto&& visit)
+      {
+        const auto n = static_cast<std::size_t>(matrix->getMajorDim());
+        const std::span start {matrix->getVectorStarts(), n};
+        const std::span length {matrix->getVectorLengths(), n};
+        for (std::size_t j = 0; j < n; ++j) {
+          const auto first = static_cast<std::size_t>(start[j]);
+          const auto count = static_cast<std::size_t>(length[j]);
+          const std::span row {matrix->getIndices() + first, count};
+          const std::span coeff {matrix->getElements() + first, count};
+          for (std::size_t e = 0; e < count; ++e) {
+            visit(static_cast<std::size_t>(row[e]), j, coeff[e]);
+          }
+        }
+      });
+  if (!value.has_value()) {
+    return std::nullopt;
+  }
+  return SolverBound {
+      .value = value->value,
+      .from_mip = false,
+      .approximate = value->estimated
+          || duality_gap_is_open(m_solver_->getObjValue(), value->value),
+      .error = value->error,
+  };
+}
+
+std::optional<bool> OsiSolverBackend::accepted_relaxed_tolerance() const
+{
+  auto* clp = as_clp(m_solver_.get(), m_type_);
+  if (clp == nullptr || clp->getModelPtr() == nullptr) {
+    return std::nullopt;  // CBC does not report it
+  }
+  // CLP calls "optimal" a solution optimal in the scaled model whose
+  // unscaled primal (2), dual (3) or both (4) miss the tolerance.
+  const auto* model = clp->getModelPtr();
+  const int secondary = model->secondaryStatus();
+  return model->problemStatus() == 0 && secondary >= 2 && secondary <= 4;
 }
 
 bool OsiSolverBackend::is_abandoned() const
@@ -1736,6 +1833,7 @@ std::unique_ptr<SolverBackend> OsiSolverBackend::clone() const
   // of a model that already ran branch-and-bound starts its first B&B
   // from a clean model too (see resolve()).
   cloned->m_cbc_bnb_done_ = m_cbc_bnb_done_;
+  cloned->m_last_solve_was_bnb_ = m_last_solve_was_bnb_;
 
   if (!cloned->m_prep_.prob_name.empty()) {
     cloned->m_solver_->setStrParam(OsiProbName, cloned->m_prep_.prob_name);

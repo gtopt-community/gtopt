@@ -2273,22 +2273,16 @@ gtopt_check_output --init-config
 - **Generation/demand balance** — validates energy conservation
 - **Line congestion ranking** — identifies most congested transmission lines
 - **LMP statistics** — locational marginal price analysis
-- **Negative bus duals** — one-pass streaming report on `Bus/balance_dual`
-  with an OK/WARN status line (also shown by the `run_gtopt` final
-  validation): count and share of (bus, block) cells below `-tol`, share
-  of bus-hours (weighted by the block durations of the planning JSON;
-  unweighted when there is no `block_array`), share of buses and of time
-  cells with a negative dual, min / mean / p50 / p95 of the negative
-  values (exact up to 10⁶ negative cells, else a 20-bins-per-decade log
-  histogram, < 6 % error), the top-N buses by % of hours negative, and a
-  scenario/stage breakdown.  **Any** negative bus-hour is a WARNING by
-  default (`--neg-dual-warn-share 0`): it carries the count, the share,
-  the most negative LMP with its bus and `s/t/b` time cell, and the
-  top-N buses, and points to the loss-arbitrage checks.
-  `--neg-dual-warn-share 0.01` restores the old status (OK below 1 % of
-  the bus-hours).  Negative LMPs are reported, never clipped to 0: they
-  are what makes fictitious losses profitable.  Long-layout outputs drop
-  zero rows, so their cell count is `time cells seen x buses`
+- **Negative bus duals** — count and share of the (bus, block) cells and
+  bus-hours with a negative price, min / mean / p50 / p95, the top-N
+  buses and a scenario / stage breakdown, from one pass over
+  `Bus/balance_dual`.  Solver noise and prices above -0.01 USD/MWh are
+  counted apart.  **Any** negative bus-hour is a WARNING by default
+  (`--neg-dual-warn-share 0`; `0.01` restores the old 1 % limit).
+  Negative prices are never clipped to 0.  One line per **cause** (line
+  limit, user constraint, flowgate, overload, marginal losses, energy
+  surplus, unexplained) follows, with bus-hours, MWh, USD and the action: see
+  [output checks](output-checks.md#negative-prices)
 - **Negative-dual attribution** (default on, `--no-neg-dual-attribution`
   skips it) — every negative (bus, block) cell goes to one class:
   - **A, KVL angular coupling** (a known, open source): Kirchhoff on
@@ -2303,10 +2297,12 @@ gtopt_check_output --init-config
     converter-generator discharge (`storage`), a generator with
     `gcost < 0` producing (`negative-cost injection`), a binding
     `UserConstraint/constraint_dual` whose expression names an element
-    at the bus (`user constraint`), a producing generator whose reserve
-    zone requirement binds (`reserve-driven must-run`), any other
-    producing generator (`must-run / pmin`: at a negative price a
-    `gcost ≥ 0` unit produces only when its lower bound forces it), and,
+    at the bus (`user constraint`), a binding flowgate with a line at
+    the bus (`flowgate`), a producing generator whose reserve
+    zone requirement binds, or that the `output_min` of its reserve holds
+    up (`reserve-driven must-run`), a generator at
+    its minimum output (`must-run / pmin`), any other producing generator
+    (`forced output`: another row holds it), and,
     when there is no KVL evidence, a loss booked on an incident line
     (`loss segments`).  A direct B cause wins over the KVL condition;
     such cells are counted as `also KVL-coupled`.
@@ -2318,27 +2314,29 @@ gtopt_check_output --init-config
   the negative cells are read first; the other streams are read for the
   partitions with a negative cell and only for the elements at, incident
   to or looped near the negative buses.  The A / B / unattributed lines
-  are part of the `run_gtopt` final validation
+  are detail (INFO) when the causes are available
+- **Fictitious losses** (`fictitious_losses`) — one finding with the MWh
+  and USD of the losses that negative prices pay for, the worst line and
+  the cause; the three checks of the loss below are its detail
+  ([output checks](output-checks.md#fictitious-losses))
 - **Loss thermal cost exposure** (`loss_thermal_cost_exposure`) — residual
   exposure of the default loss guard (`tangent_signed_flow` with
   `loss_thermal_cost` c_th = 0.1 USD/MWh).  A (line, block) cell is *exposed*
-  when either end bus has a negative LMP (or the dual sum is negative)
+  when the sum of the two prices is negative
   and `c_th < ½·|λ_a + λ_b|`: there the guard does not rule out loss
   arbitrage or phantom flow.  `linear` / `piecewise_direct` count with
   c_th = 0 (no loss column); the SOS2 λ-form is never exposed.  Reports the
   count and % of line-hours, a per-loss-mode breakdown, the worst lines
   (worst `λ_a + λ_b` and the c_th that would close it), and whether the
-  exposure is *realised*: loss above the physical `r·f²` (`r = R/V²`)
-  beyond `1e-3 MW + 5 %` (plus the secant overstatement `r·(E/K)²/4` for
-  the piecewise-family modes), idle-line loss, and phantom bidirectional
+  exposure is *realised*: loss above the loss model of the line beyond
+  `1e-3 MW + 5 %` (plus what the pieces of the model book above its curve), idle-line loss, and phantom bidirectional
   flow.  Status `OK` / `EXPOSED` (INFO) / `WARN` (realised) / `not
   available`.  One streaming pass over the written `Bus/balance_dual`,
   `Line/flow_sol`, `Line/loss_sol`, one (scene, phase) partition at a
   time; nothing is re-solved.  Missing streams are reported as `not
   available`: `Bus/balance_dual` needs `dual` and the Line streams need
   `sol` in `--write-out` (both in the default); `Line/flown_sol`
-  (phantom flow) is opt-in with `--write-out ...,extras:Line`.  Also in
-  the `run_gtopt` final validation; `--no-loss-thermal-cost-exposure` skips it
+  (phantom flow) is opt-in with `--write-out ...,extras:Line`.  `--no-loss-thermal-cost-exposure` skips it
 - **Battery simultaneity** (`battery_simultaneity`) — battery
   blocks that charge and discharge at once: `min(p_c, p_d) > tol`
   (`--battery-simultaneity-tol`, default `1e-4` MW) from
@@ -2359,14 +2357,14 @@ gtopt_check_output --init-config
   (`--emit-overrides`)
 - **Loss thermal cost acceptance** — `loss_thermal_cost` (c_th, loss thermal cost, default 0.1 USD/MWh) keeps
   fictitious losses unprofitable only while every bus price stays at or
-  above `−c_th`.  Each bus-hour below `−c_th` of its lossy lines is a WARNING
+  above `−c_th`.  Each bus-hour below `−c_th` of its lossy lines has a line
   `loss thermal cost invalidated: bus B block H lambda=λ < -thermal_cost=-c, excess loss X
   MW on <lines>`, where `X` is the booked loss beyond `(R/V²)·f²`
 - **Transmission losses** — total losses estimated two ways (energy
   balance closure Σ generation − Σ load, and the sum of `Line/loss_sol`);
   the gap is storage internal losses plus numerical residue
-- **Battery and reservoir levels** — negative or out-of-range
-  `Battery/energy_sol` / `Reservoir/energy_sol` values
+- **Battery and reservoir levels** — `Battery/energy_sol` outside
+  `emin` / `emax`, and negative `Reservoir/energy_sol` values
 - **Renewable curtailment** — spilled energy per generator profile
   (`GeneratorProfile/spillover_sol`), top-N profiles by MWh
 - **Seepage floor** — (scenario, stage) cells where a seepage row is what
@@ -2493,7 +2491,7 @@ running, so with N workers more than N tasks can be busy for a while.
 | `--emit-overrides [FILE]` | — | Write a `loss_thermal_cost` override snippet for the lines flagged by the loss-arbitrage check (stdout without FILE); merge, re-solve and re-check |
 | `--loss-tol TOL` | `1e-3` | Loss-arbitrage detection tolerance (MW per block) |
 | `--circulation-factor K` | `3.0` | Phantom circulation when `flow_p + flow_n > K·|net flow|` |
-| `--neg-dual-tol TOL` | `1e-6` | A bus dual is negative when below `-TOL` $/MWh |
+| `--neg-dual-tol TOL` | derived | A bus dual is negative when below `-TOL` USD/MWh; default: below -0.01 USD/MWh and the dual tolerance of the solver ([output checks](output-checks.md#negative-prices)) |
 | `--neg-dual-warn-share SHARE` | `0` | WARN above this share of bus-hours negative; `0`: any negative bus-hour warns, `0.01`: the old 1 % threshold |
 | `--neg-dual-warn-pct PCT` | — | The same threshold as a percentage (exclusive with `--neg-dual-warn-share`) |
 | `--neg-dual-top N` | `10` | Buses / scenario-stage groups listed |
@@ -3218,7 +3216,7 @@ that are merged into a case.  The agreements are described in
 | `--water-fail-cost WATER_FAIL_COST` | — | explicit water-fail-cost anchor in $/MWh; overrides the auto-derived value when set (requires --plp-case-dir) |
 | `--plp-case-dir PLP_CASE_DIR` | — | path to a PLP case directory (containing plpcnfce.dat / plpcenre.dat); enables --auto-water-fail-cost / --water-fail-cost. When omitted, the auto-water-fail flags are no-ops (legacy PLP costs preserved). |
 | `--irrigation-model {agreement,plp,legacy}` | — | agreement (default) or plp (alias legacy): the variant of every mechanism whose PLP form differs from the agreement text; overrides irrigation_model in the input JSON |
-| `--irrigation-option ITEM=VALUE` | — | override one item (repeatable). Items: laja_reserve_economy = cancel\|carry (agreement: cancel, plp: cancel); laja_forced_flows = ignore\|apply (agreement: ignore, plp: apply); laja_district_deficit = per_block\|stage_average (agreement: stage_average, plp: stage_average); laja_districts = all\|plp (agreement: all, plp: plp); laja_mixed_generation = until_november\|riego_cap (agreement: until_november, plp: riego_cap); laja_electric_cost = none\|plp (agreement: none, plp: plp); maule_deficit_inflow = mean\|hydrology (agreement: hydrology, plp: hydrology); laja_qdefm_inflow = mean\|hydrology (agreement: hydrology, plp: hydrology); laja_primary_target = mean\|hydrology (agreement: hydrology, plp: hydrology); unused_rights = forfeit\|keep (agreement: forfeit, plp: keep); maule_reserve_rows = per_block\|stage_end\|month_end (agreement: month_end, plp: stage_end); maule_reserve_ledger = reserve_start\|accrue (agreement: reserve_start, plp: reserve_start); invernada_rule = always\|plp_flags (agreement: always, plp: plp_flags); invernada_relaxation = elastic\|plp (agreement: elastic, plp: plp); invernada_economy = upper_portion\|plp_flags\|none (agreement: upper_portion, plp: plp_flags); res105_shortfall = net\|plp (agreement: net, plp: plp); maule_flow_caps = agreement\|plp (agreement: agreement, plp: plp); maule_monthly_electric = all_electric\|plp (agreement: all_electric, plp: plp); maule_irrigation_cap = deficit\|none (agreement: deficit, plp: none); maule_irrigation_cap_inflow = mean\|hydrology (agreement: hydrology, plp: mean); maule_reward_mode = deficit_capped\|plp (agreement: deficit_capped, plp: plp); res105_shape = per_block\|stage_uniform (agreement: per_block, plp: stage_uniform); maule_offtake_slack = plp\|sur123scdz\|all\|none (agreement: none, plp: plp); agreement_requirements = warning\|error (agreement: warning, plp: warning); anchor_spill = generation\|generation_spill (agreement: generation, plp: generation_spill); maule_zone_thresholds = plp\|design1947\|curve2025 (agreement: curve2025, plp: plp); maule_savings = model\|none (agreement: model, plp: none); maule_extraordinary_hm3 = <hm3> (top of the extraordinary reserve (lower portion) [hm3]); maule_ordinary_hm3 = <hm3> (size of the ordinary reserve (intermediate portion) [hm3]; upper boundary = extraordinary + ordinary); maule_upper_min_hm3 = <hm3> (upper / intermediate boundary [hm3] (bottom of the upper portion)); laja_electric_cost_usd_hm3 = <hm3> (uniform usage cost of the Laja electric right [USD/hm3], every month; wins over laja_electric_cost (default: unset = 0 under none)) (repeatable) |
+| `--irrigation-option ITEM=VALUE` | — | override one item (repeatable). Items: laja_reserve_economy = cancel\|carry (agreement: cancel, plp: cancel); laja_forced_flows = ignore\|apply (agreement: ignore, plp: apply); laja_district_deficit = per_block\|stage_average (agreement: stage_average, plp: stage_average); laja_districts = all\|plp (agreement: all, plp: plp); laja_mixed_generation = until_november\|riego_cap (agreement: until_november, plp: riego_cap); laja_electric_cost = none\|plp (agreement: none, plp: plp); maule_deficit_inflow = mean\|hydrology (agreement: hydrology, plp: hydrology); laja_qdefm_inflow = mean\|hydrology (agreement: hydrology, plp: hydrology); laja_primary_target = mean\|hydrology (agreement: hydrology, plp: hydrology); unused_rights = forfeit\|keep (agreement: forfeit, plp: keep); maule_reserve_rows = per_block\|stage_end\|month_end (agreement: month_end, plp: stage_end); maule_reserve_ledger = reserve_start\|accrue (agreement: reserve_start, plp: reserve_start); invernada_rule = always\|plp_flags (agreement: always, plp: plp_flags); invernada_relaxation = elastic\|plp (agreement: elastic, plp: plp); invernada_economy = upper_portion\|plp_flags\|none (agreement: upper_portion, plp: plp_flags); res105_shortfall = net\|plp (agreement: net, plp: plp); maule_flow_caps = agreement\|plp (agreement: agreement, plp: plp); maule_monthly_electric = all_electric\|plp (agreement: all_electric, plp: plp); maule_irrigation_cap = deficit\|none (agreement: deficit, plp: none); maule_irrigation_cap_inflow = mean\|hydrology (agreement: hydrology, plp: mean); maule_reward_mode = deficit_capped\|plp (agreement: deficit_capped, plp: plp); res105_shape = per_block\|stage_uniform (agreement: per_block, plp: stage_uniform); offtake_requirement = available\|priced (agreement: available, plp: priced); maule_lake_supply = res105\|convenio_1947 (agreement: res105, plp: res105); maule_shortage_spread = season\|none (agreement: none, plp: none); maule_undelivered = none\|price\|reserve\|data (agreement: none, plp: data); maule_shortage_price = once\|twice (agreement: once, plp: twice); maule_canelon_cost = none\|plp (agreement: none, plp: plp); maule_offtake_slack = plp\|sur123scdz\|all\|none (agreement: none, plp: plp); agreement_requirements = warning\|error (agreement: warning, plp: warning); anchor_spill = generation\|generation_spill (agreement: generation, plp: generation_spill); maule_zone_thresholds = plp\|design1947\|curve2025 (agreement: curve2025, plp: plp); maule_savings = model\|none (agreement: model, plp: none); maule_extraordinary_hm3 = <hm3> (top of the extraordinary reserve (lower portion) [hm3]); maule_ordinary_hm3 = <hm3> (size of the ordinary reserve (intermediate portion) [hm3]; upper boundary = extraordinary + ordinary); maule_upper_min_hm3 = <hm3> (upper / intermediate boundary [hm3] (bottom of the upper portion)); laja_electric_cost_usd_hm3 = <hm3> (uniform usage cost of the Laja electric right [USD/hm3], every month; wins over laja_electric_cost (default: unset = 0 under none)); maule_reserve_coverage = <0..1> (maule_undelivered = reserve: share of the hydrologies the reserve covers; 1 = the driest (default: 1)); maule_undelivered_price_usd_hm3 = <USD/hm3> (price of the undelivered Res. 105 irrigation instead of the one of maule_undelivered; 0 also removes the 1 USD/hm3 that breaks ties (default: unset)) (repeatable) |
 | `--irrigation-sign-form {balance_cost,legacy}` | — | balance_cost: every agreement state a remaining balance (reservoir sign) and every objective term a cost (rewards become shortfall costs, constants in <artifact>_sign_form.json); legacy: the earlier output. Unset: balance_cost when --method is a cascade, else legacy. Overrides irrigation_sign_form in the input JSON |
 | `--method METHOD` | — | planning method of the target case (picks the default --irrigation-sign-form: cascade -> balance_cost) |
 
@@ -3235,7 +3233,7 @@ that are merged into a case.  The agreements are described in
 | `--water-fail-cost WATER_FAIL_COST` | — | explicit water-fail-cost anchor in $/MWh; overrides the auto-derived value when set (requires --plp-case-dir) |
 | `--plp-case-dir PLP_CASE_DIR` | — | path to a PLP case directory (containing plpcnfce.dat / plpcenre.dat); enables --auto-water-fail-cost / --water-fail-cost. When omitted, the auto-water-fail flags are no-ops (legacy PLP costs preserved). |
 | `--irrigation-model {agreement,plp,legacy}` | — | agreement (default) or plp (alias legacy): the variant of every mechanism whose PLP form differs from the agreement text; overrides irrigation_model in the input JSON |
-| `--irrigation-option ITEM=VALUE` | — | override one item (repeatable). Items: laja_reserve_economy = cancel\|carry (agreement: cancel, plp: cancel); laja_forced_flows = ignore\|apply (agreement: ignore, plp: apply); laja_district_deficit = per_block\|stage_average (agreement: stage_average, plp: stage_average); laja_districts = all\|plp (agreement: all, plp: plp); laja_mixed_generation = until_november\|riego_cap (agreement: until_november, plp: riego_cap); laja_electric_cost = none\|plp (agreement: none, plp: plp); maule_deficit_inflow = mean\|hydrology (agreement: hydrology, plp: hydrology); laja_qdefm_inflow = mean\|hydrology (agreement: hydrology, plp: hydrology); laja_primary_target = mean\|hydrology (agreement: hydrology, plp: hydrology); unused_rights = forfeit\|keep (agreement: forfeit, plp: keep); maule_reserve_rows = per_block\|stage_end\|month_end (agreement: month_end, plp: stage_end); maule_reserve_ledger = reserve_start\|accrue (agreement: reserve_start, plp: reserve_start); invernada_rule = always\|plp_flags (agreement: always, plp: plp_flags); invernada_relaxation = elastic\|plp (agreement: elastic, plp: plp); invernada_economy = upper_portion\|plp_flags\|none (agreement: upper_portion, plp: plp_flags); res105_shortfall = net\|plp (agreement: net, plp: plp); maule_flow_caps = agreement\|plp (agreement: agreement, plp: plp); maule_monthly_electric = all_electric\|plp (agreement: all_electric, plp: plp); maule_irrigation_cap = deficit\|none (agreement: deficit, plp: none); maule_irrigation_cap_inflow = mean\|hydrology (agreement: hydrology, plp: mean); maule_reward_mode = deficit_capped\|plp (agreement: deficit_capped, plp: plp); res105_shape = per_block\|stage_uniform (agreement: per_block, plp: stage_uniform); maule_offtake_slack = plp\|sur123scdz\|all\|none (agreement: none, plp: plp); agreement_requirements = warning\|error (agreement: warning, plp: warning); anchor_spill = generation\|generation_spill (agreement: generation, plp: generation_spill); maule_zone_thresholds = plp\|design1947\|curve2025 (agreement: curve2025, plp: plp); maule_savings = model\|none (agreement: model, plp: none); maule_extraordinary_hm3 = <hm3> (top of the extraordinary reserve (lower portion) [hm3]); maule_ordinary_hm3 = <hm3> (size of the ordinary reserve (intermediate portion) [hm3]; upper boundary = extraordinary + ordinary); maule_upper_min_hm3 = <hm3> (upper / intermediate boundary [hm3] (bottom of the upper portion)); laja_electric_cost_usd_hm3 = <hm3> (uniform usage cost of the Laja electric right [USD/hm3], every month; wins over laja_electric_cost (default: unset = 0 under none)) (repeatable) |
+| `--irrigation-option ITEM=VALUE` | — | override one item (repeatable). Items: laja_reserve_economy = cancel\|carry (agreement: cancel, plp: cancel); laja_forced_flows = ignore\|apply (agreement: ignore, plp: apply); laja_district_deficit = per_block\|stage_average (agreement: stage_average, plp: stage_average); laja_districts = all\|plp (agreement: all, plp: plp); laja_mixed_generation = until_november\|riego_cap (agreement: until_november, plp: riego_cap); laja_electric_cost = none\|plp (agreement: none, plp: plp); maule_deficit_inflow = mean\|hydrology (agreement: hydrology, plp: hydrology); laja_qdefm_inflow = mean\|hydrology (agreement: hydrology, plp: hydrology); laja_primary_target = mean\|hydrology (agreement: hydrology, plp: hydrology); unused_rights = forfeit\|keep (agreement: forfeit, plp: keep); maule_reserve_rows = per_block\|stage_end\|month_end (agreement: month_end, plp: stage_end); maule_reserve_ledger = reserve_start\|accrue (agreement: reserve_start, plp: reserve_start); invernada_rule = always\|plp_flags (agreement: always, plp: plp_flags); invernada_relaxation = elastic\|plp (agreement: elastic, plp: plp); invernada_economy = upper_portion\|plp_flags\|none (agreement: upper_portion, plp: plp_flags); res105_shortfall = net\|plp (agreement: net, plp: plp); maule_flow_caps = agreement\|plp (agreement: agreement, plp: plp); maule_monthly_electric = all_electric\|plp (agreement: all_electric, plp: plp); maule_irrigation_cap = deficit\|none (agreement: deficit, plp: none); maule_irrigation_cap_inflow = mean\|hydrology (agreement: hydrology, plp: mean); maule_reward_mode = deficit_capped\|plp (agreement: deficit_capped, plp: plp); res105_shape = per_block\|stage_uniform (agreement: per_block, plp: stage_uniform); offtake_requirement = available\|priced (agreement: available, plp: priced); maule_lake_supply = res105\|convenio_1947 (agreement: res105, plp: res105); maule_shortage_spread = season\|none (agreement: none, plp: none); maule_undelivered = none\|price\|reserve\|data (agreement: none, plp: data); maule_shortage_price = once\|twice (agreement: once, plp: twice); maule_canelon_cost = none\|plp (agreement: none, plp: plp); maule_offtake_slack = plp\|sur123scdz\|all\|none (agreement: none, plp: plp); agreement_requirements = warning\|error (agreement: warning, plp: warning); anchor_spill = generation\|generation_spill (agreement: generation, plp: generation_spill); maule_zone_thresholds = plp\|design1947\|curve2025 (agreement: curve2025, plp: plp); maule_savings = model\|none (agreement: model, plp: none); maule_extraordinary_hm3 = <hm3> (top of the extraordinary reserve (lower portion) [hm3]); maule_ordinary_hm3 = <hm3> (size of the ordinary reserve (intermediate portion) [hm3]; upper boundary = extraordinary + ordinary); maule_upper_min_hm3 = <hm3> (upper / intermediate boundary [hm3] (bottom of the upper portion)); laja_electric_cost_usd_hm3 = <hm3> (uniform usage cost of the Laja electric right [USD/hm3], every month; wins over laja_electric_cost (default: unset = 0 under none)); maule_reserve_coverage = <0..1> (maule_undelivered = reserve: share of the hydrologies the reserve covers; 1 = the driest (default: 1)); maule_undelivered_price_usd_hm3 = <USD/hm3> (price of the undelivered Res. 105 irrigation instead of the one of maule_undelivered; 0 also removes the 1 USD/hm3 that breaks ties (default: unset)) (repeatable) |
 | `--irrigation-sign-form {balance_cost,legacy}` | — | balance_cost: every agreement state a remaining balance (reservoir sign) and every objective term a cost (rewards become shortfall costs, constants in <artifact>_sign_form.json); legacy: the earlier output. Unset: balance_cost when --method is a cascade, else legacy. Overrides irrigation_sign_form in the input JSON |
 | `--method METHOD` | — | planning method of the target case (picks the default --irrigation-sign-form: cascade -> balance_cost) |
 | `--planning PLANNING_PATH` | — | path to the companion plp2gtopt planning JSON used to auto-detect the Machicura topology variant (embalse when MACHICURA appears in reservoir_array, pasada otherwise). When omitted, the CLI probes for gtopt.json / planning.json / system.json next to --input. Has no effect if cfg['machicura_model'] is already set in the input JSON. |
@@ -3338,8 +3336,26 @@ described in [gtopt-net hydro](scripts/gtopt_net_hydro.md).
 | `REDUCED_DIR` (positional) | required | reduced run output directory |
 | `-o, --output-dir OUTPUT_DIR` | required | Output directory |
 | `--busmap BUSMAP` | required | `<reduced>.busmap.csv` written by `reduce` |
-| `--linemap LINEMAP` | required | `<reduced>.linemap.csv` written by `reduce` |
+| `--line-conversion LINE_CONVERSION` | required | `<reduced>.line_conversion.csv` written by `reduce` |
 | `--aggregator AGGREGATOR` | required | `<reduced>.aggregator.csv` written by `reduce` |
+
+The `Line` outputs are written for the **original lines**, from
+`line_conversion.csv`: `flow_original = factor * flow_reduced` and
+`loss_original = loss_share * loss_reduced`.
+
+| `rule` | `factor` | Output of the original line |
+|--------|----------|-----------------------------|
+| `kept` | 1 | every stream, unchanged |
+| `member` | susceptance share in its corridor (HVDC: capacity share), negative when the line runs against the reduced line | flow and losses |
+| `dropped-corridor` | 0 (`--drop-lines-below-mw`) | flow and losses, 0 |
+| `intra-cluster` | none: both ends are in one reduced bus | no row; a warning gives the count |
+| `not-modelled` | none: line out of service | no row |
+
+Duals and reduced costs belong to the reduced line, so only the `kept`
+lines have them.  The factor is exact when the members join the same two
+buses; for a corridor between two clusters it is the split the reduction
+itself assumes.  It uses the static data of the reduction: a member that
+enters or leaves service during the horizon keeps one factor.
 
 `gtopt-net project-investment`:
 
@@ -3447,6 +3463,11 @@ cost of that dispatch (`Generator/srmc_sol`, discounted, USD) and the mean
 LMP is weighted by hours and probability.  Hours and probabilities come
 from the `planning.json` gtopt writes in the output; without it
 `energy_in_mwh` is false and the totals are plain sums of MW.
+
+Prices on water rights are modelling costs, so they are apart from the
+generation cost: `water_right_penalties` (USD per right, discounted) and
+`total_water_right_penalty`; `water_right_undelivered_hm3` is the water
+missing to the target of each right.
 
 | Flag | Default | Description |
 |------|---------|-------------|

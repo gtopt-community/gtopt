@@ -16,6 +16,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from gtopt_shared.uc_times import cyclic_min_up_time
+
 LONG_TRANSITION_MODES = ("on", "off", "no_uc")
 
 _log = logging.getLogger(__name__)
@@ -58,8 +60,10 @@ def find_long_units(planning: dict[str, Any]) -> list[LongUnit]:
     for cm in planning.get("system", {}).get("commitment_array", []):
         if cm.get("cycle") != "stage":
             continue
-        for field in ("min_up_time", "min_down_time"):
-            hours = float(cm.get(field, 0.0) or 0.0)
+        for field, hours in (
+            ("min_up_time", cyclic_min_up_time(cm, shortest)),
+            ("min_down_time", float(cm.get("min_down_time", 0.0) or 0.0)),
+        ):
             if hours > shortest + 1e-9:
                 out.append(LongUnit(str(cm.get("name")), field, hours, shortest))
     return out

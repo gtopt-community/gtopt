@@ -100,16 +100,10 @@ def _case(must_run: bool) -> dict[str, Any]:
     }
 
 
-@pytest.mark.integration
-@pytest.mark.skipif(
-    _gtopt_binary() is None,
-    reason="gtopt binary not available (set GTOPT_BIN or build standalone)",
-)
-@pytest.mark.parametrize("must_run", [False, True])
-def test_three_bus_loop_attribution(tmp_path: Path, must_run: bool) -> None:
+def _checks(tmp_path: Path, planning: dict[str, Any]) -> Any:
+    """Report of the checks on *planning*, solved by gtopt."""
     binary = _gtopt_binary()
     assert binary is not None
-    planning = _case(must_run)
     (tmp_path / "c.json").write_text(json.dumps(planning), encoding="utf-8")
     proc = subprocess.run(
         [str(binary), "c.json", "-d", "output"],
@@ -119,7 +113,17 @@ def test_three_bus_loop_attribution(tmp_path: Path, must_run: bool) -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    report = run_all_checks(tmp_path / "output", planning)
+    return run_all_checks(tmp_path / "output", planning)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    _gtopt_binary() is None,
+    reason="gtopt binary not available (set GTOPT_BIN or build standalone)",
+)
+@pytest.mark.parametrize("must_run", [False, True])
+def test_three_bus_loop_attribution(tmp_path: Path, must_run: bool) -> None:
+    report = _checks(tmp_path, _case(must_run))
     neg = report.indicators["negative_duals"]
     assert neg["status"] == "WARN"
     assert neg["neg_cells"] == 1
@@ -133,3 +137,88 @@ def test_three_bus_loop_attribution(tmp_path: Path, must_run: bool) -> None:
     else:
         assert attr["classes"]["A"]["cells"] == 1
         assert [x["name"] for x in attr["a_lines"]] == ["l2_3"]
+
+
+_CORRIDOR = {"uid": 7, "name": "corridor"}
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    _gtopt_binary() is None,
+    reason="gtopt binary not available (set GTOPT_BIN or build standalone)",
+)
+@pytest.mark.parametrize(
+    ("array", "row", "kind", "price"),
+    [
+        (
+            "user_constraint_array",
+            {"expression": "line('l2_3').flow <= 50"},
+            "user constraint",
+            -80.0,
+        ),
+        ("flowgate_array", {"lines": ["l2_3"], "max_flow": 50}, "flowgate", -80.0),
+        (
+            "flowgate_array",
+            {"lines": [2], "coefficients": [-2.0], "min_flow": -100},
+            "flowgate",
+            -80.0,
+        ),
+        # A price below the dual of the hard limit (270): the flow passes it.
+        (
+            "flowgate_array",
+            {"lines": ["l2_3"], "max_flow": 50, "penalty": 200},
+            "flowgate",
+            10.0 - 200.0 / 3.0,
+        ),
+    ],
+)
+def test_the_same_limit_as_user_constraint_or_flowgate(
+    tmp_path: Path, array: str, row: dict, kind: str, price: float
+) -> None:
+    planning = _case(False)
+    planning["system"]["line_array"][1].update(tmax_ab=1000.0, tmax_ba=1000.0)
+    planning["system"][array] = [{**_CORRIDOR, **row}]
+    report = _checks(tmp_path, planning)
+    split = report.indicators["negative_duals"]["price_split"]
+    (cause,) = split["causes"]
+    assert (cause["kind"], cause["element"]) == (kind, "corridor")
+    assert cause["min"] == pytest.approx(price, abs=1e-3)
+    assert split["residual"]["max"] == pytest.approx(0.0, abs=1e-6)
+    loaded = [f.message for f in report.findings if "flowgate(s) with" in f.message]
+    assert loaded == (
+        ["1 flowgate(s) with utilization > 90%"] if kind == "flowgate" else []
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    _gtopt_binary() is None,
+    reason="gtopt binary not available (set GTOPT_BIN or build standalone)",
+)
+def test_unit_held_by_the_output_range_of_its_reserve(tmp_path: Path) -> None:
+    """g2 (10 USD/MWh) must run at 40 MW to give 10 MW of reserve, so a
+    unit that pays 5 USD/MWh to run is cut back and sets the price."""
+    planning = _case(False)
+    system = planning["system"]
+    system["generator_array"] = [
+        {"uid": 1, "name": "g1", "bus": "b3", "gcost": -5.0, "pmax": 1000.0},
+        {"uid": 2, "name": "g2", "bus": "b3", "gcost": 10.0, "pmax": 100.0},
+    ]
+    system["reserve_zone_array"] = [{"uid": 1, "name": "up", "urreq": 10.0}]
+    system["reserve_provision_array"] = [
+        {
+            "uid": 4,
+            "name": "r2",
+            "generator": "g2",
+            "reserve_zones": ["up"],
+            "urmax": 10.0,
+            "output_min": 40.0,
+        }
+    ]
+    report = _checks(tmp_path, planning)
+    causes = report.indicators["negative_duals"]["attribution"]["b_causes"]
+    found = {(c["kind"], c["element"]) for c in causes}
+    assert (
+        "reserve-driven must-run",
+        "generator g2 (output_min of its reserve)",
+    ) in found

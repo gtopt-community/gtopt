@@ -218,6 +218,9 @@ and constrains it via the loaded cuts:
 $$\alpha \ge \text{rhs}_k + \sum_j \pi_{k,j} \cdot x_j
 \quad \forall k \in \text{cuts}$$
 
+A scene with several scenarios gets one $\alpha$ and one copy of the cuts
+per scenario, on that scenario's end state and with its probability.
+
 **Load modes** (`mode`):
 
 | Mode | Description |
@@ -261,7 +264,7 @@ into the backend before branch-and-cut:
 | post | `unserved_check` | After the MIP: re-solve at a tighter gap when the gap hides avoidable shedding (default on, see below) |
 | 4 | `scip_repair` | Optional SCIP `completesol` feasibility repair of an UNVERIFIED candidate (requires the SCIP plugin; self-skips when absent or when the dive verified its start) |
 | 5 | `inject` | Hand the start to the backend (`effort`: `solve_fixed` default for a verified dive start, `repair` otherwise; `check_feasibility` / …) |
-| 6 | `skip_proven` | Skip the MIP when the relaxation bound proves the verified start within the gap (default on, see below) |
+| 6 | `skip_proven` | Skip the MIP when the verified start is within the gap of the relaxation bound (default on, see below) |
 
 ```json
 {
@@ -360,7 +363,10 @@ The log reports the violated pure-integer rows of the plain rounding and of
 the dive (grouped by `class:constraint` label), the propagation counters,
 every repair round, and finally
 `MIP-start[dive]: injected VERIFIED start (... start_obj=…, relax_obj=…,
-gap=…%, repair_rounds=…, sub_mip=…)`.  A verified start is injected with
+relax_bound=…, gap=…%, repair_rounds=…, sub_mip=…)`.  `relax_obj` is the
+primal objective of the relaxation, `relax_bound` the bound its solver
+gives (`none` without one, `(approx)` when it is not a proof); the gap is to the bound.  A verified start is
+injected with
 `effort=solve_fixed` (the backend re-derives the dispatch from the integers,
 immune to tolerance noise in the continuous part).  The time spent counts
 against `solver_options.time_limit` like the other MIP-start stages.
@@ -443,14 +449,17 @@ the previous incumbent is restored under the original options.
 
 #### Skipping a proven MIP and reusing the verify LP (`skip_proven`, `reuse_verify_basis`)
 
-The LP relaxation objective `z_LP` (Stage 0, solved to optimality before
-the unserved-guard floors) is a lower bound of the MIP.  A *verified* start
-(its fixed-integer LP solved to optimality) is an upper bound `z_start`.
-When
+The bound the solver gives for the LP relaxation (its dual objective
+`z_dual`; Stage 0, before the unserved-guard floors) is a lower bound of the
+MIP.  A *verified* start (its fixed-integer LP solved to optimality) is an
+upper bound `z_start`.  When
 
 ```
-z_start − z_LP ≤ gap_factor · max(mip_gap · |z_start|, mip_gap_abs)
+z_start − z_dual + e ≤ gap_factor · max(mip_gap · |z_start|, mip_gap_abs)
 ```
+
+(`e` is the estimated error of an approximate bound, 0 for an exact one; see
+[§5.5](#55-lower-bound-and-gap))
 
 the MIP solve cannot prove anything its own gap test would not already
 accept: it returns the start as its incumbent.  On a weekly PCP unit
@@ -460,9 +469,13 @@ commitment (relative gap 0.06 % < 0.5 %) HiGHS spent 1,050 s and CPLEX
 fixed-integer LP is solved as the final LP, the same LP the post-MIP polish
 / dual recovery solves.  It gives the primal, the objective and the duals,
 and the cell is reported optimal.  The log line `MIP solve SKIPPED — the
-relaxation bound … proves the verified start within the MIP gap` gives the
+verified start is within the MIP gap … of the relaxation bound …` gives the
 bound, the gap and the fixed-LP time.  The MIP is still solved when:
 
+- the relaxation gave no bound: its solver reports none, or it ended at
+  a relaxed tolerance (CPLEX "optimal with unscaled infeasibilities").  Its
+  *primal* objective is not used instead: at a loose tolerance it can lie
+  above the bound and make the start look proven,
 - no explicit `solver_options.mip_gap` / `mip_gap_abs` is set (the gap of
   a solver default or a solver parameter file is unknown to gtopt),
 - the start is not verified, or the LP has SOS2 sets,
@@ -522,7 +535,7 @@ next solves of the LP see the parameters as before.
 
 | Field | Default | Meaning |
 |-------|---------|---------|
-| `skip_proven.enabled` | `true` | Skip the MIP when the relaxation bound proves the verified start within the gap |
+| `skip_proven.enabled` | `true` | Skip the MIP when the verified start is within the gap of the relaxation bound |
 | `skip_proven.gap_factor` | `0.5` | Share of the MIP gap tolerance the start must be within, in (0, 1] |
 | `reuse_verify_basis` | `true` | Warm-start the final fixed-integer LP from the verify LP's basis |
 | `reuse_verify_solution` | `true` | Publish the verify LP's solution as the final one when it is optimal for it |
@@ -925,7 +938,68 @@ root directory.  Both the monolithic and SDDP solvers use this directory
 for error LP dumps and diagnostic files.  Set `log_directory` explicitly
 in the JSON to override this default.
 
-### 5.5 Single-Phase SDDP Fallback
+### 5.5 Lower bound and gap
+
+After each solve gtopt reads the lower bound the solver gives, before any
+fixed-integer pass (whose LP is a restriction of the MIP and bounds nothing).
+It is published per (scene, phase) in `solution.csv` (`best_bound`,
+`bound_gap_abs`, `bound_gap`, `bound_kind`, `relaxed_tolerance`; see
+[usage](../usage.md)) and in `solver_status.json`:
+
+```json
+"solve_bounds": [
+  { "scene": 1, "phase": 1, "objective": 1002000.0,
+    "best_bound": 998500.0, "gap_abs": 3500.0, "gap": 0.003493,
+    "approximate": true, "bound_error": 1002.0,
+    "relaxed_tolerance": false, "mip_skipped": true }
+]
+```
+
+With `"approximate": true` (`bound_kind` `approximate`) the bound holds only
+within the solver's tolerances: it is not a proof.  `bound_error` estimates how
+far below it the optimum may lie.  For an LP it is the distance between the
+primal and dual objectives the solver ended with, at least 1e-6 of their size,
+plus what was charged for the columns without a finite side (below).
+`skip_proven` accepts such a bound only if the gap still holds with
+`bound_error` added.  `mip_skipped` is written when the start was proven:
+`true` if the MIP was not solved.  The gap is that of the *published* solution, so the polish of an
+incumbent lowers it.  A member that is not known is not written.  When the MIP was
+skipped, or ended without a bound, the bound is that of its LP relaxation.
+A refinement that re-solves with the integers fixed (`ac_check`, contingency
+rows) leaves no bound: that LP does not bound the MIP.  In confidential
+market mode `solve_bounds` is not written and the two absolute columns are
+empty.
+
+| Solver | MIP bound | LP bound |
+|--------|-----------|----------|
+| CPLEX | `CPXgetbestobjval` | objective of an optimal basis; `CPX_DUAL_OBJ` without crossover (approximate) |
+| HiGHS | `mip_dual_bound` | objective of an optimal basis; from the row duals without one (approximate) |
+| Gurobi | `ObjBound` | objective of an optimal basis; from the row duals (`Pi`) without one (approximate) |
+| MindOpt | `DualObjVal`, only with an incumbent | `DualObjVal` |
+| CBC / CLP | `getBestPossibleObjValue` | from the row duals |
+| SCIP | `SCIPgetDualbound` | `SCIPgetDualbound` |
+| cuOpt | `cuOptGetSolutionBound` (approximate) | from the row duals; not cuOpt's own dual objective, which its simplex and barrier copy from the primal one; approximate when `relaxed_tolerance` is true |
+
+The cuOpt barrier reports "Optimal" also for an LP that only meets its relaxed
+tolerances.  `relaxed_tolerance` tells this for LPs with the gtopt fork of cuOpt
+(26.10.1-plx.2 on); with the original cuOpt, and for every MIP, it is not
+written.  The duals of such an end, and SDDP cuts built from them, are less
+precise: gtopt logs one warning per process and accepts the solution as before.
+
+From cuOpt 26.10 on, no MIP bound of cuOpt is reported when `cuopt.cfg` /
+`cuopt.prm` turns `mip_knapsack_cuts` on, because the cuts can make that bound
+invalid (seen on 26.10.1; no later release is confirmed fixed).
+
+A bound "from the row duals" `y` is the weak-duality value with the reduced
+costs recomputed as `c − A'y`, so it is valid for any `y`; the reduced costs
+of the solver are not used.  Only a column without a finite bound on the side
+its reduced cost `d_j` selects needs more.  There `d_j` is accepted up to the
+solver's dual tolerance (at most 1e-6) times the scale of that column,
+`1 + |c_j| + Σ_i |a_ij y_i|`, and `2 |d_j| max(|x_j|, 1)` is subtracted: an
+estimate and not a proof, so the bound is `approximate` unless `d_j` is mere
+round-off.  A larger `d_j` gives no bound.
+
+### 5.6 Single-Phase SDDP Fallback
 
 When `method: "sddp"` is requested but only 1 phase exists, the
 factory automatically falls back to the monolithic solver with an

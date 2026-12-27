@@ -583,6 +583,124 @@ relaxed to 1 when $t_p + h_0 <$ `hot_start_time` (resp. in
 [`hot_start_time`, `cold_start_time`)), so a first-block start after a
 short initial outage is hot, not cold.
 
+#### 4.5.1 Minimum Up Time by Start Type
+
+`hot_min_up_time`, `warm_min_up_time` and `cold_min_up_time` replace
+`min_up_time` after a hot, warm and cold start (an unset one is
+`min_up_time`).  They use the variables $y^k$ and the rows C8–C10 of the
+tiers, with or without tier costs: without them the $y^k$ cost nothing and
+`startup_cost` stays on $v$.
+
+**C6 by type.**  With $T^k$ the time of type $k$ and
+$D_{q,t}$ the hours from the start of period $q$ to the start of $t$:
+
+```math
+\sum_{k} \; \sum_{q \le t :\, D_{q,t} < T^{k}} y^{k}_{g,q} \;\leq\; u_{g,t}
+```
+
+A start of type $k$ keeps the unit on during its own $T^k$ hours.  At most
+one start of the row can be 1: the first one keeps the unit on until its
+window has passed, so no other start fits.  With three equal times the row
+is the turn-on inequality of Rajan & Takriti [RT05]
+($`\sum_q v_q \le u_t`$).
+
+**The start type must be exact.**  C9 and C10 stop a start from being
+called *hotter* than it is, but not colder: a cold start is always
+allowed.  This does no harm to a cost that grows with the offline time.
+With a minimum time the colder type can be the better one for the solver
+(a shorter time, or a lower cost), so two sets of rows close that side.
+The type belongs to the *last* shutdown; a shutdown inside the hot window
+rules out warm and cold, one inside the warm window rules out cold:
+
+```math
+\begin{aligned}
+y^{\text{warm}}_{g,t} + y^{\text{cold}}_{g,t} + \sum_{q \in Q} w_{g,q} &\leq 1,
+  && Q \subseteq \{q : D_{q,t} < T^{\text{hot}}\} \\
+y^{\text{cold}}_{g,t} + \sum_{q \in Q} w_{g,q} &\leq 1,
+  && Q \subseteq \{q : T^{\text{hot}} \leq D_{q,t} < T^{\text{cold}}\}
+\end{aligned}
+```
+
+Each $Q$ is a run of consecutive periods that can hold one shutdown at
+most (two shutdowns are at least `min_down_time` plus the shortest minimum
+up time apart), so a 48 h window needs a few rows, not 48.  With C8–C10
+and binary $v$, $w$ exactly one $y^k$ is 1, the true one.  For this reason
+$v$ and $w$ stay binary for such a unit under
+`transition_integrality = "continuous"` (a warning says so).  A relaxed
+commitment (`relax`, `continuous_phases`, `--no-mip`) relaxes the type too.
+
+**Initial conditions.**
+
+- Unit *off* at $t = 0$: `initial_hours` gives the type of the first start,
+  as for the tier costs, and a colder type is excluded (column bound 0).
+  Unset `initial_hours`: cold.
+- Unit *on* at $t = 0$: `initial_start_type` says how it started, and the
+  carry-over C6₀ uses that time minus `initial_hours`.  Unset: the
+  **longest** of the three times (never too short; the validation warns
+  when it matters).
+
+**Per kind of stage.**
+
+| Stage / unit | Behaviour |
+|--------------|-----------|
+| Status per cell (`commitment_period`, `commitment_breaks`, `commitment_cell`) | Offline hours and windows count real cell hours; a cell that begins inside the window is on. `"auto"` uses the shortest of the times |
+| Several stages of one phase (`commitment_cross_stage`) | Offline time and windows continue over the boundary |
+| First stage of a later phase | Restarts from `initial_status`, as all UC rows |
+| After a stage out of service | Offline time unknown: cold |
+| Cyclic (`cycle = "stage"`) | Everything wraps. A type that needs at least the whole period offline cannot occur, so its time does not count for `long_transition` |
+| Not chronological | Ignored, as `min_up_time` (`uc_nonchronological_data`) |
+| Configuration (`members`) | Set on the configuration; acts on its one status |
+
+Outputs: `hot_start_sol`, `warm_start_sol`, `cold_start_sol` hold the type
+of every start; `min_up_time_dual` is the dual of C6 by type, stored at
+period $t$ (not at the start).
+
+#### 4.5.2 Machine Shared by Several Configurations
+
+A combined cycle runs in several *configurations* (gas turbine alone, gas
+turbine plus steam turbine, ...).  The energy and the fuel depend on the
+configuration; the start cost, the minimum times and the number of starts
+belong to the *machine*.  `status_sum` gives the machine a commitment of its
+own:
+
+```json
+"commitment_array": [
+  {"uid": 1, "name": "OC", "generator": "TG_open", "pmin": 10},
+  {"uid": 2, "name": "CC", "generator": "TG_TV_closed", "pmin": 40},
+  {"uid": 3, "name": "TG", "startup_cost": 1000, "min_up_time": 4,
+   "status_sum": [{"commitment": "OC"}, {"commitment": "CC"}]},
+  {"uid": 4, "name": "TV", "startup_cost": 500,
+   "status_sum": [{"commitment": "CC"}]}
+]
+```
+
+One row per block, $u_{TG} = u_{OC} + u_{CC}$; everything else is the
+formulation above, on $u_{TG}$:
+
+| Schedule of the hours | Starts of TG | Starts of TV |
+|-----------------------|--------------|--------------|
+| OC, CC, OC | 1 | 1 |
+| OC, off, OC | 2 | 0 |
+| CC, CC, OC | 1 | 1 |
+
+- At most one configuration of a machine runs at a time ($u_{TG} \le 1$).
+- Terms are commitments, configurations (`members`) or members by name,
+  with an optional `coefficient` (> 0).  A sum of sums is rejected.
+- Give the machine and its configurations the same initial state: other
+  values make the machine start or stop in the first block (a warning says
+  so).
+- A term out of service counts as 0.  When the machine's own commitment is
+  not active (`active = 0`) the rows are not written.
+- With a `generator` or `members` the unit has its own output and follows
+  the sum.  If that unit is out of service, the terms are off too.
+- `commitment('TG').status`, `.startup` and `.shutdown` work in user
+  constraints.
+- Load blocks without order: only the sum, the no-load cost and
+  $u \le 1$ act.  Typical periods (`cycle`), commitment grids and
+  consecutive stages work as for any commitment.
+
+Example: [`cases/uc_machine_status`](../cases/uc_machine_status/README.md).
+
 ### 4.6 Power-Based Formulation (`uc_formulation = "power_based"`)
 
 The formulation above is **energy-block**: $p_{g,t}$ is the average power of
@@ -1142,6 +1260,83 @@ version.  `model_options.use_prohibited_zones = false` ignores every
 zone.  The rows are `Commitment` `zone_select`, `zone_upper`,
 `zone_lower` and the band binaries `zone_band_<k>`.
 
+### Output range of a reserve (`output_min`, `output_max`)
+
+Some units give a reserve only in a part of their operating range: a unit
+with a technical minimum of 25 MW whose AGC works from 35 MW to full load,
+or a unit that gives no primary reserve at its technical minimum.
+`ReserveProvision.output_min` and `output_max` [MW] are that range, as a
+number or one value per stage and block:
+
+```json
+{"uid": 3, "name": "U3_agc", "generator": "U3", "reserve_zones": ["agc"],
+ "urmax": 30, "drmax": 30, "output_min": 35}
+```
+
+- **In the range** the whole reserve stays inside it:
+  $p - r^{\text{dn}} \ge$ `output_min` and
+  $p + r^{\text{up}} \le$ `output_max`.
+- **Outside the range, or off**, this reserve is 0 and $p$ is free.
+- An unset field is no limit on that side.  When neither side is tighter
+  than the limits of the unit, the LP does not change.
+- The range belongs to one provision.  Services with different ranges
+  (primary, AGC) need one provision each; provisions of one unit with the
+  same range share one binary.
+
+With $z$ the selector of the range, $[L, H]$ the range cut to the limits
+of the unit, and $P_\min$, $P_\max$ those limits in the block:
+
+```math
+\begin{aligned}
+z &\le u &
+p + \sum r^{\text{up}} &\le P_\max u - (P_\max - H)\,z \\
+r^{\text{up}},\ r^{\text{dn}} &\le R\,z &
+p - \sum r^{\text{dn}} &\ge P_\min u + (L - P_\min)\,z
+\end{aligned}
+```
+
+$R = \min(\overline{R}, H - L)$.  The sums run over the provisions with
+`shared_headroom` and this range; any other provision has its own rows,
+as in the headroom rows.  Without a commitment $u = 1$.
+
+| Stage or run | $z$ |
+|--------------|-----|
+| Chronological stage or typical period, `method = "monolithic"` | binary, with or without a `Commitment` |
+| Load blocks | in [0, 1]: the share of the block in the range |
+| SDDP and cascade | in [0, 1] |
+| Continuous phase, `--no-mip`, `relax`, `skip_commitment` | in [0, 1] |
+
+The continuous form is an outer model: if every hour of a load block meets
+the rows, so do the means over the block.  It never asks for more than the
+hourly rule and it keeps the SDDP cuts valid.  It can give some reserve
+with a mean output below `output_min`.  An INFO line says so once per run
+and reason.
+
+- **Floors**: `urmin` / `drmin` hold only in the range (as the PLEXOS
+  `Min Regulation Provision`), so they do not force the unit into it.
+- **Derating**: in a block where the unit cannot reach the range the
+  reserve is 0 (one INFO line per run).
+- **Commitment periods**: $z$ is per block, $u$ per period.
+- **Configurations** (`members`): each member has its own $z \le u_k$.
+- **Prohibited zones**: both sets of rows hold together.
+- **Power-based commitment**: $p$ is a mean that is positive in a start
+  or stop with $u = 0$, so the limits of the unit are constants there.
+- **Prices**: $z$ is fixed with the other integers in the pricing LP; for
+  a fast-start unit it is relaxed with $u$.
+- **Errors**: `output_min > output_max`; `output_min` above the unit's
+  limit in every block; a provider that is not a generator; `offline`;
+  the discharge of a battery with `reserve_sustain_hours`.
+
+Outputs: `ReserveProvision/in_range_sol`, `range_upper_dual`,
+`range_lower_dual`.  Example: `cases/uc_reserve_output_range`.
+
+Other models: PLEXOS has `Generator.RegulationPoint` and
+[`RegulationRange`](https://portal.energyexemplar.com/help/plexos/Generator.RegulationRange.html)
+(the AGC range starts at the point) and
+[`Min Regulation Provision`](https://portal.energyexemplar.com/help/plexos/ReserveGenerators.MinRegulationProvision.html);
+MISO clears regulation with a commitment binary and a narrower dispatch
+range ([CIGRE USNC paper](https://cigre-usnc.org/wp-content/uploads/2019/10/1C_1.pdf)).
+
 ---
 
 ## 8. Commitment Periods
@@ -1171,7 +1366,8 @@ sums of cell durations on both semantics, consistent with the cost
 quadrature.  Uniform blocks whose length divides P group exactly as
 before.  `"auto"` sets P = max(smallest cell, ½·min(min_up_time,
 min_down_time)), the UC-interval rule of the original Chebyshev
-scheduling code.
+scheduling code (with minimum up times by start type, the shortest of
+them).
 
 When `commitment_period = 2.0` (hours) with 15-minute blocks:
 - Each 2-hour window groups 8 blocks into one commitment period
@@ -1441,6 +1637,11 @@ phases).
 | `cold_start_cost` | real | no | — | $/start | Startup cost for cold start |
 | `hot_start_time` | real | no | — | hours | Maximum offline hours for hot start |
 | `cold_start_time` | real | no | — | hours | Minimum offline hours for cold start |
+| `status_sum` | array | no | `[]` | — | Status as a sum of other statuses: `[{commitment, coefficient}]` ([§4.5.2](#452-machine-shared-by-several-configurations)) |
+| `hot_min_up_time` | real | no | `min_up_time` | hours | Minimum time online after a hot start ([§4.5.1](#451-minimum-up-time-by-start-type)) |
+| `warm_min_up_time` | real | no | `min_up_time` | hours | Minimum time online after a warm start |
+| `cold_min_up_time` | real | no | `min_up_time` | hours | Minimum time online after a cold start |
+| `initial_start_type` | string | no | longest time | — | `hot` / `warm` / `cold`: start type of a unit online at t = 0 |
 | `initial_power` | real | no | `Generator.initial_generation`, else 0 | MW | Output before the first block, used by the first-block ramp rows |
 | `fixed_status` | real / array | no | — | — | Pin $u$ per stage and block (1 on, 0 off); unset blocks stay free; wins over `must_run` |
 | `max_starts` / `min_starts` | integer | no | — | starts | Hard bounds on the number of starts per `starts_scope` window |
@@ -1601,8 +1802,8 @@ mode of a market when `pricing_mode` is unset: `pjm` / `nyiso` →
 [Market price conventions](market-price-conventions.md)).
 
 A commitment is fast-start when `fast_start: true`, or, when unset, if
-its `min_up_time` and `min_down_time` are both ≤
-`fast_start_max_hours` (default 1 h).  If the pricing LP is not optimal
+its `min_up_time` (the longest one, with times by start type) and
+`min_down_time` are both ≤ `fast_start_max_hours` (default 1 h).  If the pricing LP is not optimal
 the `fixed` prices are kept and a warning is logged.  The output
 directory gets `pricing.csv`, one row per (scene, phase):
 

@@ -99,9 +99,9 @@ struct MainOptions
   std::optional<double> matrix_eps {};
   /** @brief Build all scene/phase LP matrices but skip solving entirely */
   std::optional<bool> lp_only {};
-  /** @brief Resolve + validate the options, print the merged `options`
-   * block as JSON on stdout and exit before any LP is built
-   * (`--check-options`). */
+  /** @brief Resolve + validate the options, run every input check (tables
+   * included), print the merged `options` block as JSON on stdout and exit
+   * before any LP is built (`--check-options`). */
   std::optional<bool> check_options {};
   /** @brief Load the case, print every declared PAMPL run-time option
    * (`ampl.<module>.<param>`: default, effective value, domain, source,
@@ -465,17 +465,13 @@ struct MainOptions
    * leaves unset). */
   std::optional<bool> no_scale {};
 
-  /** @brief Enable SOURCE zero-column/row elimination (default OFF).
-   * Bound to the CLI flag `--lp-reduction`; shorthand for
-   * `--set model_options.lp_reduction=true`.  For weak-presolve backends
-   * (CLP / CBC / HiGHS); CPLEX/Gurobi presolve reduces the un-reduced LP
-   * equivalently so they gain nothing. */
+  /** @brief Build the reduced LP (default on).  Bound to the CLI flag
+   * `--lp-reduction`; shorthand for
+   * `--set model_options.lp_reduction=<bool>`. */
   std::optional<bool> lp_reduction {};
 
-  /** @brief Force-disable the SOURCE zero-column/row elimination (the
-   * default behaviour).  Bound to `--no-lp-reduction`; shorthand for
-   * `--set model_options.lp_reduction=false`.  Useful to override a JSON
-   * file that sets `lp_reduction=true`. */
+  /** @brief Build the full LP.  Bound to `--no-lp-reduction`; shorthand
+   * for `--set model_options.lp_reduction=false`. */
   std::optional<bool> no_lp_reduction {};
 
   /** @brief Relax the per-bus power balance from `=` to `≥`
