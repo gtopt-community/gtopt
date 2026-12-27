@@ -13,21 +13,24 @@
 # 1. live: gdb runs `gtopt --solvers` to _exit, prints a backtrace with
 #    gtopt's main and the shared library list, and writes a core;
 # 2. core: a second gdb loads that core and prints a backtrace.
-# Each gdb must finish within 60 s.
+# Each gdb must finish within GDB_LIMIT seconds.  The limit tells a hang
+# (gdb never returns) from a slow run: on a host at full load a healthy one
+# took more than 60 s (nightly 2026-12-27).
 set -uo pipefail
+GDB_LIMIT=300
 
 gtopt=${1:?usage: check_gdb_debuggable.sh GTOPT}
 command -v gdb > /dev/null || { echo "check_gdb_debuggable: no gdb, skipped"; exit 77; }
 # A sanitizer build maps tens of TB of shadow memory (22 TB for ASan,
 # nightly 2026-12-18): gdb's generate-core-file walks it and cannot finish
-# in 60 s, so the check would report a hang that is not gtopt's.  The
+# in time, so the check would report a hang that is not gtopt's.  The
 # check is about plugin link-map names, the same in the plain build.
 if command -v readelf > /dev/null \
   && san=$(readelf --dyn-syms -W "$gtopt" 2> /dev/null \
     | grep -oE ' __(asan|tsan|msan|hwasan)_init$' | head -n 1) \
   && [ -n "$san" ]; then
   echo "check_gdb_debuggable: sanitizer build (${san# }), skipped:" \
-    "a core of its shadow address space cannot be written in 60 s"
+    "a core of its shadow address space cannot be written in time"
   exit 77
 fi
 base=${TMPDIR:-$HOME/tmp}
@@ -37,11 +40,11 @@ trap 'rm -rf "$work"' EXIT
 fail=0
 ulimit -c unlimited
 
-run_gdb() {  # run_gdb LOG ARGS...: timeout 60 s, rc in $rc, seconds in $secs
+run_gdb() {  # run_gdb LOG ARGS...: timeout GDB_LIMIT, rc in $rc, seconds in $secs
   local log=$1
   shift
   local t0=$SECONDS
-  timeout -k 5 60 gdb -nx -batch "$@" > "$log" 2>&1 < /dev/null
+  timeout -k 5 "$GDB_LIMIT" gdb -nx -batch "$@" > "$log" 2>&1 < /dev/null
   rc=$?
   secs=$((SECONDS - t0))
 }
@@ -51,7 +54,7 @@ run_gdb "$work/live.log" -ex 'set pagination off' -ex 'set confirm off' \
   -ex "generate-core-file $work/gtopt.core" -ex kill \
   --args "$gtopt" --solvers
 if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
-  echo "FAIL: live gdb did not finish in 60 s (hung)"; fail=1
+  echo "FAIL: live gdb did not finish in ${GDB_LIMIT} s (hung)"; fail=1
 elif ! grep -qE '\bmain\b' "$work/live.log"; then
   echo "FAIL: live backtrace has no gtopt main (rc $rc)"; fail=1
 else
@@ -70,7 +73,7 @@ fi
 if [ -s "$work/gtopt.core" ]; then
   run_gdb "$work/core.log" -ex 'set pagination off' -ex bt "$gtopt" "$work/gtopt.core"
   if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
-    echo "FAIL: gdb on the core did not finish in 60 s (hung)"; fail=1
+    echo "FAIL: gdb on the core did not finish in ${GDB_LIMIT} s (hung)"; fail=1
   elif ! grep -qE '\bmain\b' "$work/core.log"; then
     echo "FAIL: core backtrace has no gtopt main (rc $rc)"; fail=1
   else

@@ -297,6 +297,20 @@ def _drop_column(text: str, column: str) -> str:
     return buf.getvalue()
 
 
+def _drop_zero_rows(text: str) -> str:
+    """Long-form CSV ``text`` without the rows whose ``value`` is 0: an
+    output lists every cell (dense, the default) or leaves the zeros out,
+    and the goldens are of the second kind."""
+    header, rows = _read_csv(text)
+    if not header or header[-1] != "value":
+        return text
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(header)
+    w.writerows(r for r in rows if _num(r[-1]) != 0.0)
+    return buf.getvalue()
+
+
 def _summary_ok(public: str, golden: str) -> bool:
     """Confidential public summary: the golden one without the sealed
     ``offered_mw`` column."""
@@ -426,7 +440,7 @@ def _compare_public(
         elif "_public_summary" in g.name and not plaintext:
             ok = _summary_ok(text, g.read_text())
         else:
-            ok = _rows_equal(text, g.read_text())
+            ok = _rows_equal(_drop_zero_rows(text), _drop_zero_rows(g.read_text()))
         if not ok:
             fails.append(f"public output differs from the golden: {rel}")
     return fails
