@@ -284,6 +284,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Build without Arrow: hot start from a cut directory.**  The cuts were
+  written as CSV but only Parquet files were looked for, so the run
+  started without cuts, with a warning.
 - **SCIP: prices of an LP with integers fixed.**  For a column that a row
   fixes, SCIP answers "no value" (1e99) as its reduced cost; the solution
   was refused and the run lost its duals.  The plugin now computes those

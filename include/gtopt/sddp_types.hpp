@@ -85,15 +85,23 @@ class PlanningLP;
 /// File naming patterns for per-scene cut files
 namespace sddp_file
 {
-/// Combined cut file name (Parquet — typed schema with
-/// list<struct<key,val>> coefficients; bit-exact float64 storage).
+/// Cut files: the combined file, the versioned one (iteration number), one
+/// per scene (scene UID) and the one of an infeasible scene (scene UID).
+/// Parquet (typed schema with list<struct<key,val>> coefficients, bit-exact
+/// float64), or CSV in a build without Arrow.
+#if GTOPT_USE_ARROW
+constexpr auto cut_file_extension = ".parquet";
 constexpr auto combined_cuts = "sddp_cuts.parquet";
-/// Versioned cut file pattern: format with iteration number
 constexpr auto versioned_cuts_fmt = "sddp_cuts_{}.parquet";
-/// Per-scene cut file pattern: format with scene UID
 constexpr auto scene_cuts_fmt = "scene_{}.parquet";
-/// Error-prefixed cut file pattern for infeasible scenes (scene UID)
 constexpr auto error_scene_cuts_fmt = "error_scene_{}.parquet";
+#else
+constexpr auto cut_file_extension = ".csv";
+constexpr auto combined_cuts = "sddp_cuts.csv";
+constexpr auto versioned_cuts_fmt = "sddp_cuts_{}.csv";
+constexpr auto scene_cuts_fmt = "scene_{}.csv";
+constexpr auto error_scene_cuts_fmt = "error_scene_{}.csv";
+#endif
 /// Error LP file pattern for unrecoverable-infeasibility dumps.
 /// Arguments, in order: scene UID, phase UID, iteration index.  Written
 /// under `SDDPOptions::log_directory` when the forward pass can produce

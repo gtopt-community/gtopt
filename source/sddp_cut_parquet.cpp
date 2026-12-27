@@ -2759,12 +2759,13 @@ auto cut_transfer_needs_report(const CutLoadResult& result) noexcept -> bool
 namespace
 {
 
-/// `scene_*.parquet` or the combined `sddp_cuts.parquet`.  The
-/// `*.append-*.parquet` siblings of the combined file are read by
-/// `load_cuts_parquet` together with their primary file.
+/// `scene_*` or the combined `sddp_cuts` file, `.parquet` (`.csv` in a
+/// build without Arrow).  The `*.append-*` siblings of the combined file are
+/// read by `load_cuts_parquet` together with their primary file.
 [[nodiscard]] bool is_scene_cut_file(std::string_view filename)
 {
-  return filename.ends_with(".parquet") && !filename.contains(".append-")
+  return filename.ends_with(sddp_file::cut_file_extension)
+      && !filename.contains(".append-")
       && (filename.starts_with("scene_")
           || filename == sddp_file::combined_cuts);
 }
